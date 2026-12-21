@@ -15,7 +15,7 @@ func registryForTest() core.Registry {
 	return core.NewRegistry(
 		&tools.ReadTool{}, &tools.WriteTool{}, &tools.EditTool{},
 		&tools.BashTool{}, &tools.ExecScriptTool{}, &tools.GlobTool{}, &tools.SearchTool{},
-		&tools.InspectTool{}, &tools.SearchWebTool{}, &tools.FetchURLTool{},
+		&tools.InspectTool{}, &tools.WebSearchTool{}, &tools.FetchURLTool{},
 		&tools.QuestionTool{}, &tools.TodoTool{}, &tools.CheckpointTool{},
 		&tools.MessageUserTool{},
 		&tools.FinishEntireRequestTool{},
@@ -91,7 +91,7 @@ func TestSkillsRegistryDenyProjection(t *testing.T) {
 		}
 	}
 	// Tools no scope lists are denied — the base is deny for everything.
-	for _, absent := range []string{"search_web", "fetch_url", "question", "todo"} {
+	for _, absent := range []string{"web_search", "fetch_url", "question", "todo"} {
 		if got[absent] {
 			t.Errorf("ungranted tool %q must not appear", absent)
 		}
@@ -125,7 +125,7 @@ func TestSkillsRegistryModeCeiling(t *testing.T) {
 			"inspect_images":  {Policy: skills.PolicyYolo},
 			"bash":            {Policy: skills.PolicyYolo},
 			"explore":         {Policy: skills.PolicyYolo},
-			"search_web":      {Policy: skills.PolicyAsk},
+			"web_search":      {Policy: skills.PolicyAsk},
 			"widget_set":      {Policy: skills.PolicyAsk},
 			"session_history": {Policy: skills.PolicyYolo},
 		}}},
@@ -136,7 +136,7 @@ func TestSkillsRegistryModeCeiling(t *testing.T) {
 			t.Errorf("talk must never expose %q", banned)
 		}
 	}
-	for _, keep := range []string{"search_web", "widget_set", "session_history", "use_skill"} {
+	for _, keep := range []string{"web_search", "widget_set", "session_history", "use_skill"} {
 		if !got[keep] {
 			t.Errorf("talk must expose %q (granted or auto)", keep)
 		}
@@ -281,7 +281,7 @@ func TestToolDescriptionsDoNotEnumerateModes(t *testing.T) {
 	all := []core.Tool{
 		&tools.ReadTool{}, &tools.WriteTool{}, &tools.EditTool{},
 		&tools.BashTool{}, &tools.GlobTool{}, &tools.SearchTool{},
-		&tools.InspectTool{}, &tools.SearchWebTool{}, &tools.FetchURLTool{},
+		&tools.InspectTool{}, &tools.WebSearchTool{}, &tools.FetchURLTool{},
 		&tools.QuestionTool{}, &tools.TodoTool{}, &tools.CheckpointTool{},
 		&tools.FinishEntireRequestTool{Mode: "build"}, &tools.FinishEntireRequestTool{Mode: "plan"},
 		&tools.BgAwaitTool{}, &tools.BgCheckTool{}, &tools.BgCancelTool{},

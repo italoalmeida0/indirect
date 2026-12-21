@@ -13,7 +13,7 @@ export default {
     glob: "ask",
     search: "ask",
     inspect: "ask",
-    search_web: "ask",
+    web_search: "ask",
     fetch_url: "ask",
     question: "yolo",
     todo: "yolo",

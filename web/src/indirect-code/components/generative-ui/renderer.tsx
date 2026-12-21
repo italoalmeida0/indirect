@@ -1,11 +1,11 @@
-import { createEffect, createSignal, on, onCleanup, onMount, Show, untrack } from "solid-js";
+import { batch, createEffect, createSignal, on, onCleanup, onMount, Show, untrack, useContext } from "solid-js";
 import { Portal } from "solid-js/web";
 import { authHeaders } from "../../../api";
 import { Icon } from "../../../components/icon";
 import { lockScroll, pushLayer } from "../../../ds/primitives/layers";
 import { copyToClipboard } from "../../../ui";
 import { MsgIconBtn } from "../MsgActions";
-import { useModal } from "../../ctx";
+import { HostCtx, useModal } from "../../ctx";
 import { claimLiveWidget, releaseLiveWidget } from "./widget-live";
 import { registerFullscreenWidget } from "./fullscreen-state";
 import { CodeBlock } from "../CodeBlock";
@@ -78,9 +78,16 @@ export function GenerativeUiWidget(props: {
   };
 }) {
   const MIN_START_HEIGHT = 96;
+  const MIN_MOUNT_SETTLE_MS = 500;
+  const INTERACTION_WINDOW_MS = 30_000;
+  const FRAME_LOAD_GRACE_MS = 4000;
   const [finalEl, setFinalEl] = createSignal<HTMLIFrameElement | null>(null);
   const [finalUrl, setFinalUrl] = createSignal<string>("");
   const [finalHeight, setFinalHeight] = createSignal<number>(0);
+  const [frameReady, setFrameReady] = createSignal(false);
+  const [reloading, setReloading] = createSignal(false);
+  const [republishSeq, setRepublishSeq] = createSignal(0);
+  const [fetchingSource, setFetchingSource] = createSignal(false);
   const [error, setError] = createSignal<string>("");
   const [theme, setTheme] = createSignal(widgetTheme());
   const [accent, setAccent] = createSignal(widgetAccent());
@@ -89,17 +96,42 @@ export function GenerativeUiWidget(props: {
   const [superseded, setSuperseded] = createSignal(false);
   const [showSource, setShowSource] = createSignal(false);
   const [copiedSource, setCopiedSource] = createSignal(false);
+  const [source, setSource] = createSignal<string>("");
+  const [missing, setMissing] = createSignal(false);
+  const [unavailable, setUnavailable] = createSignal<"" | "timeout" | "busy" | "offline">("");
+  const [sourceVer, setSourceVer] = createSignal(widgetSourceVersion.get());
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(copiedTimer));
+  let frameMountedAt = 0;
+  let lastFrameInteractionAt = 0;
+  let hasFrameInteracted = false;
+  let frameLoadGraceTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearFrameLoadGraceTimer = () => {
+    if (frameLoadGraceTimer !== undefined) {
+      clearTimeout(frameLoadGraceTimer);
+      frameLoadGraceTimer = undefined;
+    }
+  };
+  const armFrameLoadGraceTimer = () => {
+    clearFrameLoadGraceTimer();
+    if (frameReady()) return;
+    const urlAtLoad = finalUrl();
+    if (!urlAtLoad) return;
+    frameLoadGraceTimer = setTimeout(() => {
+      frameLoadGraceTimer = undefined;
+      if (finalUrl() === urlAtLoad && !frozen() && !streaming()) {
+        setFrameReady(true);
+      }
+    }, FRAME_LOAD_GRACE_MS);
+  };
+  onCleanup(() => {
+    clearTimeout(copiedTimer);
+    clearFrameLoadGraceTimer();
+  });
   const liveToken = Symbol("gu-live");
   /** Immersive fullscreen overlay (games/3D widgets on small screens). */
   const [expanded, setExpanded] = createSignal(false);
-  /** Narrow/mobile viewport: dock the host toolbar above the frame so it never covers widget HUDs. */
-  const [narrow, setNarrow] = createSignal(
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(max-width: 639px)").matches
-      : false,
-  );
+  const hostCtx = useContext(HostCtx);
+  const wsReady = () => (hostCtx ? hostCtx.wsOpen() : true);
   /** Global confirm modal (promise-based) for the destructive reset. */
   const modal = useModal();
   /**
@@ -130,28 +162,31 @@ export function GenerativeUiWidget(props: {
     }
     void finalize();
   };
-  /** Hard reload: re-fetch the source from the daemon, then republish (fresh
-   *  mount). Works even when the source is missing/stale — that is exactly
-   *  the case the button is needed for. */
-  const reload = async () => {
-    if (frozen()) return;
+  /** Hard reload: re-fetch the source from the daemon via the single cancellable
+   *  fetch effect, then republish (fresh mount). Works even when the source is
+   *  missing/stale or identical — that is exactly what the button is for. */
+  const reload = () => {
+    if (frozen() || streaming()) return;
     const id = data().id;
     if (!id || !props.ctx) return;
-    // Drop the published doc + the cached source so finalize really
-    // re-POSTs (the content-addressed publish key would otherwise no-op).
-    publisher.invalidate();
-    invalidateWidgetSources(props.ctx!.sessionId, id);
-    const rec = await fetchWidgetSource(props.ctx!.send, props.ctx!.hostId, props.ctx!.sessionId, id);
-    if (rec?.source) {
-      setMissing(false);
-      setSource(rec.source);
-    } else {
-      setMissing(true);
-      setSource("");
-      publisher.invalidate();
+    if (!wsReady()) {
+      setUnavailable("offline");
       return;
     }
-    void finalize();
+    batch(() => {
+      clearFrameLoadGraceTimer();
+      setFrameReady(false);
+      setReloading(true);
+      setFetchingSource(true);
+      setUnavailable("");
+      setMissing(false);
+      setError("");
+      // Drop the published doc + cached source so the single cancellable fetch
+      // effect re-fetches once and republishes cleanly even if source is identical.
+      publisher.invalidate();
+      invalidateWidgetSources(props.ctx!.sessionId, id);
+      setRepublishSeq((n) => n + 1);
+    });
   };
 
   // Escape and Browser Back exit the fullscreen overlay via the shared layer
@@ -235,13 +270,6 @@ export function GenerativeUiWidget(props: {
       attributes: true,
       attributeFilter: ["data-theme", "data-accent", "class"],
     });
-    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-      const mql = window.matchMedia("(max-width: 639px)");
-      const onMediaChange = (ev: MediaQueryListEvent) => setNarrow(ev.matches);
-      setNarrow(mql.matches);
-      mql.addEventListener("change", onMediaChange);
-      onCleanup(() => mql.removeEventListener("change", onMediaChange));
-    }
     onCleanup(() => observer.disconnect());
   });
 
@@ -306,10 +334,19 @@ export function GenerativeUiWidget(props: {
   });
   createEffect(
     on(
-      () => [finalUrl(), frozen(), streaming(), expanded()] as const,
-      ([, isFrozen, isStreaming]) => {
-        if (isFrozen) setFinalEl(null);
-        if (isFrozen || isStreaming) aiController.abort();
+      () => [finalUrl(), frozen(), streaming(), !!unavailable(), expanded()] as const,
+      ([, isFrozen, isStreaming, isUnavailable]) => {
+        if (isFrozen || isUnavailable) {
+          clearFrameLoadGraceTimer();
+          setFinalEl(null);
+          setFrameReady(false);
+          hasFrameInteracted = false;
+          lastFrameInteractionAt = 0;
+        }
+        if (isFrozen || isStreaming || isUnavailable) {
+          clearFrameLoadGraceTimer();
+          aiController.abort();
+        }
       },
     ),
   );
@@ -317,8 +354,11 @@ export function GenerativeUiWidget(props: {
     on(expanded, () => {
       // Toggling fullscreen remounts the iframe inside/outside Portal; abort
       // any in-flight AI stream owned by the dying frame immediately.
+      clearFrameLoadGraceTimer();
       aiController.abort();
       hasFrameInteracted = false;
+      lastFrameInteractionAt = 0;
+      setFrameReady(false);
     }, { defer: true }),
   );
 
@@ -359,39 +399,72 @@ export function GenerativeUiWidget(props: {
   }
 
   // ---- source resolution (id → session widget store) ----
-  const [source, setSource] = createSignal<string>("");
-  const [missing, setMissing] = createSignal(false);
-  const [sourceVer, setSourceVer] = createSignal(widgetSourceVersion.get());
   onMount(() => {
-    setSourceVer(widgetSourceVersion.get());
-    onCleanup(widgetSourceVersion.subscribe(setSourceVer));
+    onCleanup(widgetSourceVersion.subscribe(() => setSourceVer((v) => v + 1)));
   });
   createEffect(
     on(
-      // sourceVer bumps on cache invalidation and frozen() flips to false when
-      // the user clicks Load on an initially-frozen duplicate widget: re-run so
-      // the source is actually fetched before finalize() checks !!source().
-      () => [data().id, streaming(), sourceVer(), frozen()] as const,
-      ([id, stillStreaming, , isFrozen]) => {
-        if (!id || stillStreaming || !props.ctx || isFrozen) return;
+      // sourceVer bumps on cache invalidation / Retry click, frozen() flips
+      // to false on manual Load, and wsReady() flips true on WS (re)connect.
+      () => [data().id, streaming(), sourceVer(), frozen(), wsReady()] as const,
+      ([id, stillStreaming, , isFrozen, isWsReady]) => {
+        if (!id || stillStreaming || !props.ctx || isFrozen || !isWsReady) {
+          setFetchingSource(false);
+          setReloading(false);
+          return;
+        }
         let cancelled = false;
         onCleanup(() => {
           cancelled = true;
+          setFetchingSource(false);
         });
+        setFetchingSource(true);
+        setUnavailable("");
         // fetchWidgetSource serves the in-memory cache when present (a
         // version bump only re-runs this for the widget whose entry was
         // dropped — the others resolve from cache, no WS round-trip).
-        void fetchWidgetSource(props.ctx!.send, props.ctx!.hostId, props.ctx!.sessionId, id).then((rec) => {
-          if (cancelled) return;
-          if (rec?.source) {
-            setMissing(false);
-            setSource(rec.source);
-          } else {
-            setMissing(true);
-            setSource("");
+        void fetchWidgetSource(props.ctx!.send, props.ctx!.hostId, props.ctx!.sessionId, id).then(
+          (res) => {
+            if (cancelled) return;
+            if (res.status === "ok") {
+              batch(() => {
+                setMissing(false);
+                setUnavailable("");
+                setSource(res.widget.source);
+                setFetchingSource(false);
+              });
+            } else if (res.status === "missing") {
+              batch(() => {
+                setMissing(true);
+                setUnavailable("");
+                setSource("");
+                setFetchingSource(false);
+                setReloading(false);
+              });
+              publisher.invalidate();
+            } else {
+              batch(() => {
+                setMissing(false);
+                setUnavailable(res.reason);
+                setSource("");
+                setFetchingSource(false);
+                setReloading(false);
+              });
+              publisher.invalidate();
+            }
+          },
+          () => {
+            if (cancelled) return;
+            batch(() => {
+              setMissing(false);
+              setUnavailable("offline");
+              setSource("");
+              setFetchingSource(false);
+              setReloading(false);
+            });
             publisher.invalidate();
-          }
-        });
+          },
+        );
       },
     ),
   );
@@ -465,8 +538,12 @@ export function GenerativeUiWidget(props: {
       setFinalUrl(resolved.url);
       setFinalHeight(resolved.height);
       setError("");
+      setReloading(false);
     },
-    onError: (message) => setError(message),
+    onError: (message) => {
+      setError(message);
+      setReloading(false);
+    },
   });
   onCleanup(() => publisher.dispose());
   const finalize = () => publisher.run();
@@ -491,11 +568,12 @@ export function GenerativeUiWidget(props: {
 
   createEffect(
     on(
-      () => [source(), stateJSON(), theme(), streaming()] as const,
-      ([src, , , stillStreaming]) => {
-        if (stillStreaming) return;
+      () => [source(), stateJSON(), theme(), streaming(), republishSeq(), fetchingSource()] as const,
+      ([src, , , stillStreaming, , stillFetching]) => {
+        if (stillStreaming || stillFetching) return;
         if (!src) {
           publisher.invalidate();
+          setReloading(false);
           return;
         }
         void finalize();
@@ -508,14 +586,11 @@ export function GenerativeUiWidget(props: {
   // interaction with the iframe; otherwise downgrade to prefillPrompt so the
   // user sees the text before sending. (Never rely on parent userActivation,
   // which stays false when clicks happen inside an opaque-origin iframe.)
-  const MIN_MOUNT_SETTLE_MS = 500;
-  const INTERACTION_WINDOW_MS = 30_000;
-  let frameMountedAt = 0;
-  let lastFrameInteractionAt = 0;
-  let hasFrameInteracted = false;
   createEffect(
     on(finalUrl, (url) => {
+      clearFrameLoadGraceTimer();
       aiController.abort();
+      setFrameReady(false);
       frameMountedAt = url ? Date.now() : 0;
       lastFrameInteractionAt = 0;
       hasFrameInteracted = false;
@@ -581,18 +656,26 @@ export function GenerativeUiWidget(props: {
           else window.open(url, "_blank", "noopener,noreferrer");
         },
         onResize: (height) => {
+          clearFrameLoadGraceTimer();
+          setFrameReady(true);
           if (expanded()) return;
           const url = finalUrl();
           if (url) frameHeights.set(url, height);
           setFinalHeight(height);
         },
-        onError: (message) => setError(message),
+        onError: (message) => {
+          clearFrameLoadGraceTimer();
+          setFrameReady(true);
+          setError(message);
+        },
         // Explicit save hook (window.__gu.saveState) — never reactive.
         onState: (stateJSON) => {
           const id = data().id;
           if (id) writeSavedState(id, stateJSON);
         },
         onReady: () => {
+          clearFrameLoadGraceTimer();
+          setFrameReady(true);
           syncFrameAppearance();
         },
         onEscape: () => {
@@ -650,8 +733,7 @@ export function GenerativeUiWidget(props: {
     ].join("\n");
   };
 
-  const isStatic = () => !data().id || (!props.ctx && !streaming());
-  const dockInlineToolbar = () => showSource() || missing() || narrow();
+  const isStatic = () => !streaming() && (!data().id || !props.ctx);
 
   const renderToolbarButtons = () => (
     <Show
@@ -674,7 +756,7 @@ export function GenerativeUiWidget(props: {
           onClick={() => setShowSource(!showSource())}
         />
       </Show>
-      <MsgIconBtn tip="Reload widget" icon="iconoven:refresh" compact onClick={reload} />
+      <MsgIconBtn tip="Reload widget" icon="iconoven:refresh" compact disabled={reloading()} onClick={reload} />
       <MsgIconBtn
         tip={expanded() ? "Exit fullscreen" : "Fullscreen widget"}
         icon={expanded() ? "iconoven:minimize" : "iconoven:maximize"}
@@ -693,45 +775,48 @@ export function GenerativeUiWidget(props: {
     </Show>
   );
 
-  const renderCardContents = (isExpanded: boolean) => (
-    <>
-      <Show when={showSource() && !!source()}>
-        <div class="shrink-0 border-b border-border-subtle bg-surface-subtle p-3 text-fg">
-          <div class="mb-2 flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2 min-w-0">
-              <span class="text-xs font-medium text-fg-secondary">Source code</span>
-              <span class="rounded-inner bg-surface-muted px-1.5 py-0.5 font-mono tabular-nums text-2xs text-fg-muted truncate">
-                {data().id}.tsx
-              </span>
-            </div>
-            <div class="flex items-center gap-1 shrink-0">
-              <MsgIconBtn
-                tip={copiedSource() ? "Copied" : "Copy source code"}
-                icon="iconoven:copy"
-                compact
-                copied={copiedSource()}
-                onClick={() => {
-                  void copyToClipboard(source()).then((ok) => {
-                    if (!ok) return;
-                    setCopiedSource(true);
-                    clearTimeout(copiedTimer);
-                    copiedTimer = setTimeout(() => setCopiedSource(false), 2000);
-                  });
-                }}
-              />
-              <MsgIconBtn
-                tip="Close source view"
-                icon="iconoven:close"
-                compact
-                onClick={() => setShowSource(false)}
-              />
-            </div>
+  const renderSourcePanel = () => (
+    <Show when={showSource() && !!source()}>
+      <div class="shrink-0 border-b border-border-subtle bg-surface-subtle p-3 text-fg">
+        <div class="mb-2 flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="text-xs font-medium text-fg-secondary">Source code</span>
+            <span class="rounded-inner bg-surface-muted px-1.5 py-0.5 font-mono tabular-nums text-2xs text-fg-muted truncate">
+              {data().id}.tsx
+            </span>
           </div>
-          <div class="max-h-80 overflow-auto rounded-inner border border-border bg-surface p-2 text-xs">
-            <CodeBlock text={source()} language="tsx" wrap={false} maxH="max-h-72" />
+          <div class="flex items-center gap-1 shrink-0">
+            <MsgIconBtn
+              tip={copiedSource() ? "Copied" : "Copy source code"}
+              icon="iconoven:copy"
+              compact
+              copied={copiedSource()}
+              onClick={() => {
+                void copyToClipboard(source()).then((ok) => {
+                  if (!ok) return;
+                  setCopiedSource(true);
+                  clearTimeout(copiedTimer);
+                  copiedTimer = setTimeout(() => setCopiedSource(false), 2000);
+                });
+              }}
+            />
+            <MsgIconBtn
+              tip="Close source view"
+              icon="iconoven:close"
+              compact
+              onClick={() => setShowSource(false)}
+            />
           </div>
         </div>
-      </Show>
+        <div class="max-h-80 overflow-auto rounded-inner border border-border bg-surface p-2 text-xs">
+          <CodeBlock text={source()} language="tsx" wrap={false} maxH="max-h-72" />
+        </div>
+      </div>
+    </Show>
+  );
+
+  const renderCardContents = (isExpanded: boolean) => (
+    <>
       <Show when={frozen() && !streaming()}>
         <div class="flex items-center justify-center gap-2 px-10 py-1.5">
           <span class="truncate font-mono tabular-nums text-2xs text-fg-muted">{data().id || "widget"}</span>
@@ -744,17 +829,26 @@ export function GenerativeUiWidget(props: {
           </button>
         </div>
       </Show>
-      <Show when={!frozen() && (streaming() || (!finalUrl() && !isStatic() && !missing())) && !error()}>
-        <div class="pointer-events-none absolute inset-0 z-10 grid place-items-center p-4">
+      <Show
+        when={
+          !frozen() &&
+          !isStatic() &&
+          !missing() &&
+          !unavailable() &&
+          !error() &&
+          (streaming() || reloading() || !finalUrl() || !frameReady())
+        }
+      >
+        <div class="pointer-events-none absolute inset-0 z-10 grid place-items-center bg-surface p-4">
           <div class="flex max-w-full items-center gap-2 rounded-pill border border-border bg-surface-raised shadow-resting py-1.5 pr-3.5 pl-3">
             <span class="h-3.5 w-3.5 shrink-0 ui-spinner text-fg-muted" />
             <span class="truncate text-2xs font-medium text-fg-secondary">
-              {data().placeholder || "Building your widget"}
+              {data().placeholder || "Loading interactive widget…"}
             </span>
           </div>
         </div>
       </Show>
-      <Show when={missing()}>
+      <Show when={!frozen() && !streaming() && missing()}>
         <div class="flex items-center gap-2 px-3 py-1.5">
           <span class="shrink-0 text-2xs font-medium text-danger">Widget not found</span>
           <span class="min-w-0 flex-1 truncate font-mono tabular-nums text-2xs text-fg-muted">{data().id}</span>
@@ -769,7 +863,20 @@ export function GenerativeUiWidget(props: {
           </Show>
         </div>
       </Show>
-      <Show when={isStatic() && !streaming() && !missing()}>
+      <Show when={!frozen() && !streaming() && !missing() && !!unavailable()}>
+        <div class="flex items-center gap-2 px-3 py-2">
+          <span class="shrink-0 text-2xs font-medium text-warning">Could not load widget right now</span>
+          <span class="min-w-0 flex-1 truncate font-mono tabular-nums text-2xs text-fg-muted">{data().id}</span>
+          <button
+            type="button"
+            class="ui-button ui-button-sm ui-button-outline shrink-0 cursor-pointer"
+            onClick={() => setSourceVer((v) => v + 1)}
+          >
+            Retry
+          </button>
+        </div>
+      </Show>
+      <Show when={isStatic() && !streaming() && !missing() && !unavailable()}>
         <div class="p-4">
           <div class="text-2xs font-medium text-fg-secondary">{data().placeholder || "Interactive widget"}</div>
           <Show when={Object.keys(data().state ?? {}).length}>
@@ -783,14 +890,14 @@ export function GenerativeUiWidget(props: {
         </div>
       </Show>
       <Show
-        when={!frozen() && !streaming() && !missing() && !!finalUrl()}
+        when={!frozen() && !streaming() && !missing() && !unavailable() && !!finalUrl()}
         fallback={
           /* Widgets compile at publish time: this thin inert surface keeps
              the placeholder visible while streaming/loading; the frame
              grows to fit the mounted widget (bridge resize). Never when
-             the widget is unloaded (frozen), missing or static — those
-             states render their own compact card. */
-          <Show when={!frozen() && !missing() && !isStatic() && !error()}>
+             the widget is unloaded (frozen), missing, unavailable or static —
+             those states render their own compact card. */
+          <Show when={!frozen() && !missing() && !unavailable() && !isStatic() && !error()}>
             <div
               class={isExpanded ? "block min-h-0 w-full flex-1 border-0 bg-surface" : "block w-full border-0 bg-surface"}
               style={isExpanded ? undefined : { height: `${MIN_START_HEIGHT}px` }}
@@ -800,7 +907,7 @@ export function GenerativeUiWidget(props: {
       >
         <iframe
           ref={setFinalEl}
-          sandbox="allow-scripts"
+          sandbox="allow-scripts allow-forms"
           referrerpolicy="no-referrer"
           title="Interactive widget"
           src={finalUrl()}
@@ -810,6 +917,7 @@ export function GenerativeUiWidget(props: {
             lastFrameInteractionAt = 0;
             hasFrameInteracted = false;
             syncFrameAppearance();
+            armFrameLoadGraceTimer();
           }}
           onPointerEnter={() => {
             lastFrameInteractionAt = Date.now();
@@ -879,26 +987,22 @@ export function GenerativeUiWidget(props: {
             ref={(el) => {
               hostRootEl = el;
             }}
-            class="group/guhost mb-3"
+            class="group/guhost scroll-mt-16 mb-3"
           >
-            <div class="gu-card-host relative overflow-hidden rounded-panel border border-border bg-surface">
+            <div class="gu-card-host scroll-mt-16 relative overflow-hidden rounded-panel border border-border bg-surface">
               <Show when={!streaming()}>
-                <Show
-                  when={!dockInlineToolbar()}
-                  fallback={
-                    <div class="flex items-center justify-end gap-0.5 border-b border-border-subtle bg-surface-subtle/60 px-2 py-1">
-                      <div class="flex items-center gap-0.5">{renderToolbarButtons()}</div>
-                    </div>
-                  }
-                >
-                  <div class="gu-host-toolbar pointer-events-none absolute top-2 right-2 z-20 flex items-center gap-0.5 rounded-inner border border-border/80 bg-surface-raised/90 p-0.5 shadow-resting backdrop-blur-sm">
-                    <div class="pointer-events-auto flex items-center gap-0.5">
-                      {renderToolbarButtons()}
-                    </div>
+                <div class="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-2.5 py-1">
+                  <div class="flex min-w-0 items-center gap-1.5">
+                    <Icon icon="iconoven:sparkles" size={12} class="shrink-0 text-fg-muted" />
+                    <span class="truncate text-xs text-fg-muted">
+                      {data().placeholder || data().id || "Interactive widget"}
+                    </span>
                   </div>
-                </Show>
+                  <div class="flex shrink-0 items-center gap-0.5">{renderToolbarButtons()}</div>
+                </div>
               </Show>
-              {renderCardContents(false)}
+              {renderSourcePanel()}
+              <div class="relative bg-surface">{renderCardContents(false)}</div>
             </div>
           </div>
         }
@@ -917,10 +1021,17 @@ export function GenerativeUiWidget(props: {
             class="group/guhost fixed inset-0 z-[var(--z-modal)] flex flex-col overflow-hidden bg-background/95 pt-[var(--sat)] pb-[var(--sab)] pl-[var(--sal)] pr-[var(--sar)]"
           >
             <Show when={!streaming()}>
-              <div class="flex shrink-0 items-center justify-end gap-1 border-b border-border-subtle bg-surface px-2.5 py-1.5">
-                <div class="flex items-center gap-0.5">{renderToolbarButtons()}</div>
+              <div class="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface px-2.5 py-1.5">
+                <div class="flex min-w-0 items-center gap-1.5">
+                  <Icon icon="iconoven:sparkles" size={12} class="shrink-0 text-fg-muted" />
+                  <span class="truncate text-xs text-fg-muted">
+                    {data().placeholder || data().id || "Interactive widget"}
+                  </span>
+                </div>
+                <div class="flex shrink-0 items-center gap-0.5">{renderToolbarButtons()}</div>
               </div>
             </Show>
+            {renderSourcePanel()}
             <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-surface">
               {renderCardContents(true)}
             </div>

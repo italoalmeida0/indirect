@@ -2025,10 +2025,10 @@ func EvaluateToolCallWithOptions(
 			return PolicyEvaluation{Verdict: VerdictAllow}
 		}
 
-	case "search_web":
+	case "web_search":
 		allNetAllowed := true
 		explicitNetAsk := false
-		for _, searchHost := range searchWebHosts {
+		for _, searchHost := range webSearchHosts {
 			eff, r := matchNetRulesHostPort(rules, searchHost, "443", workspace)
 			if eff == "deny" {
 				return PolicyEvaluation{
@@ -2052,7 +2052,7 @@ func EvaluateToolCallWithOptions(
 				Verdict: VerdictAsk,
 				Meta: ToolApprovalMeta{
 					Capability:      "net",
-					Target:          "search_web",
+					Target:          "web_search",
 					Reason:          "Web search requires approval due to a matching network ask rule",
 					Risk:            "low",
 					AccessMode:      accessMode,
@@ -2776,7 +2776,7 @@ func humanToolName(canonical string) string {
 	switch canonical {
 	case "run_code":
 		return "JavaScript"
-	case "search_web":
+	case "web_search":
 		return "Web search"
 	case "fetch_url":
 		return "Fetch URL"

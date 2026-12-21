@@ -670,7 +670,7 @@ func TestSecurity_ProtectedPathsWidgetSetInspectGlobAndExplore(t *testing.T) {
 	}
 }
 
-// Plan 2.5: search_web must honor net permission rules and SSRF pinned transport
+// Plan 2.5: web_search must honor net permission rules and SSRF pinned transport
 // (allowLoopback=false); fetch_url must match host:port and bare host rules with
 // Deny > Allow precedence and block external->loopback or cross-port loopback redirects.
 func TestSecurity_SearchWebNetRulesAndFetchURLPortRedirect(t *testing.T) {
@@ -679,17 +679,17 @@ func TestSecurity_SearchWebNetRulesAndFetchURLPortRedirect(t *testing.T) {
 	ws := t.TempDir()
 	brain := t.TempDir()
 
-	// 1. search_web pre-tool & runtime net deny rules.
+	// 1. web_search pre-tool & runtime net deny rules.
 	for _, pat := range []string{"*", "*.exa.ai", "mcp.exa.ai", "*.duckduckgo.com", "html.duckduckgo.com", "lite.duckduckgo.com"} {
 		rules := []PermissionRule{{ID: "deny-net", Effect: "deny", Kind: "net", Pattern: pat}}
-		ev := EvaluateToolCall("search_web", mustJSON(t, map[string]any{"query": "test"}), "auto", ws, brain, false, rules)
+		ev := EvaluateToolCall("web_search", mustJSON(t, map[string]any{"query": "test"}), "auto", ws, brain, false, rules)
 		if ev.Verdict != VerdictDeny {
-			t.Fatalf("search_web under deny net:%q got %v, want VerdictDeny", pat, ev.Verdict)
+			t.Fatalf("web_search under deny net:%q got %v, want VerdictDeny", pat, ev.Verdict)
 		}
 		hits := 0
 		sb := NewSandbox(ws)
 		sb.SetInteractivePolicy("auto", rules)
-		sw := &SearchWebTool{
+		sw := &WebSearchTool{
 			CWD:     ws,
 			Sandbox: sb,
 			Client: &http.Client{
@@ -705,14 +705,14 @@ func TestSecurity_SearchWebNetRulesAndFetchURLPortRedirect(t *testing.T) {
 			},
 		}
 		if _, err := sw.Execute(context.Background(), mustJSON(t, map[string]any{"query": "unique-deny-" + pat}), nil); err == nil {
-			t.Fatalf("SearchWebTool.Execute succeeded despite deny net:%q", pat)
+			t.Fatalf("WebSearchTool.Execute succeeded despite deny net:%q", pat)
 		}
 		if hits != 0 {
-			t.Fatalf("SearchWebTool made %d outbound requests despite deny net:%q", hits, pat)
+			t.Fatalf("WebSearchTool made %d outbound requests despite deny net:%q", hits, pat)
 		}
 	}
 
-	// 2. SearchWebTool default transport (allowLoopback=false) blocks loopback even when interactive auto.
+	// 2. WebSearchTool default transport (allowLoopback=false) blocks loopback even when interactive auto.
 	localSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("LOCAL_HIT"))
 	}))
@@ -722,7 +722,7 @@ func TestSecurity_SearchWebNetRulesAndFetchURLPortRedirect(t *testing.T) {
 	swTransport := newPinnedHTTPTransport(5, sbAuto, 0, false, false)
 	swClient := &http.Client{Transport: swTransport}
 	if _, err := swClient.Get(localSrv.URL); err == nil {
-		t.Fatalf("search_web pinned transport allowed loopback dial to %s", localSrv.URL)
+		t.Fatalf("web_search pinned transport allowed loopback dial to %s", localSrv.URL)
 	}
 
 	// 3. fetch_url port-scoped deny rule, Deny > Allow precedence, and cross-port loopback redirect blocking.

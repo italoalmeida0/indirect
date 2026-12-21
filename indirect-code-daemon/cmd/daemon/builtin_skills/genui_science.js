@@ -7,22 +7,24 @@ export default {
   requiresAny: ["generative_ui_talk", "generative_ui_agentic"],
   body: `# Craft guide: Science, Math & Clinical Labs (genui_science)
 
-Build a **rigorous, hands-on interactive laboratory** where users manipulate real physical, chemical, biological, clinical, or mathematical variables and immediately see exact curves, 2D/3D phenomena, conservation laws, and units respond — never decorative fake animations or textbook essays inside the widget.
+Build a **rigorous, hands-on interactive laboratory** (**~200–360 lines**) with genuine governing equations, exact SI/clinical units, and live 2D/3D plots — go straight to \`widget_set\` without over-planning or embedding textbook essays.
 
-## 1. Domain rigor & genuine governing models
-- **Physics & Electromagnetism:** Real analytical or stable numerical integration (RK4 / velocity-Verlet with clamped \`dt\`) for kinematics, springs/pendulums, orbital mechanics, wave interference/Doppler, Snell/thin-lens optics, thermodynamics (PV/Carnot), and RC/RLC/Ohm circuits. Display exact SI units (\`m/s\`, \`N\`, \`J\`, \`Hz\`, \`Ω\`, \`K\`, \`eV\`) and check conservation quantities where relevant.
-- **Chemistry & Materials:**
-  - 3D molecular & crystal viewers in \`three\` with \`OrbitControls\`, standard CPK element colors (C dark slate, H crisp white, O red, N blue, S yellow, P orange, halogens green), sphere atoms + cylinder bonds (single/double/triple), bond-angle & dipole indicators, and studio lighting (\`HemisphereLight\` + key + rim).
-  - Stoichiometry, limiting-reagent, Henderson-Hasselbalch / acid-base titration curves (exact proton-balance solve), Arrhenius reaction kinetics, and gas-law calculators.
-- **Biology, Medicine & Pharmacology:**
-  - Compartmental pharmacokinetics (1-/2-compartment PK/PD dosing curves with therapeutic window shading, \`Cmax\`, \`Tmax\`, \`t½\`, steady-state trough), SIR/SEIR epidemiological curves, Hardy-Weinberg / Punnett genetics, action-potential / ECG / spirometry waveform simulators, and interactive anatomical/cellular schematics (clean tap-to-inspect SVG layers).
-  - Keep clinical calculators clearly labeled as educational/illustrative via a short <= 6-word caption — put medical caveats in chat prose, never in verbose widget banners.
-- **Mathematics & Statistics:**
-  - Interactive function/derivative/integral explorers, 2D/3D parametric surfaces & vector fields, linear-algebra matrix/eigenvalue/SVD transformation stages (draggable basis vectors!), phase portraits, probability distributions (Normal, Binomial, Poisson, Beta, Student-t with live PDF/CDF/p-value shading), and Monte Carlo convergence labs.
+## 1. Simulation & mathematical accuracy guardrails (CRITICAL)
+- **Always compute clamped \`dt\`:** Inside \`requestAnimationFrame(now)\`, compute \`const dt = Math.min((now - prev) / 1000, 0.05); prev = now;\` (initialize \`prev = now\` on frame 1) — **NEVER pass raw \`rAF\` timestamp \`now\` as \`dt\`!**
+- **Verify exact physical geometry & equations:**
+  - Double-check apparatus boundaries match the physics (e.g. double-slit interference = **2 distinct apertures** separated by \`d\`, not 1 wide slit).
+  - Verify series/waveform formulas and phase consistency (e.g. Fourier series \`a0/2 + Σ(an cos(nωt) + bn sin(nωt))\` — keep DC offset and cos/sin phase synced between epicycles and waveform).
+  - Use stable integrators (RK4 / velocity-Verlet) and verify conservation quantities & exact SI/clinical units (\`m/s\`, \`N\`, \`J\`, \`Hz\`, \`Ω\`, \`K\`, \`eV\`, \`mg/L\`).
+- **Canvas 2D & Chart.js safety:** Resolve \`--gu-*\` tokens once via \`getComputedStyle(document.documentElement)\` before drawing on Canvas 2D or passing colors to Chart.js (never raw \`"var(--gu-...)"\`). Guard all canvas radii with \`Math.max(1, r)\`.
 
-## 2. Visual craft, controls & mobile layout
-- **Hero experiment stage (65–80% of footprint):** One crisp SVG (\`viewBox\` 540–660, inner plot margins >= 44px, collision-free edge-aware labels), DPR 2D \`<canvas>\`, Chart.js curve, or \`three\` 3D scene — paired with **3–5 canonical domain presets** in \`.gu-chips\` (e.g. \`Water H₂O\`, \`Methane CH₄\`, \`Benzene C₆H₆\` or \`Underdamped\`, \`Critical\`, \`Overdamped\`).
-- **Strict text budget:** \`.gu-title\` <= 6 words, **max 3–4 KPI readouts** in \`.gu-kpi\` with explicit units and tabular numerals, zero prose derivations inside the widget (explain equations concisely in your chat reply).
-- **Calm controls & inspection:** Put 2–4 primary sliders in \`.gu-grid-2\`; if there are secondary tabs (\`Controls\`, \`Graph\`, \`Data\`), group them in \`.gu-tabs\` so 390px phones stay clean with zero horizontal overflow. Persist parameters via \`window.indirectUi.saveState(...)\` and optionally let users attach experiment results/tables to chat via \`window.__gu.attach({ key: "lab-data", name: "results.json", content })\`.
+## 2. Domain patterns
+- **Physics & EM:** Kinematics, oscillators, orbits, wave interference/Doppler, Snell/thin-lens optics, PV/Carnot cycles, RLC circuits.
+- **Chemistry:** 3D molecules in \`three\` (\`OrbitControls\`, CPK colors: C slate, H white, O red, N blue, S yellow, P orange, halogens green; sphere atoms + cylinder bonds + studio lighting), titration curves, stoichiometry, Arrhenius kinetics.
+- **Biology & Clinical:** 1-/2-compartment PK/PD dosing curves with therapeutic window (\`Cmax\`, \`Tmax\`, \`t½\`), SIR/SEIR epidemics, genetics, ECG/action-potential waveforms, tap-to-inspect SVG anatomy. Use a <= 6-word educational caption; put medical caveats in chat prose.
+- **Math & Stats:** Calculus/parametric/vector-field explorers, draggable linear-algebra basis vectors, phase portraits, PDF/CDF/p-value distributions, Monte Carlo convergence.
+
+## 3. Layout & controls
+- **Stage first (\`.gu-split\` is \`2fr : 1fr\`):** Give the SVG (\`viewBox\` 540–660, margins >= 44px, collision-free labels), DPR Canvas, Chart.js, or \`three\` scene the **FIRST (\`2fr\`)** slot and controls **SECOND (\`1fr\`)**, paired with **3–5 presets** in \`.gu-chips\`.
+- **Strict text budget:** \`.gu-title\` <= 6 words, **max 3–4 KPIs** in \`.gu-kpi\` with explicit units, 2–4 primary sliders in \`.gu-grid-2\`, secondary views in **2–3 \`.gu-tabs\`**, zero horizontal overflow at 390px. Persist parameters on discrete user actions via \`window.indirectUi.saveState(...)\` (optional export via \`window.__gu.attach\`).
 `,
 };

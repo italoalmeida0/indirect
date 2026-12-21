@@ -25,6 +25,9 @@ func (b *widgetStoreBridge) call(m widgetStoreMsg) (widgetStoreResult, error) {
 	if b == nil || b.w == nil || b.w.env.inbox == nil {
 		return widgetStoreResult{}, fmt.Errorf("widget store unavailable")
 	}
+	if m.gen == 0 {
+		m.gen = b.w.snap.gen
+	}
 	m.Reply = make(chan widgetStoreResult, 1)
 	select {
 	case b.w.env.inbox <- b.w.stamp(m):

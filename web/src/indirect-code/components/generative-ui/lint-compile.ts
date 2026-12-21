@@ -140,12 +140,19 @@ export function compileWidgetForLint(src: string, file = "widget.tsx"): LintComp
     };
   }
 
-  // Sanitize (audit + map-safe edits) — the served module is this output.
+  // Sanitize (audit + map-safe edits, including React shim export validation
+  // shared with the Bun.Transpiler publish path) — the served module is this output.
   const sanitized = sanitizeModelModule(code);
   if (!sanitized.ok) {
-    const pos = sanitized.errorLoc?.line
-      ? { line: sanitized.errorLoc.line, column: sanitized.errorLoc.column ?? 0 }
-      : undefined;
+    const rawLoc = sanitized.errorLoc;
+    let pos: SourcePosition | undefined;
+    if (rawLoc?.line) {
+      const sucraseMappings = (transpileMap as { mappings?: string | number[][][] }).mappings;
+      const orig = sucraseMappings
+        ? new SourceMapIndex(sucraseMappings).originalPositionFor(rawLoc.line, rawLoc.column ?? 0)
+        : null;
+      pos = orig ?? { line: rawLoc.line, column: rawLoc.column ?? 0 };
+    }
     return { ok: false, error: sanitized.error, pos };
   }
 

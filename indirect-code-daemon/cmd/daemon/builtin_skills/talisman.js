@@ -17,8 +17,19 @@ Indirect Code ships the **complete \`talisman\` library (all 117 modules)** offl
 ### Importing & Usage Modes
 
 - **Generative UI widgets (\`widget_set\`):**
-  Always import from the root \`"talisman"\` specifier (**never** subpath specifiers like \`"talisman/metrics/jaro-winkler"\` in widgets — widgets use the unified offline ESM bundle; global \`talisman.*\` also works):
+  Always import from the root \`"talisman"\` specifier (**never** subpath specifiers like \`"talisman/metrics/jaro-winkler"\` in widgets — widgets use the unified offline ESM bundle; global \`talisman.*\` also works). Do NOT waste \`fetch_url\` calls looking up APIs — every exact signature is right below, and do NOT also load \`genui_visualizers\` (core \`generative_ui\` already covers layout/SVG/Canvas):
   \`\`\`tsx
+  // Quick call signatures (exact argument order — no external docs lookup needed):
+  // levenshtein(a, b) | damerauLevenshtein(a, b) | jaroWinkler(a, b) -> number
+  // dice(a, b) | jaccard(a, b) | cosine(vecA, vecB) -> number
+  // lcs.similarity(a, b) / lcs.distance(a, b)           // OBJECT, not directly callable!
+  // ratcliffObershelp.similarity(a, b) / .distance(a,b) // OBJECT, not directly callable!
+  // soundex(w) -> str | doubleMetaphone(w) -> [primary, secondary] | porter(w) -> str
+  // fingerprint(s) -> str | words(s) -> string[] | ngrams(n, seq) -> T[][]
+  // rake({ stopwords: [...] })(sentencesOfWords) -> string[][]  (stopwords array required)
+  // clustering.keyCollision({ key: fingerprint }, items) -> T[][]
+  // clustering.vpTree({ distance: jaroWinkler.distance, radius: 0.15 }, items) -> T[][]
+
   // Category namespaces (all 117 modules):
   import {
     metrics, phonetics, stemmers, tokenizers, clustering, keyers,

@@ -373,7 +373,7 @@ try {
   page.on("console", (msg: any) => { consoleMsgs.push(`[${msg.type()}] ${msg.text()}`); if (msg.type() === "error") console.error("[console.error]", msg.text()); });
 
   await page.goto(hostServer.url.toString(), { waitUntil: "networkidle" });
-  const frame = page.frameLocator('iframe[sandbox="allow-scripts"]').first();
+  const frame = page.frameLocator('iframe[sandbox~="allow-scripts"]').first();
 
   // 1. Live session context arrives immediately & mount-time AI call is blocked!
   try {

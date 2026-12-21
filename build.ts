@@ -326,6 +326,40 @@ async function build() {
     );
   }
 
+  // Self-hosted KaTeX stylesheet and WOFF2 math fonts (emitted to
+  // dist/vendor/katex/, never copied into web/public/ so git stays lean).
+  {
+    const katexSrcDir = path.join(ROOT, "node_modules", "katex", "dist");
+    const katexDestDir = path.join(distDir, "vendor", "katex");
+    const cssSrc = path.join(katexSrcDir, "katex.min.css");
+    if (!existsSync(cssSrc)) {
+      throw new Error(`Missing ${cssSrc}: run \`bun install\` to restore katex`);
+    }
+    const cssDst = path.join(katexDestDir, "katex.min.css");
+    expectedFiles.add(path.resolve(cssDst));
+    let katexCopied = syncFile(cssSrc, cssDst) ? 1 : 0;
+
+    const fontsSrc = path.join(katexSrcDir, "fonts");
+    if (!existsSync(fontsSrc)) {
+      throw new Error(`Missing ${fontsSrc}: run \`bun install\` to restore katex`);
+    }
+    const fontsDst = path.join(katexDestDir, "fonts");
+    mkdirSync(fontsDst, { recursive: true });
+    let fontTotal = 0;
+    for (const entry of readdirSync(fontsSrc)) {
+      if (!entry.endsWith(".woff2")) continue;
+      const src = path.join(fontsSrc, entry);
+      if (!statSync(src).isFile()) continue;
+      const dst = path.join(fontsDst, entry);
+      expectedFiles.add(path.resolve(dst));
+      fontTotal++;
+      if (syncFile(src, dst)) katexCopied++;
+    }
+    console.log(
+      `[build] katex css/woff2 fonts -> dist/vendor/katex/ (${1 + fontTotal} files, ${katexCopied} updated)`,
+    );
+  }
+
   // Static legal pages + any other public assets (served as-is by the backend).
   const webPublic = path.join(ROOT, "web", "public");
   if (existsSync(webPublic)) {
@@ -384,7 +418,7 @@ async function build() {
     console.log("[build] push-sw.js -> dist/ (turn-end push for closed tabs)");
   }
 
-  // Prune any stale static files removed from web/public, vendor/ort, vendor/pdfjs, or dist/r.
+  // Prune any stale static files removed from web/public, vendor/ort, vendor/pdfjs, vendor/katex, or dist/r.
   pruneStale(distDir, expectedFiles, new Set([path.resolve(assetsDir), path.resolve(workersDir)]));
 
   // The versioned public asset is copied above, including in clean CI builds.

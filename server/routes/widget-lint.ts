@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { compileWidgetForLint, SourceMapIndex, type SourcePosition } from "../../web/src/indirect-code/components/generative-ui/lint-compile";
 import { createCodeFrame } from "../../web/src/indirect-code/components/generative-ui/code-frame";
-import { buildJsxModuleBody, escapeScriptClose } from "../../web/src/indirect-code/components/generative-ui/model-code";
+import { auditCanvasCssVars, buildJsxModuleBody, escapeScriptClose } from "../../web/src/indirect-code/components/generative-ui/model-code";
 import { buildReactShimModule, buildRuntimeScript, WIDGET_BASE_CSS } from "../../web/src/indirect-code/components/generative-ui/widget-doc";
 import { REACT_RUNTIME_JS } from "../../web/src/indirect-code/components/generative-ui/react-runtime";
 import { WEBGL_POLYFILL_JS } from "../../web/src/indirect-code/components/generative-ui/webgl-polyfill";
@@ -94,7 +94,7 @@ const MAX_OBSCURA_ATTEMPTS = 20;
 const OBSCURA_RETRY_DELAY_MS = 150;
 
 export const LINT_PAGE_CSP =
-  "default-src 'none'; script-src 'unsafe-inline' blob: data:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none';";
+  "default-src 'none'; script-src 'unsafe-inline' blob: data:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none';";
 
 type QueueWaiter = {
   resolve: () => void;
@@ -233,8 +233,167 @@ export function lintPageHTML(stateJSON: string, hasTest: boolean, libEntries: Re
   }
   blockStorage("localStorage");
   blockStorage("sessionStorage");
+  // Obscura swallows uncaught exceptions in requestAnimationFrame / timer
+  // callbacks without firing window "error" — wrap them so post-mount /
+  // post-click rAF and timer crashes always surface as render findings.
+  var origRaf = window.requestAnimationFrame;
+  if (typeof origRaf === "function") {
+    window.requestAnimationFrame = function (cb) {
+      if (typeof cb !== "function") return origRaf.call(window, cb);
+      return origRaf.call(window, function (ts) {
+        try { return cb(ts); } catch (e) { window.__lint_push("render", e, "requestAnimationFrame error"); }
+      });
+    };
+  }
+  function wrapTimer(name) {
+    var orig = window[name];
+    if (typeof orig !== "function") return;
+    window[name] = function (cb, delay) {
+      if (typeof cb !== "function") return orig.apply(window, arguments);
+      var extra = Array.prototype.slice.call(arguments, 2);
+      return orig.call(window, function () {
+        try { return cb.apply(this, extra); } catch (e) { window.__lint_push("render", e, name + " error"); }
+      }, delay);
+    };
+  }
+  wrapTimer("setTimeout");
+  wrapTimer("setInterval");
+  // Obscura also swallows uncaught exceptions thrown inside DOM event
+  // listeners (resize, click, keydown, ...). Wrap addEventListener/removeEventListener
+  // with a WeakMap so unsubscribe semantics stay intact while listener crashes
+  // always surface as render findings.
+  var listenerMap = new WeakMap();
+  function wrapEventTarget(target) {
+    if (!target || typeof target.addEventListener !== "function" || typeof target.removeEventListener !== "function") return;
+    var origAdd = target.addEventListener;
+    var origRemove = target.removeEventListener;
+    target.addEventListener = function (type, listener, options) {
+      if (type === "error" || type === "unhandledrejection" || typeof listener !== "function") {
+        return origAdd.call(this, type, listener, options);
+      }
+      var wrapped = listenerMap.get(listener);
+      if (!wrapped) {
+        wrapped = function () {
+          try {
+            return listener.apply(this, arguments);
+          } catch (e) {
+            window.__lint_push("render", e, type + " listener error");
+          }
+        };
+        listenerMap.set(listener, wrapped);
+      }
+      return origAdd.call(this, type, wrapped, options);
+    };
+    target.removeEventListener = function (type, listener, options) {
+      var wrapped = typeof listener === "function" ? listenerMap.get(listener) : null;
+      return origRemove.call(this, type, wrapped || listener, options);
+    };
+  }
+  var etProto = window.EventTarget && window.EventTarget.prototype;
+  if (etProto) wrapEventTarget(etProto);
+  if (!etProto || window.addEventListener !== etProto.addEventListener) wrapEventTarget(window);
+  // Match Chrome/HTML5 Canvas 2D spec exceptions that headless software
+  // canvas implementations may silently ignore (negative arc/ellipse/radial
+  // radius IndexSizeError and CanvasGradient.addColorStop var(--...) SyntaxError).
+  // Patch via HTMLCanvasElement.prototype.getContext("2d") because Obscura's
+  // 2D context does not share window.CanvasRenderingContext2D.prototype.
+  function throwDomErr(msg, name) {
+    if (typeof DOMException === "function") throw new DOMException(msg, name);
+    var err = new Error(msg);
+    err.name = name;
+    throw err;
+  }
+  var canvasProto = window.HTMLCanvasElement && window.HTMLCanvasElement.prototype;
+  if (canvasProto && typeof canvasProto.getContext === "function") {
+    var origGetCtx = canvasProto.getContext;
+    var patchedProtos = new WeakSet();
+    function patchGrad(grad) {
+      if (!grad || typeof grad !== "object") return grad;
+      var gp = Object.getPrototypeOf(grad);
+      var target = gp && gp !== Object.prototype && typeof gp.addColorStop === "function" ? gp : grad;
+      if (patchedProtos.has(target)) return grad;
+      if (typeof target.addColorStop === "function") {
+        patchedProtos.add(target);
+        var origStop = target.addColorStop;
+        target.addColorStop = function (offset, color) {
+          if (typeof offset === "number" && !Number.isFinite(offset)) {
+            throw new TypeError("Failed to execute 'addColorStop' on 'CanvasGradient': The provided double value is non-finite.");
+          }
+          if (typeof offset === "number" && (offset < 0 || offset > 1)) {
+            throwDomErr("Failed to execute 'addColorStop' on 'CanvasGradient': The provided value (" + offset + ") is outside the range (0.0, 1.0).", "IndexSizeError");
+          }
+          if (typeof color === "string" && /\\bvar\\(\\s*--/i.test(color)) {
+            throwDomErr("Failed to execute 'addColorStop' on 'CanvasGradient': The string '" + color + "' could not be parsed as a color (resolve CSS custom properties via getComputedStyle first).", "SyntaxError");
+          }
+          return origStop.apply(this, arguments);
+        };
+      }
+      return grad;
+    }
+    function patchCtx2d(ctx) {
+      if (!ctx || typeof ctx !== "object") return ctx;
+      var cp = Object.getPrototypeOf(ctx);
+      var target = cp && cp !== Object.prototype && typeof cp.arc === "function" ? cp : ctx;
+      if (patchedProtos.has(target)) return ctx;
+      patchedProtos.add(target);
+      if (typeof target.arc === "function") {
+        var origArc = target.arc;
+        target.arc = function (x, y, radius) {
+          if (typeof radius === "number" && radius < 0) {
+            throwDomErr("Failed to execute 'arc' on 'CanvasRenderingContext2D': The radius provided (" + radius + ") is negative.", "IndexSizeError");
+          }
+          return origArc.apply(this, arguments);
+        };
+      }
+      if (typeof target.arcTo === "function") {
+        var origArcTo = target.arcTo;
+        target.arcTo = function (x1, y1, x2, y2, radius) {
+          if (typeof radius === "number" && radius < 0) {
+            throwDomErr("Failed to execute 'arcTo' on 'CanvasRenderingContext2D': The radius provided (" + radius + ") is negative.", "IndexSizeError");
+          }
+          return origArcTo.apply(this, arguments);
+        };
+      }
+      if (typeof target.ellipse === "function") {
+        var origEllipse = target.ellipse;
+        target.ellipse = function (x, y, rx, ry) {
+          if ((typeof rx === "number" && rx < 0) || (typeof ry === "number" && ry < 0)) {
+            throwDomErr("Failed to execute 'ellipse' on 'CanvasRenderingContext2D': The major/minor radius provided is negative.", "IndexSizeError");
+          }
+          return origEllipse.apply(this, arguments);
+        };
+      }
+      if (typeof target.createRadialGradient === "function") {
+        var origRadial = target.createRadialGradient;
+        target.createRadialGradient = function (x0, y0, r0, x1, y1, r1) {
+          if ((typeof r0 === "number" && r0 < 0) || (typeof r1 === "number" && r1 < 0)) {
+            throwDomErr("Failed to execute 'createRadialGradient' on 'CanvasRenderingContext2D': The r0/r1 provided is negative.", "IndexSizeError");
+          }
+          return patchGrad(origRadial.apply(this, arguments));
+        };
+      }
+      if (typeof target.createLinearGradient === "function") {
+        var origLinear = target.createLinearGradient;
+        target.createLinearGradient = function () {
+          return patchGrad(origLinear.apply(this, arguments));
+        };
+      }
+      if (typeof target.createConicGradient === "function") {
+        var origConic = target.createConicGradient;
+        target.createConicGradient = function () {
+          return patchGrad(origConic.apply(this, arguments));
+        };
+      }
+      return ctx;
+    }
+    canvasProto.getContext = function (type) {
+      var ctx = origGetCtx.apply(this, arguments);
+      if (type === "2d" && ctx) return patchCtx2d(ctx);
+      return ctx;
+    };
+  }
 })();
-window.__lint_result = { errors: [], output: [], done: false, webgl: null };
+window.__lint_result = { errors: [], output: [], notes: [], done: false, webgl: null };
 // WebGL availability for the 3D path: the polyfill installs before any
 // widget code runs and reports what it did (contexts, programs, draws).
 (function () {
@@ -295,24 +454,150 @@ async function phase(name, url, runFn) {
   }
   return R.errors.length === before;
 }
-if (await phase("render", "./widget.js")) R.output.push("render: ok");
+const renderOk = await phase("render", "./widget.js");
+if (renderOk) R.output.push("render: ok");
+const pumpFrames = (minFrames, minMs) => new Promise((r) => {
+  const t0 = Date.now();
+  let frames = 0;
+  const tick = () => {
+    frames++;
+    if (frames >= minFrames && Date.now() - t0 >= minMs) r();
+    else requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+});
 // The widget mounts on the next animation frame (the runtime's $render).
 // EXERCISE it then: pump real frames + timers for a while so update-phase
 // bugs (game loops, setState ticks, resize handlers) land in errors too —
 // a mount-only smoke render misses every "works until the first tick"
 // failure.
 await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-await new Promise((r) => {
-  const t0 = Date.now();
-  let frames = 0;
-  const tick = () => {
-    frames++;
-    if (frames >= 6 && Date.now() - t0 > 350) r();
-    else requestAnimationFrame(tick);
-  };
-  tick();
-});
+await pumpFrames(6, 350);
 ${hasTest ? `if (await phase("test", "./test.js", (mod) => mod.default)) R.output.push("test: ok");` : ""}
+if (renderOk) {
+  // Safe interaction exercise: click the first visible primary action button
+  // with host side-effect hooks stubbed so click-to-play / post-start rAF
+  // crashes surface in lint without triggering external host actions.
+  const origGu = window.__gu ? {
+    ai: window.__gu.ai,
+    attach: window.__gu.attach,
+    detach: window.__gu.detach,
+    sendPrompt: window.__gu.sendPrompt,
+    prefillPrompt: window.__gu.prefillPrompt,
+    openLink: window.__gu.openLink,
+  } : null;
+  const origIndirectUi = window.indirectUi;
+  try {
+    const noopAiCall = () => {
+      const p = new Promise(() => {});
+      p.abort = () => {};
+      p.requestId = "lint_click_noop";
+      return p;
+    };
+    const stubAi = origGu && origGu.ai ? Object.freeze({
+      getContext: origGu.ai.getContext,
+      onContextChange: origGu.ai.onContextChange,
+      listModels: origGu.ai.listModels,
+      complete: noopAiCall,
+      stream: noopAiCall,
+      json: noopAiCall,
+      abort: () => {},
+    }) : undefined;
+    if (window.__gu) {
+      window.__gu.sendPrompt = () => {};
+      window.__gu.prefillPrompt = () => {};
+      window.__gu.openLink = () => {};
+      window.__gu.attach = () => true;
+      window.__gu.detach = () => true;
+      if (stubAi) window.__gu.ai = stubAi;
+    }
+    if (origIndirectUi && typeof origIndirectUi === "object") {
+      try {
+        window.indirectUi = Object.freeze({
+          ...origIndirectUi,
+          sendPrompt: () => {},
+          prefillPrompt: () => {},
+          openLink: () => {},
+          attach: () => true,
+          detach: () => true,
+          ...(stubAi ? { ai: stubAi } : {}),
+        });
+      } catch {}
+    }
+    const skipRe = /reset|clear|delete|remove|attach|ai|hint|ask|send|export|stop|mute/i;
+    const actionRe = /^(play|start|jogar|iniciar|run|go|launch|roll|spin|deal|step)$/i;
+    const isVisibleEnabled = (el) => {
+      if (!el || el.disabled || el.getAttribute("aria-disabled") === "true") return false;
+      try {
+        const cs = window.getComputedStyle(el);
+        if (!cs || cs.display === "none" || cs.visibility === "hidden" || cs.pointerEvents === "none") return false;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return false;
+      } catch {
+        return false;
+      }
+      const label = (el.textContent || el.getAttribute("aria-label") || "").trim();
+      return !skipRe.test(label);
+    };
+    const allButtons = Array.from(document.querySelectorAll("button"));
+    const targetBtn =
+      allButtons.find((b) => b.classList.contains("gu-btn-primary") && isVisibleEnabled(b)) ||
+      allButtons.find((b) => {
+        if (!isVisibleEnabled(b)) return false;
+        const label = (b.textContent || b.getAttribute("aria-label") || "").trim();
+        return actionRe.test(label);
+      });
+    if (targetBtn) {
+      try { targetBtn.click(); } catch (e) { window.__lint_push("render", e, "click interaction error"); }
+      await pumpFrames(4, 180);
+    }
+  } catch (e) {
+    window.__lint_push("render", e, "interaction exercise error");
+  } finally {
+    if (window.__gu && origGu) {
+      window.__gu.ai = origGu.ai;
+      window.__gu.attach = origGu.attach;
+      window.__gu.detach = origGu.detach;
+      window.__gu.sendPrompt = origGu.sendPrompt;
+      window.__gu.prefillPrompt = origGu.prefillPrompt;
+      window.__gu.openLink = origGu.openLink;
+    }
+    try { window.indirectUi = origIndirectUi; } catch {}
+  }
+
+  // Narrow mobile viewport exercise (390px): catches negative canvas radius /
+  // zero-width layout crashes on mobile resize and reports wide horizontal
+  // overflow as a non-fatal diagnostic note.
+  try {
+    const prevHtmlW = document.documentElement.style.width;
+    const prevBodyW = document.body.style.width;
+    try {
+      document.documentElement.style.width = "390px";
+      document.body.style.width = "390px";
+      window.dispatchEvent(new Event("resize"));
+      await pumpFrames(3, 100);
+      const rootEl =
+        document.querySelector(".gu-root") ||
+        Array.from(document.body.children).find((el) => el.tagName !== "SCRIPT" && el.tagName !== "STYLE");
+      const scrollW = rootEl
+        ? Math.max(rootEl.scrollWidth || 0, Math.ceil(rootEl.getBoundingClientRect().width || 0))
+        : 0;
+      if (scrollW > 410) {
+        R.notes.push(
+          "mobile layout note (390px): horizontal overflow detected (scrollWidth=" +
+            scrollW +
+            "px > 410px) — check fixed widths, wide tables (.gu-table-wrap), or unwrapped controls",
+        );
+      }
+    } finally {
+      document.documentElement.style.width = prevHtmlW;
+      document.body.style.width = prevBodyW;
+      try { window.dispatchEvent(new Event("resize")); } catch {}
+    }
+  } catch (e) {
+    window.__lint_push("render", e, "mobile resize exercise error");
+  }
+}
 try {
   var pf = window.__guWebglPolyfill;
   if (pf && pf.summary) {
@@ -403,6 +688,7 @@ function compilePhase(
   source: string,
   frameSource: string = source,
   remap?: (pos: SourcePosition) => SourcePosition,
+  checkCanvasCssVars = false,
 ): { ok: boolean; code: string; map: SourceMapIndex | null; errors: WidgetLintError[] } {
   const compiled = compileWidgetForLint(source);
   if (!compiled.ok) {
@@ -433,6 +719,19 @@ function compilePhase(
       message: withFrame(`${f.reason} — removed from the module (the widget runs without it)`, frameSource, mapped),
     };
   });
+  if (checkCanvasCssVars) {
+    for (const f of auditCanvasCssVars(compiled.code)) {
+      const orig = f.line ? compiled.map.originalPositionFor(f.line, f.column ?? 0) : null;
+      const pos = orig ?? (f.line ? { line: f.line, column: f.column ?? 0 } : undefined);
+      const mapped = pos && remap ? remap(pos) : pos;
+      errors.push({
+        phase: "audit",
+        line: mapped?.line,
+        column: mapped?.column,
+        message: withFrame(f.reason, frameSource, mapped),
+      });
+    }
+  }
   return { ok: true, code: compiled.code, map: compiled.map, errors };
 }
 
@@ -459,7 +758,7 @@ async function runWidgetLintInner(req: WidgetLintRequest): Promise<WidgetLintRes
   const errors: WidgetLintError[] = [];
   const output: string[] = [];
 
-  const compiled = compilePhase(req.source);
+  const compiled = compilePhase(req.source, req.source, undefined, true);
   if (!compiled.ok) {
     errors.push(...compiled.errors);
     return { ok: false, errors, output: "", durationMs: Date.now() - started };
@@ -511,6 +810,7 @@ async function runWidgetLintInner(req: WidgetLintRequest): Promise<WidgetLintRes
   const releaseSlot = await acquireObscuraSlot(req.signal);
   let renderErrors: WidgetLintError[];
   let webgl: WebGLReport | null;
+  let pageNotes: string[];
   try {
     const out = await runInObscura({
       widgetModule: buildJsxModuleBody(compiled.code),
@@ -526,6 +826,7 @@ async function runWidgetLintInner(req: WidgetLintRequest): Promise<WidgetLintRes
     });
     renderErrors = out.errors;
     webgl = out.webgl;
+    pageNotes = out.notes;
   } finally {
     releaseSlot();
   }
@@ -539,7 +840,7 @@ async function runWidgetLintInner(req: WidgetLintRequest): Promise<WidgetLintRes
   const real = renderErrors.filter((e) => !isLintEnvLimitation(e.message) && !isShaderBug(e.message));
   const envNotes = renderErrors.filter((e) => isLintEnvLimitation(e.message) && !isShaderBug(e.message));
   errors.push(...real, ...shaderBugs);
-  const notes = webglNotes(webgl);
+  const notes = [...webglNotes(webgl), ...pageNotes];
   for (const e of envNotes.slice(0, 3)) {
     notes.push(`lint-browser limitation (not a widget bug): ${e.message.split("\n")[0]}`);
   }
@@ -565,7 +866,7 @@ type ObscuraRun = {
   testSource: string;
   signal?: AbortSignal;
 };
-type LintPageResult = { errors?: PageError[]; output?: string[]; done?: boolean; webgl?: WebGLReport | null };
+type LintPageResult = { errors?: PageError[]; output?: string[]; notes?: string[]; done?: boolean; webgl?: WebGLReport | null };
 
 /** WebGL availability + exercise stats reported by the lint page polyfill. */
 type WebGLReport = {
@@ -722,7 +1023,7 @@ async function obscuraOnce(
   return { parsed, raw: out, stderr };
 }
 
-async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[]; webgl: WebGLReport | null }> {
+async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[]; webgl: WebGLReport | null; notes: string[] }> {
   let binary: string;
   try {
     binary = await ensureObscuraBrowser();
@@ -730,6 +1031,7 @@ async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[
     return {
       errors: [{ phase: "render", message: `lint browser unavailable: ${e instanceof Error ? e.message : String(e)}` }],
       webgl: null,
+      notes: [],
     };
   }
 
@@ -763,6 +1065,7 @@ async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[
         return {
           errors: [{ phase: run.testModule ? "test" : "render", message: "lint aborted" }],
           webgl: last?.parsed?.webgl ?? null,
+          notes: [],
         };
       }
       if (attempt > 0) {
@@ -771,6 +1074,7 @@ async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[
           return {
             errors: [{ phase: run.testModule ? "test" : "render", message: "lint aborted" }],
             webgl: last?.parsed?.webgl ?? null,
+            notes: [],
           };
         }
         if (Date.now() >= deadline) break;
@@ -780,6 +1084,7 @@ async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[
         return {
           errors: [{ phase: run.testModule ? "test" : "render", message: "lint aborted" }],
           webgl: last?.parsed?.webgl ?? null,
+          notes: [],
         };
       }
       // A binary that cannot even spawn never produces a page result: report
@@ -788,12 +1093,16 @@ async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[
         return {
           errors: [{ phase: "render", message: last.stderr.trim().slice(0, 2000) }],
           webgl: null,
+          notes: [],
         };
       }
       if (last.parsed && last.parsed.done) {
         return {
           errors: dedupeErrors((last.parsed.errors || []).map((e) => finalizePageError(e, run))),
           webgl: last.parsed.webgl ?? null,
+          notes: Array.isArray(last.parsed.notes)
+            ? last.parsed.notes.filter((n): n is string => typeof n === "string" && n.length > 0)
+            : [],
         };
       }
     }
@@ -805,6 +1114,9 @@ async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[
     return {
       errors: [...found, { phase: run.testModule ? "test" : "render", message: `lint timed out after ${run.timeoutS}s` }],
       webgl: last?.parsed?.webgl ?? null,
+      notes: Array.isArray(last?.parsed?.notes)
+        ? last.parsed.notes.filter((n): n is string => typeof n === "string" && n.length > 0)
+        : [],
     };
   } finally {
     try {

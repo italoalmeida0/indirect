@@ -121,3 +121,42 @@ test("basic: true also leaves math disabled by default", () => {
     expect(prose).toContain("$$x$$");
   }
 });
+
+test("single-dollar inline math never opens after currency/word prefixes or whitespace and aborts on newline", () => {
+  const source = [
+    "Preço: R$50 ou US$100 e foo$bar não abrem math.",
+    "Espaço depois de $ também não abre $ aqui.",
+    "Variável solta $SWARM_SCRATCH sem fechar na linha",
+    "Próxima linha com **negrito** e fórmula válida $x^2 + 1$.",
+  ].join("\n");
+  for (const size of [1, 3, 17, source.length]) {
+    const validEqs: string[] = [];
+    const abortedEqs: string[] = [];
+    const stack: { type: number; text: string }[] = [];
+    let strongCount = 0;
+    const p = parser({
+      data: null,
+      add_token: (_, type) => {
+        stack.push({ type, text: "" });
+        if (type === Token.Strong_Ast) strongCount++;
+      },
+      end_token: () => {
+        const node = stack.pop();
+        if (node?.type === Token.Equation_Inline) {
+          if (p.equation_end === "") abortedEqs.push(node.text);
+          else validEqs.push(node.text);
+        }
+      },
+      add_text: (_, text) => {
+        const top = stack.at(-1);
+        if (top) top.text += text;
+      },
+      set_attr: () => {},
+    });
+    for (let i = 0; i < source.length; i += size) parser_write(p, source.slice(i, i + size));
+    parser_end(p);
+    expect(validEqs).toEqual(["x^2 + 1"]);
+    expect(abortedEqs).toEqual(["SWARM_SCRATCH sem fechar na linha"]);
+    expect(strongCount).toBe(1);
+  }
+});

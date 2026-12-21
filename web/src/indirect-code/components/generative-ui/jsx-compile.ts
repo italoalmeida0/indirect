@@ -135,9 +135,11 @@ export function compileJsxModule(src: string): JsxCompileResult {
     }
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
-  // The model-code boundary: acorn parse -> import audit -> AST sanitizing
-  // -> astring generate. Import validation lives there (a regex cannot see
-  // `import(u)`); this returns the final module source (plus the sanitized
-  // findings, with lines, for lint reporting) or a compile error.
+  // The model-code boundary: acorn parse -> import & react-shim export audit
+  // (stripping unreferenced TS type-only React imports left by Bun.Transpiler
+  // while rejecting unsupported runtime React imports) -> AST sanitizing.
+  // Import validation lives there (a regex cannot see `import(u)`); this
+  // returns the final module source (plus the sanitized findings, with lines,
+  // for lint reporting) or a compile error.
   return enforceModelModule(transformed);
 }

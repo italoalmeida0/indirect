@@ -219,7 +219,7 @@ func TestSearchWebFallbackChainExaToDDGLite(t *testing.T) {
 	}))
 	defer ddgLiteSrv.Close()
 
-	tool := &SearchWebTool{
+	tool := &WebSearchTool{
 		CWD:             t.TempDir(),
 		Client:          &http.Client{Timeout: 5 * time.Second},
 		ExaEndpoint:     exaSrv.URL,
@@ -229,7 +229,7 @@ func TestSearchWebFallbackChainExaToDDGLite(t *testing.T) {
 	var progressMsgs []string
 	res, err := tool.Execute(
 		context.Background(),
-		json.RawMessage(`{"query":"fallback-chain-unique-test","count":5}`),
+		json.RawMessage(`{"query":"fallback-chain-unique-test","max_results":5}`),
 		func(msg string) { progressMsgs = append(progressMsgs, msg) },
 	)
 	if err != nil {
@@ -260,7 +260,7 @@ func TestSearchWebAllBackendsFailedReturnsErrorAndDoesNotCache(t *testing.T) {
 	}))
 	defer failSrv.Close()
 
-	tool := &SearchWebTool{
+	tool := &WebSearchTool{
 		CWD:             t.TempDir(),
 		Client:          &http.Client{Timeout: 5 * time.Second},
 		ExaEndpoint:     failSrv.URL,
@@ -277,7 +277,7 @@ func TestSearchWebAllBackendsFailedReturnsErrorAndDoesNotCache(t *testing.T) {
 	}
 	// Verify empty/error outcome was NOT cached.
 	webCacheMu.Lock()
-	_, cached := webCache[q+"|10|0"]
+	_, cached := webCache[webSearchCacheKey(q, 10, 0, nil, nil)]
 	webCacheMu.Unlock()
 	if cached {
 		t.Fatal("failed search must never be stored in webCache")
@@ -300,7 +300,7 @@ func TestSearchWebCleanEmptyIsNotCached(t *testing.T) {
 	}))
 	defer emptyExa.Close()
 
-	tool := &SearchWebTool{
+	tool := &WebSearchTool{
 		CWD:             t.TempDir(),
 		Client:          &http.Client{Timeout: 5 * time.Second},
 		ExaEndpoint:     emptyExa.URL,
@@ -317,7 +317,7 @@ func TestSearchWebCleanEmptyIsNotCached(t *testing.T) {
 		t.Fatalf("expected cached=false, got %v", details["cached"])
 	}
 	webCacheMu.Lock()
-	_, cached := webCache[q+"|10|0"]
+	_, cached := webCache[webSearchCacheKey(q, 10, 0, nil, nil)]
 	webCacheMu.Unlock()
 	if cached {
 		t.Fatal("empty search results must not be cached")
@@ -344,14 +344,14 @@ func TestSearchWebExaPrimaryWithOffsetAndCache(t *testing.T) {
 	}))
 	defer exaSrv.Close()
 
-	tool := &SearchWebTool{
+	tool := &WebSearchTool{
 		CWD:             t.TempDir(),
 		Client:          &http.Client{Timeout: 5 * time.Second},
 		ExaEndpoint:     exaSrv.URL,
 		DDGHTMLEndpoint: "http://127.0.0.1:1/",
 		DDGLiteEndpoint: "http://127.0.0.1:1/",
 	}
-	raw := json.RawMessage(`{"query":"exa-offset-cache-probe","count":1,"offset":1}`)
+	raw := json.RawMessage(`{"query":"exa-offset-cache-probe","max_results":1,"offset":1}`)
 	res1, err := tool.Execute(context.Background(), raw, nil)
 	if err != nil {
 		t.Fatalf("Exa primary failed: %v", err)
@@ -389,29 +389,32 @@ func TestParseDDGNoResults(t *testing.T) {
 func TestSearchWebValidation(t *testing.T) {
 	t.Parallel()
 
-	tool := &SearchWebTool{
+	tool := &WebSearchTool{
 		CWD:             t.TempDir(),
 		Sandbox:         NewSandbox(t.TempDir()),
 		ExaEndpoint:     "http://127.0.0.1:1/",
 		DDGHTMLEndpoint: "http://127.0.0.1:1/",
 		DDGLiteEndpoint: "http://127.0.0.1:1/",
 	}
-	for _, args := range []string{`{}`, `{"query":""}`, `{"query":"x","offset":-1}`, `{"query":"x","count":999}`} {
-		// count:999 clamps (no validation error); the rest must error.
+	for _, args := range []string{`{}`, `{"query":""}`, `{"query":"x","offset":-1}`, `{"query":"x","max_results":999}`} {
+		// max_results:999 clamps (no validation error); the rest must error.
 		_, err := tool.Execute(context.Background(), json.RawMessage(args), nil)
-		if strings.Contains(args, "count") {
+		if strings.Contains(args, "max_results") {
 			continue
 		}
 		if err == nil {
 			t.Fatalf("expected error for %s", args)
 		}
+		if !strings.HasPrefix(err.Error(), "web_search:") {
+			t.Fatalf("expected web_search: error prefix for %s, got %v", args, err)
+		}
 	}
 }
 
 func TestSearchWebCache(t *testing.T) {
-	tool := &SearchWebTool{CWD: t.TempDir(), Sandbox: NewSandbox(t.TempDir())}
+	tool := &WebSearchTool{CWD: t.TempDir(), Sandbox: NewSandbox(t.TempDir())}
 	// Direct cache contract: search() stores and reuses.
-	key := "cache-probe|10|0"
+	key := webSearchCacheKey("cache-probe", 10, 0, nil, nil)
 	webCacheMu.Lock()
 	webCache[key] = webCacheEntry{at: time.Now(), text: "cached text"}
 	webCacheMu.Unlock()
@@ -426,7 +429,7 @@ func TestSearchWebCache(t *testing.T) {
 
 func TestSearchWebRateLimit(t *testing.T) {
 	// Two rapid getHTML calls: the second waits ~1.5s (paced, not parallel).
-	tool := &SearchWebTool{CWD: t.TempDir(), Sandbox: NewSandbox(t.TempDir())}
+	tool := &WebSearchTool{CWD: t.TempDir(), Sandbox: NewSandbox(t.TempDir())}
 	ddgMu.Lock()
 	ddgLast = time.Now()
 	ddgMu.Unlock()
@@ -495,7 +498,7 @@ func TestDDGChallengeOrganicQueryEchoAndRelativeRedirect(t *testing.T) {
 
 func TestSearchWebClientReuseAndSerializedPacing(t *testing.T) {
 	t.Parallel()
-	tool := &SearchWebTool{CWD: t.TempDir()}
+	tool := &WebSearchTool{CWD: t.TempDir()}
 	c1 := tool.httpClient()
 	c2 := tool.httpClient()
 	if c1 != c2 {
@@ -537,7 +540,7 @@ func TestSearchWebSingleBackendAllowlistWorks(t *testing.T) {
 
 	// Note: ExaEndpoint left empty so Exa checks Sandbox.CheckNetHost("mcp.exa.ai") -> blocked,
 	// while DDGHTML is permitted via *.duckduckgo.com allowlist!
-	tool := &SearchWebTool{
+	tool := &WebSearchTool{
 		CWD:             ws,
 		Sandbox:         sb,
 		Client:          ddgSrv.Client(),
@@ -551,5 +554,279 @@ func TestSearchWebSingleBackendAllowlistWorks(t *testing.T) {
 	det := res.Details.(map[string]any)
 	if det["engine"] != "ddg-html" {
 		t.Fatalf("expected engine=ddg-html, got %v", det["engine"])
+	}
+}
+
+func TestWebSearchCanonicalNameAndSchema(t *testing.T) {
+	t.Parallel()
+	tool := &WebSearchTool{}
+	if got := tool.Name(); got != "web_search" {
+		t.Fatalf("Name() = %q, want %q", got, "web_search")
+	}
+	var schema struct {
+		Required   []string                  `json:"required"`
+		Properties map[string]map[string]any `json:"properties"`
+	}
+	if err := json.Unmarshal(tool.Schema(), &schema); err != nil {
+		t.Fatalf("Schema() invalid JSON: %v", err)
+	}
+	for _, prop := range []string{"query", "max_results", "allowed_domains", "blocked_domains", "offset"} {
+		if _, ok := schema.Properties[prop]; !ok {
+			t.Fatalf("schema missing property %q", prop)
+		}
+	}
+	if _, legacy := schema.Properties["count"]; legacy {
+		t.Fatal("schema must expose max_results, not legacy count")
+	}
+}
+
+func TestWebSearchMaxResultsAndCrossHarnessAliases(t *testing.T) {
+	t.Parallel()
+	multiFixture := `Title: Result 1
+URL: https://docs.python.org/3/library/asyncio.html
+Highlights:
+First result.
+
+Title: Result 2
+URL: https://github.com/python/cpython
+Highlights:
+Second result.
+
+Title: Result 3
+URL: https://peps.python.org/pep-0492/
+Highlights:
+Third result.
+`
+	exaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		respObj, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"result": map[string]any{
+				"content": []map[string]any{{"type": "text", "text": multiFixture}},
+			},
+		})
+		_, _ = w.Write(respObj)
+	}))
+	defer exaSrv.Close()
+
+	tool := &WebSearchTool{
+		CWD:             t.TempDir(),
+		Client:          exaSrv.Client(),
+		ExaEndpoint:     exaSrv.URL,
+		DDGHTMLEndpoint: "http://127.0.0.1:1/",
+		DDGLiteEndpoint: "http://127.0.0.1:1/",
+	}
+
+	cases := []struct {
+		name     string
+		args     string
+		wantMax  int
+		wantRows int
+	}{
+		{"canonical max_results", `{"query":"alias-test-canonical","max_results":2}`, 2, 2},
+		{"fallback count", `{"query":"alias-test-count","count":1}`, 1, 1},
+		{"fallback limit", `{"query":"alias-test-limit","limit":2}`, 2, 2},
+		{"fallback num_results", `{"query":"alias-test-num-results","num_results":1}`, 1, 1},
+		{"max_results wins over aliases", `{"query":"alias-test-precedence","max_results":2,"count":1,"limit":1,"num_results":1}`, 2, 2},
+		{"clamped above 20", `{"query":"alias-test-clamp","max_results":99}`, 20, 3},
+	}
+
+	for _, tc := range cases {
+		res, err := tool.Execute(context.Background(), json.RawMessage(tc.args), nil)
+		if err != nil {
+			t.Fatalf("%s: Execute failed: %v", tc.name, err)
+		}
+		det := res.Details.(map[string]any)
+		if det["max_results"] != tc.wantMax {
+			t.Fatalf("%s: details[max_results] = %v, want %d", tc.name, det["max_results"], tc.wantMax)
+		}
+		if _, hasLegacyCount := det["count"]; hasLegacyCount {
+			t.Fatalf("%s: details must not include legacy count key", tc.name)
+		}
+		items := det["results"].([]map[string]any)
+		if len(items) != tc.wantRows {
+			t.Fatalf("%s: got %d results, want %d", tc.name, len(items), tc.wantRows)
+		}
+	}
+}
+
+func TestWebSearchDomainFilteringSiteHintsAndCacheIsolation(t *testing.T) {
+	t.Parallel()
+	mixedExa := `Title: Python Docs
+URL: https://www.docs.python.org/3/library/asyncio.html
+Highlights:
+Official docs.
+
+Title: GitHub Repo
+URL: https://github.com/python/cpython
+Highlights:
+CPython source.
+
+Title: GitHub Gist
+URL: https://gist.github.com/user/123
+Highlights:
+Gist snippet.
+
+Title: Lookalike Domain
+URL: https://notgithub.com/python
+Highlights:
+Should never match github.com.
+
+Title: Blog Post
+URL: https://blog.example.org/asyncio
+Highlights:
+Blog overview.
+`
+	var mu sync.Mutex
+	var seenQueries []string
+	var exaHits int64
+
+	exaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&exaHits, 1)
+		var body struct {
+			Params struct {
+				Arguments struct {
+					Query string `json:"query"`
+				} `json:"arguments"`
+			} `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		seenQueries = append(seenQueries, body.Params.Arguments.Query)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		respObj, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"result": map[string]any{
+				"content": []map[string]any{{"type": "text", "text": mixedExa}},
+			},
+		})
+		_, _ = w.Write(respObj)
+	}))
+	defer exaSrv.Close()
+
+	tool := &WebSearchTool{
+		CWD:             t.TempDir(),
+		Client:          exaSrv.Client(),
+		ExaEndpoint:     exaSrv.URL,
+		DDGHTMLEndpoint: "http://127.0.0.1:1/",
+		DDGLiteEndpoint: "http://127.0.0.1:1/",
+	}
+
+	const q = "domain-filter-cache-isolation-probe"
+
+	// 1. Unfiltered search populates cache for unfiltered key.
+	resUnfiltered, err := tool.Execute(context.Background(), json.RawMessage(fmt.Sprintf(`{"query":%q,"max_results":10}`, q)), nil)
+	if err != nil {
+		t.Fatalf("unfiltered failed: %v", err)
+	}
+	detUnfiltered := resUnfiltered.Details.(map[string]any)
+	if len(detUnfiltered["results"].([]map[string]any)) != 5 {
+		t.Fatalf("expected 5 unfiltered results, got %d", len(detUnfiltered["results"].([]map[string]any)))
+	}
+	if _, ok := detUnfiltered["allowed_domains"]; ok {
+		t.Fatal("unfiltered details must omit allowed_domains")
+	}
+	if _, ok := detUnfiltered["blocked_domains"]; ok {
+		t.Fatal("unfiltered details must omit blocked_domains")
+	}
+
+	// 2. Filtered search (allowed_domains + blocked_domains) must NOT hit unfiltered cache,
+	// must normalize domains (scheme/path/www/*. /case), append site: hints, and post-filter strictly.
+	resFiltered, err := tool.Execute(context.Background(), json.RawMessage(fmt.Sprintf(`{
+		"query": %q,
+		"max_results": 10,
+		"allowed_domains": ["https://WWW.Docs.Python.Org/3/", "*.github.com"],
+		"blocked_domains": ["GIST.github.com"]
+	}`, q)), nil)
+	if err != nil {
+		t.Fatalf("filtered failed: %v", err)
+	}
+	detFiltered := resFiltered.Details.(map[string]any)
+	if detFiltered["cached"] != false {
+		t.Fatal("filtered query must not collide with unfiltered cache")
+	}
+	if atomic.LoadInt64(&exaHits) != 2 {
+		t.Fatalf("expected 2 Exa calls (unfiltered + filtered), got %d", exaHits)
+	}
+	items := detFiltered["results"].([]map[string]any)
+	if len(items) != 2 {
+		t.Fatalf("expected 2 strictly filtered results (docs.python.org + github.com, excluding gist.github.com & notgithub.com), got %#v", items)
+	}
+	if items[0]["url"] != "https://www.docs.python.org/3/library/asyncio.html" || items[1]["url"] != "https://github.com/python/cpython" {
+		t.Fatalf("unexpected filtered URLs: %#v", items)
+	}
+	gotAllowed, _ := detFiltered["allowed_domains"].([]string)
+	gotBlocked, _ := detFiltered["blocked_domains"].([]string)
+	if strings.Join(gotAllowed, ",") != "docs.python.org,github.com" {
+		t.Fatalf("normalized allowed_domains = %v", gotAllowed)
+	}
+	if strings.Join(gotBlocked, ",") != "gist.github.com" {
+		t.Fatalf("normalized blocked_domains = %v", gotBlocked)
+	}
+
+	// Verify backend query carried site: scoping hints for 2 allowed domains while keeping original user query in details.
+	mu.Lock()
+	q2 := seenQueries[1]
+	mu.Unlock()
+	if !strings.Contains(q2, "(site:docs.python.org OR site:github.com)") {
+		t.Fatalf("expected site: scoping hint in backend query, got %q", q2)
+	}
+	if detFiltered["query"] != q {
+		t.Fatalf("details[query] = %q, want original user query %q", detFiltered["query"], q)
+	}
+
+	// 3. Re-running with reordered/differently-formatted identical domains hits cache!
+	resCached, err := tool.Execute(context.Background(), json.RawMessage(fmt.Sprintf(`{
+		"query": %q,
+		"max_results": 10,
+		"allowed_domains": ["github.com", "docs.python.org"],
+		"blocked_domains": ["https://gist.github.com/foo"]
+	}`, q)), nil)
+	if err != nil {
+		t.Fatalf("reordered filtered call failed: %v", err)
+	}
+	if resCached.Details.(map[string]any)["cached"] != true {
+		t.Fatal("normalized equivalent domain filters should reuse cache")
+	}
+	if atomic.LoadInt64(&exaHits) != 2 {
+		t.Fatalf("cache hit must not call backend again, hits=%d", exaHits)
+	}
+
+	// 4. Single allowed domain uses concise `site:<domain>`, and >3 allowed domains omits site: clutter while still post-filtering.
+	_, err = tool.Execute(context.Background(), json.RawMessage(fmt.Sprintf(`{"query":%q,"allowed_domains":["docs.python.org"]}`, q)), nil)
+	if err != nil {
+		t.Fatalf("single allowed domain failed: %v", err)
+	}
+	_, err = tool.Execute(context.Background(), json.RawMessage(fmt.Sprintf(`{"query":%q,"allowed_domains":["a.test","b.test","c.test","docs.python.org"]}`, q)), nil)
+	if err != nil {
+		t.Fatalf("4 allowed domains failed: %v", err)
+	}
+	mu.Lock()
+	qSingle := seenQueries[2]
+	qFour := seenQueries[3]
+	mu.Unlock()
+	if qSingle != q+" site:docs.python.org" {
+		t.Fatalf("single allowed domain query = %q, want %q", qSingle, q+" site:docs.python.org")
+	}
+	if qFour != q {
+		t.Fatalf("4 allowed domains should omit site: hint, got %q", qFour)
+	}
+
+	// 5. Blocked-only filter excludes exact + subdomain hosts and never collides with unfiltered cache.
+	resBlocked, err := tool.Execute(context.Background(), json.RawMessage(fmt.Sprintf(`{"query":%q,"blocked_domains":["github.com","example.org"]}`, q)), nil)
+	if err != nil {
+		t.Fatalf("blocked-only failed: %v", err)
+	}
+	detBlocked := resBlocked.Details.(map[string]any)
+	if detBlocked["cached"] != false {
+		t.Fatal("blocked-only query must not hit unfiltered cache")
+	}
+	blockedItems := detBlocked["results"].([]map[string]any)
+	if len(blockedItems) != 2 {
+		t.Fatalf("expected 2 results after blocking github.com + example.org (keeping docs.python.org & notgithub.com), got %#v", blockedItems)
 	}
 }

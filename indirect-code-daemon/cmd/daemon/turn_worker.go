@@ -595,7 +595,7 @@ func (w *turnBridge) run() error {
 		globTool,
 		searchTool,
 		inspectTool,
-		&tools.SearchWebTool{CWD: w.sessionCWD, Sandbox: sb},
+		&tools.WebSearchTool{CWD: w.sessionCWD, Sandbox: sb},
 		&tools.FetchURLTool{CWD: w.sessionCWD, Sandbox: sb, BrainDir: fetchBrainDir},
 		execScriptTool,
 	}
@@ -1515,7 +1515,7 @@ func (w *turnBridge) applySandboxSkillPolicy() {
 		w.skillEff.ToolDecision("search") == skills.PolicyDeny &&
 		w.skillEff.ToolDecision("inspect") == skills.PolicyDeny
 	netDenied := w.skillEff.ToolDecision("fetch_url") == skills.PolicyDeny &&
-		w.skillEff.ToolDecision("search_web") == skills.PolicyDeny
+		w.skillEff.ToolDecision("web_search") == skills.PolicyDeny
 	if readDenied || netDenied {
 		var perms tools.PermissionSet
 		brainDir := w.brainDir

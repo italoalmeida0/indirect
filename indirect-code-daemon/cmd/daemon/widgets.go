@@ -66,6 +66,7 @@ func (a *sessionActor) onWidgetStore(m widgetStoreMsg) {
 			reply(widgetStoreResult{err: errWidgetID})
 			return
 		}
+		prev := append([]tools.WidgetFile(nil), a.rec.Widgets...)
 		found := false
 		for i, f := range a.rec.Widgets {
 			if f.ID == m.file.ID {
@@ -78,10 +79,15 @@ func (a *sessionActor) onWidgetStore(m widgetStoreMsg) {
 			a.rec.Widgets = append(a.rec.Widgets, m.file)
 		}
 		sort.Slice(a.rec.Widgets, func(i, j int) bool { return a.rec.Widgets[i].ID < a.rec.Widgets[j].ID })
-		a.persistWidgets()
+		if err := a.persistWidgets(); err != nil {
+			a.rec.Widgets = prev
+			reply(widgetStoreResult{err: err})
+			return
+		}
 		reply(widgetStoreResult{file: m.file, found: true})
 	case "delete":
-		out := a.rec.Widgets[:0]
+		prev := append([]tools.WidgetFile(nil), a.rec.Widgets...)
+		out := make([]tools.WidgetFile, 0, len(a.rec.Widgets))
 		found := false
 		for _, f := range a.rec.Widgets {
 			if f.ID == m.id {
@@ -95,7 +101,11 @@ func (a *sessionActor) onWidgetStore(m widgetStoreMsg) {
 			return
 		}
 		a.rec.Widgets = out
-		a.persistWidgets()
+		if err := a.persistWidgets(); err != nil {
+			a.rec.Widgets = prev
+			reply(widgetStoreResult{err: err})
+			return
+		}
 		reply(widgetStoreResult{found: true})
 	default:
 		reply(widgetStoreResult{err: errWidgetOp})
@@ -105,8 +115,12 @@ func (a *sessionActor) onWidgetStore(m widgetStoreMsg) {
 // persistWidgets stores the widget set as a WAL "widgets" replace event
 // (saveOrAppend falls back to a direct record save when no turn WAL is
 // open).
-func (a *sessionActor) persistWidgets() {
-	a.saveOrAppend(walEvent{Type: walTypeWidgets, Widgets: append([]tools.WidgetFile(nil), a.rec.Widgets...)})
+func (a *sessionActor) persistWidgets() error {
+	if err := a.saveOrAppend(walEvent{Type: walTypeWidgets, Widgets: append([]tools.WidgetFile(nil), a.rec.Widgets...)}); err != nil {
+		trace("actor.widgets.persist_err", map[string]any{"sid": a.id, "err": err.Error()})
+		return err
+	}
+	return nil
 }
 
 // widgetPayloads renders widget METADATA for session snapshots — never the
@@ -128,14 +142,14 @@ func widgetPayloads(files []tools.WidgetFile) []map[string]any {
 // onGetAttachment: snapshots carry metadata only, the frontend fetches the
 // source when a fence with that id actually renders.
 func (s *wsServer) onGetWidget(requestID, sessionID, widgetID string) {
-	rec := s.readRecord(sessionID)
 	resp := map[string]any{
 		"type": "widget_data", "hostId": s.host(), "sessionId": sessionID,
 		"requestId": requestID, "widgetId": widgetID,
 	}
-	if rec != nil {
+	emitFromRecord := func(rec *SessionRecord) {
 		for _, f := range rec.Widgets {
 			if f.ID == widgetID {
+				resp["found"] = true
 				resp["widget"] = map[string]any{
 					"id":          f.ID,
 					"source":      f.Source,
@@ -143,9 +157,35 @@ func (s *wsServer) onGetWidget(requestID, sessionID, widgetID string) {
 					"size":        f.Size,
 					"updatedAt":   f.UpdatedAt,
 				}
-				break
+				s.emit(resp)
+				return
 			}
 		}
+		resp["found"] = false
+		s.emit(resp)
 	}
+	if s.dataDir != "" && sessionID != "" && (sessionPurged(s.dataDir, sessionID) || (s.sessions != nil && s.sessions.isDeleted(sessionID))) {
+		resp["found"] = false
+		s.emit(resp)
+		return
+	}
+	if rec := s.readRecord(sessionID); rec != nil {
+		emitFromRecord(rec)
+		return
+	}
+	if s.dataDir != "" && validSessionID(sessionID) {
+		st := newDiskStore(s.dataDir)
+		if st.v2.HasV2Session(sessionID) || st.v2.HasLegacySession(sessionID) {
+			if fused, _, err := st.loadSessionHotFused(sessionID, false); err == nil && fused != nil {
+				emitFromRecord(fused)
+				return
+			}
+			resp["busy"] = true
+			resp["error"] = "Session busy"
+			s.emit(resp)
+			return
+		}
+	}
+	resp["found"] = false
 	s.emit(resp)
 }

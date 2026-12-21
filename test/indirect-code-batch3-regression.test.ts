@@ -15,7 +15,7 @@ describe("Batch 3 Bug Fixes & Regression Suite", () => {
     expect(src).not.toContain("bg-muted/80");
 
     // Copy table and download CSV controls
-    expect(src).toContain("DOWNLOAD_SVG");
+    expect(src).toContain("downloadSvg");
     expect(src).toContain("function tableToCSV");
     expect(src).toContain("function tableToMarkdown");
     expect(src).toContain("function makeDownloadButton");

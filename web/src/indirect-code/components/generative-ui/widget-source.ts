@@ -27,6 +27,11 @@ export type WidgetSourceRecord = {
   updatedAt?: number;
 };
 
+export type WidgetFetchResult =
+  | { status: "ok"; widget: WidgetSourceRecord }
+  | { status: "missing" }
+  | { status: "unavailable"; reason: "timeout" | "busy" | "offline" };
+
 // Tiny dependency-free signal (the SPA is Solid, but this module must stay
 // importable from the server-side lint tests too). Listeners let Solid
 // components bridge updates into a real reactive signal.
@@ -53,7 +58,7 @@ function signal<T>(initial: T) {
 }
 
 type Pending = {
-  resolve: (rec: WidgetSourceRecord | null) => void;
+  resolve: (result: WidgetFetchResult) => void;
   timer: ReturnType<typeof setTimeout>;
   /** Cache key the answer belongs to. */
   key: string;
@@ -61,7 +66,7 @@ type Pending = {
   epoch: number;
 };
 
-const cache = new Map<string, WidgetSourceRecord | null>();
+const cache = new Map<string, WidgetSourceRecord>();
 const pending = new Map<string, Pending>();
 /**
  * Request-id -> origin of requests that already TIMED OUT. The daemon may
@@ -124,12 +129,36 @@ export function invalidateWidgetSources(sessionId?: string, id?: string): void {
     if (!keyMatches(p.key, sessionId, id)) continue;
     clearTimeout(p.timer);
     pending.delete(rid);
-    p.resolve(null);
+    p.resolve({ status: "unavailable", reason: "busy" });
   }
   for (const [rid, o] of [...lateAnswers]) {
     if (keyMatches(o.key, sessionId, id)) lateAnswers.delete(rid);
   }
   widgetSourceVersion.set(widgetSourceVersion.get() + 1);
+}
+
+/**
+ * Fails pending `get_widget` request(s) cleanly (e.g. relay offline/updating
+ * error or disconnect) without caching a negative result.
+ * When `requestId` is provided, only that request is settled; when omitted,
+ * all currently pending requests are settled.
+ */
+export function failWidgetFetch(requestId: string | undefined, reason: "offline" | "busy"): boolean {
+  if (requestId) {
+    const entry = pending.get(requestId);
+    if (!entry) return false;
+    clearTimeout(entry.timer);
+    pending.delete(requestId);
+    entry.resolve({ status: "unavailable", reason });
+    return true;
+  }
+  if (pending.size === 0) return false;
+  for (const [rid, entry] of [...pending]) {
+    clearTimeout(entry.timer);
+    pending.delete(rid);
+    entry.resolve({ status: "unavailable", reason });
+  }
+  return true;
 }
 
 /** Answers a `widget_data` event from the daemon. */
@@ -138,13 +167,23 @@ export function noteWidgetData(msg: {
   sessionId?: string;
   widgetId?: string;
   widget?: WidgetSourceRecord;
+  found?: boolean;
+  busy?: boolean;
+  error?: string;
 }): void {
   const entry = msg.requestId ? pending.get(msg.requestId) : undefined;
   if (entry) {
     clearTimeout(entry.timer);
     pending.delete(msg.requestId!);
-    cacheAnswer(entry.key, entry.epoch, msg.widget);
-    entry.resolve(msg.widget ?? null);
+    if (msg.widget?.source) {
+      cacheAnswer(entry.key, entry.epoch, msg.widget);
+      entry.resolve({ status: "ok", widget: msg.widget });
+    } else if (msg.busy === true) {
+      if (!lateAnswers.has(msg.requestId!)) rememberLate(msg.requestId!, entry.key, entry.epoch);
+      entry.resolve({ status: "unavailable", reason: "busy" });
+    } else if (msg.found === false || (!msg.widget?.source && !msg.busy)) {
+      entry.resolve({ status: "missing" });
+    }
     return;
   }
   // Late answer to a request that already timed out (or was dropped by an
@@ -167,35 +206,36 @@ export type GetWidgetCommand = {
 };
 
 /**
- * Fetches one widget source. Resolves null when the widget does not exist
- * (or the host never answers within the timeout); null is never cached.
+ * Fetches one widget source with a discriminated result so callers can
+ * distinguish a confirmed missing widget from a transient timeout/busy host.
+ * Negative/transient answers are never cached.
  */
 export function fetchWidgetSource(
   send: (payload: GetWidgetCommand) => void,
   hostId: string,
   sessionId: string,
   id: string,
-  timeoutMs = 8000,
-): Promise<WidgetSourceRecord | null> {
+  timeoutMs = 15000,
+): Promise<WidgetFetchResult> {
   const k = key(hostId, sessionId, id);
   const hit = cache.get(k);
-  if (hit !== undefined) return Promise.resolve(hit);
+  if (hit !== undefined) return Promise.resolve({ status: "ok", widget: hit });
   const requestId = `wg-${Date.now().toString(36)}-${++reqSeq}`;
   const reqEpoch = epoch;
-  return new Promise<WidgetSourceRecord | null>((resolve) => {
+  return new Promise<WidgetFetchResult>((resolve) => {
     const timer = setTimeout(() => {
       pending.delete(requestId);
       // The request stays registered for a very late answer — but only until
       // the next invalidation of this entry.
       if (!lateAnswers.has(requestId)) rememberLate(requestId, k, reqEpoch);
-      resolve(null);
+      resolve({ status: "unavailable", reason: "timeout" });
     }, timeoutMs);
     pending.set(requestId, {
       key: k,
       epoch: reqEpoch,
-      resolve: (rec) => {
-        cacheAnswer(k, reqEpoch, rec);
-        resolve(rec);
+      resolve: (result) => {
+        if (result.status === "ok") cacheAnswer(k, reqEpoch, result.widget);
+        resolve(result);
       },
       timer,
     });

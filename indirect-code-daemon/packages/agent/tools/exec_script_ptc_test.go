@@ -369,7 +369,7 @@ func TestToolConcurrencyClassAndTargetPaths(t *testing.T) {
 		{"inspect", &InspectTool{CWD: dir}, `{"path":"a.go"}`},
 		{"session_history", &SessionHistoryTool{}, `{"action":"search","query":"x"}`},
 		{"fetch_url", &FetchURLTool{}, `{"url":"https://example.com"}`},
-		{"search_web", &SearchWebTool{}, `{"query":"golang"}`},
+		{"web_search", &WebSearchTool{}, `{"query":"golang"}`},
 		{"bg_check", &BgCheckTool{}, `{"job_id":"bg_1"}`},
 		{"inspect_images", &InspectImagesTool{CWD: dir}, `{"prompt":"check","paths":["a.png","b.png"]}`},
 		{"exec_script_ptc_flag", &ExecScriptTool{CWD: dir}, `{"code":"return 1","readonly":true}`},

@@ -344,7 +344,7 @@ canvas:focus-visible { outline: 2px solid var(--gu-brand); outline-offset: -2px;
 }
 .gu-slider::-webkit-slider-runnable-track {
   height: 4px; border-radius: 999px;
-  background: linear-gradient(to right, var(--gu-brand) 0 var(--p), var(--gu-fill) var(--p) 100%);
+  background: linear-gradient(to right, var(--gu-brand) 0 var(--p), color-mix(in oklab, var(--gu-text) 16%, transparent) var(--p) 100%);
 }
 .gu-slider::-webkit-slider-thumb {
   -webkit-appearance: none; appearance: none;
@@ -353,7 +353,7 @@ canvas:focus-visible { outline: 2px solid var(--gu-brand); outline-offset: -2px;
   border: 0.5px solid color-mix(in oklab, var(--gu-text) 18%, transparent);
   box-shadow: 0 1px 3px rgb(0 0 0 / 22%), 0 0 0 0.5px rgb(0 0 0 / 4%);
 }
-.gu-slider::-moz-range-track { height: 4px; border-radius: 999px; background: var(--gu-fill); }
+.gu-slider::-moz-range-track { height: 4px; border-radius: 999px; background: color-mix(in oklab, var(--gu-text) 16%, transparent); }
 .gu-slider::-moz-range-progress { height: 4px; border-radius: 999px; background: var(--gu-brand); }
 .gu-slider::-moz-range-thumb {
   width: 20px; height: 20px; border-radius: 50%;
@@ -460,7 +460,9 @@ button.gu-chip[aria-pressed="true"]:hover, button.gu-chip.is-active:hover {
   background: var(--gu-chart-1);
 }
 .gu-svg { display: block; width: 100%; height: auto; overflow: visible; }
-.gu-svg text { fill: var(--gu-text-faint); font-size: 11px; font-family: inherit; }
+.gu-svg text { font-family: inherit; }
+.gu-svg text:not([fill]) { fill: var(--gu-text-faint); }
+.gu-svg text:not([font-size]) { font-size: 11px; }
 .gu-svg .axis-line, .gu-svg .grid-line { stroke: var(--gu-grid); stroke-width: 1; }
 /* Media, map and 3D stages share one clipped stage treatment. */
 .gu-stage { position: relative; border-radius: 12px; overflow: hidden; background: var(--gu-fill); }
@@ -497,6 +499,18 @@ button.gu-chip[aria-pressed="true"]:hover, button.gu-chip.is-active:hover {
   border: 1px solid color-mix(in oklab, var(--gu-line) 85%, transparent);
   backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
 }
+.gu-game-stage .gu-hud-pill {
+  color: oklch(95% 0 0);
+  background: oklch(14% 0.01 255 / 0.74);
+  border-color: oklch(100% 0 0 / 0.18);
+}
+.gu-game-stage .gu-field > span {
+  color: oklch(92% 0 0 / 0.86);
+}
+.gu-game-stage .gu-field > span output,
+.gu-game-stage .gu-field > span .gu-field-value {
+  color: oklch(98% 0 0);
+}
 /* Mobile & desktop game touch controls: glassmorphic >=44px targets, zero scroll/callout leak. */
 .gu-touch-controls {
   position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 3;
@@ -505,6 +519,9 @@ button.gu-chip[aria-pressed="true"]:hover, button.gu-chip.is-active:hover {
   touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 .gu-touch-controls > * { pointer-events: auto; }
+@media (min-width: 560px) and (hover: hover) and (pointer: fine) {
+  .gu-touch-controls:not([data-always-show]) { display: none !important; }
+}
 .gu-touch-bar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
   padding: 10px 12px;
@@ -541,6 +558,30 @@ button.gu-chip[aria-pressed="true"]:hover, button.gu-chip.is-active:hover {
 }
 .gu-touch-btn-primary:active, .gu-touch-btn-primary.is-active, .gu-touch-btn-primary[aria-pressed="true"] {
   background: color-mix(in oklab, var(--gu-brand) 52%, var(--gu-bg));
+}
+.gu-game-stage .gu-touch-btn {
+  color: oklch(95% 0 0);
+  background: oklch(14% 0.01 255 / 0.74);
+  border-color: oklch(100% 0 0 / 0.18);
+}
+.gu-game-stage .gu-touch-btn:active,
+.gu-game-stage .gu-touch-btn.is-active,
+.gu-game-stage .gu-touch-btn[aria-pressed="true"] {
+  color: oklch(98% 0 0);
+  background: color-mix(in oklab, var(--gu-brand) 34%, oklch(14% 0.01 255 / 0.86));
+  border-color: var(--gu-brand);
+}
+.gu-game-stage .gu-touch-btn-primary {
+  color: oklch(98% 0 0);
+  background: color-mix(in oklab, var(--gu-brand) 28%, oklch(14% 0.01 255 / 0.86));
+  border-color: color-mix(in oklab, var(--gu-brand) 72%, oklch(100% 0 0 / 0.2));
+}
+.gu-game-stage .gu-touch-btn-primary:active,
+.gu-game-stage .gu-touch-btn-primary.is-active,
+.gu-game-stage .gu-touch-btn-primary[aria-pressed="true"] {
+  color: oklch(98% 0 0);
+  background: color-mix(in oklab, var(--gu-brand) 44%, oklch(14% 0.01 255 / 0.9));
+  border-color: var(--gu-brand);
 }
 .gu-touch-btn-round {
   border-radius: 999px; width: 52px; height: 52px; min-width: 52px; min-height: 52px; padding: 0;
@@ -629,7 +670,7 @@ button.gu-chip[aria-pressed="true"]:hover, button.gu-chip.is-active:hover {
   .gu-btn-sm { min-height: 32px; }
   .gu-segmented .gu-btn, .gu-segmented button,
   .gu-tabs .gu-btn, .gu-tabs button { min-height: 32px; padding: 0 11px; }
-  .gu-chip { min-height: 28px; padding: 4px 11px; }
+  .gu-chip { min-height: 36px; padding: 6px 12px; }
   .gu-slider { height: 36px; }
 }
 @media (max-width: 480px) {
@@ -1851,18 +1892,19 @@ function moduleSrc(origin: string): string {
  * The widget CSP. Network is images + https data + esm.sh (the one allowed
  * script origin besides the nonce and the served widget modules). Still no
  * cookies or same-origin access — the sandbox keeps the document in an
- * opaque origin (`sandbox allow-scripts` applies even when the document is
- * opened at top level).
+ * opaque origin (`sandbox allow-scripts allow-forms` applies even when the
+ * document is opened at top level, while `form-action 'none'` blocks any real
+ * network form submission so React `<form onSubmit>` runs purely in-page).
  */
 export function widgetCSP(nonce: string, origin: string): string {
   return [
-    "sandbox allow-scripts",
+    "sandbox allow-scripts allow-forms",
     "default-src 'none'",
     WIDGET_IMG_SRC,
     "style-src 'unsafe-inline'",
     `script-src 'nonce-${nonce}' ${moduleSrc(origin)} https://esm.sh`,
     "font-src data:",
-    "connect-src https:",
+    "connect-src https: data: blob:",
     "form-action 'none'",
     "base-uri 'none'",
     "frame-ancestors 'self'",
@@ -1881,7 +1923,7 @@ export function widgetMetaCSP(nonce: string, origin: string): string {
     "style-src 'unsafe-inline'",
     `script-src 'nonce-${nonce}' ${moduleSrc(origin)} https://esm.sh`,
     "font-src data:",
-    "connect-src https:",
+    "connect-src https: data: blob:",
     "form-action 'none'",
     "base-uri 'none'",
   ].join("; ");

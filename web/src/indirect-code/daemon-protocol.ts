@@ -508,7 +508,7 @@ export type DaemonEvent = EventBase &
         bytes?: number;
         error?: string;
       }
-    | { type: "widget_data"; requestId?: string; sessionId?: string; widgetId?: string; widget?: WireRecord }
+    | { type: "widget_data"; requestId?: string; sessionId?: string; widgetId?: string; widget?: WireRecord; found?: boolean; busy?: boolean; error?: string }
     | { type: "session_data"; requestId?: string; sessionId?: string; session?: WireRecord; subagents?: WireRecord[] }
     | { type: "session_renamed"; sessionId?: string; title?: string; auto?: boolean }
     | { type: "goal_updated"; sessionId?: string; goal?: WireRecord | null }

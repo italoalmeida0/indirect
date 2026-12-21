@@ -26,7 +26,7 @@ import (
 // last since day one.
 
 // CurrentVersion is the storage schema version the daemon understands.
-const CurrentVersion = 7
+const CurrentVersion = 8
 
 // Migration is one version step: version N-1 -> N.
 type Migration struct {

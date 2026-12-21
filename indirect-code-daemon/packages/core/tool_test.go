@@ -65,3 +65,17 @@ func TestRegistryGetPatchSuggestsEdit(t *testing.T) {
 		t.Fatalf("expected hint for edit, got: %v", err)
 	}
 }
+
+func TestRegistryGetLegacyWebSearchAliasesSuggestWebSearch(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry(registryProbeTool{name: "web_search"})
+	for _, alias := range []string{"search_web", "websearch", "google_search", "internet_search"} {
+		_, err := reg.Get(alias)
+		if err == nil {
+			t.Fatalf("alias %q should not resolve directly", alias)
+		}
+		if !strings.Contains(err.Error(), `did you mean "web_search"?`) {
+			t.Fatalf("alias %q expected hint for web_search, got: %v", alias, err)
+		}
+	}
+}

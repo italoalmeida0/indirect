@@ -1118,7 +1118,7 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
         return { pattern: "NONEXISTENT_SYMBOL" };
       case "inspect":
         return { path: "empty-dir" };
-      case "search_web":
+      case "web_search":
         return { query: "obscure query" };
       case "fetch_url":
         return { url: "https://docs.example.com/empty" };
@@ -1640,18 +1640,18 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
   test("Talk mode keeps turn aggregates collapsed by default and shows latest activity description", () => {
     // 1. Unit tests for talkAggregateTitle across Talk tools, explicit summaries, parallel waves, and thinking
     expect(
-      talkAggregateTitle([mkUnit("search_web", { query: "React 19 compiler" })], { running: true }),
+      talkAggregateTitle([mkUnit("web_search", { query: "React 19 compiler" })], { running: true }),
     ).toBe("Searching web: React 19 compiler");
     expect(
       talkAggregateTitle(
-        [mkUnit("search_web", { query: "React 19 compiler" }, { text: "3 results" })],
+        [mkUnit("web_search", { query: "React 19 compiler" }, { text: "3 results" })],
         { running: false },
       ),
     ).toBe("Searched web: React 19 compiler");
     expect(
       talkAggregateTitle(
         [
-          mkUnit("search_web", { query: "React 19 compiler" }, { text: "3 results" }),
+          mkUnit("web_search", { query: "React 19 compiler" }, { text: "3 results" }),
           mkUnit("fetch_url", { url: "https://react.dev/learn/react-compiler" }),
         ],
         { running: true },
@@ -1711,7 +1711,7 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
     ).toBe("Thought");
 
     // 2. SSR render check: Talk mode stays collapsed even while running and displays latest tool title
-    const searchUnit = mkUnit("search_web", { query: "SolidJS signals" }, { text: "5 results" });
+    const searchUnit = mkUnit("web_search", { query: "SolidJS signals" }, { text: "5 results" });
     const fetchUnit = mkUnit("fetch_url", { url: "https://docs.solidjs.com/concepts/signals" });
     const msg = {
       id: "m_talk_1",

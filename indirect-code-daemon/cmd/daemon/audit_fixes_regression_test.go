@@ -1277,7 +1277,7 @@ func TestAuditFix_P02_SwarmMonitorAllowlistAndReadOnlyMCPHardDeny(t *testing.T) 
 		&dummyTool{name: "search"},
 		&dummyTool{name: "inspect"},
 		&dummyTool{name: "fetch_url"},
-		&dummyTool{name: "search_web"},
+		&dummyTool{name: "web_search"},
 		&dummyTool{name: "explore"},
 		&dummyTool{name: "widget_set"},
 		&dummyTool{name: "widget_edit"},

@@ -455,6 +455,52 @@ const RESOLVABLE_SPECIFIERS = new Set([
   "talisman",
 ]);
 
+/** Specifiers mapped to the embedded widget react-shim.js module (see widget-doc.ts). */
+const REACT_SHIM_SPECIFIERS = new Set([
+  "react",
+  "react/jsx-runtime",
+  "react/jsx-dev-runtime",
+  "react-dom",
+  "react-dom/client",
+]);
+
+/** Exact named exports provided by buildReactShimModule() in widget-doc.ts. */
+export const REACT_SHIM_EXPORTS = new Set([
+  "Children",
+  "Component",
+  "PureComponent",
+  "Fragment",
+  "createElement",
+  "cloneElement",
+  "createContext",
+  "isValidElement",
+  "forwardRef",
+  "memo",
+  "useState",
+  "useReducer",
+  "useEffect",
+  "useLayoutEffect",
+  "useMemo",
+  "useCallback",
+  "useRef",
+  "useContext",
+  "useId",
+  "useDebugValue",
+  "useImperativeHandle",
+  "useTransition",
+  "useDeferredValue",
+  "useSyncExternalStore",
+  "startTransition",
+  "jsx",
+  "jsxs",
+  "jsxDEV",
+  "createRoot",
+  "hydrateRoot",
+  "render",
+  "unmountComponentAtNode",
+  "createPortal",
+]);
+
 /** URL literals allowed for module specifiers: the one vetted lib CDN. */
 function allowedSpecifier(spec: string): boolean {
   return RESOLVABLE_SPECIFIERS.has(spec) || /^https:\/\/esm\.sh\//.test(spec);
@@ -1383,6 +1429,8 @@ type Verdict = {
   forbidden: AnyNode[];
   /** Object-literal / ObjectPattern properties and export specifiers to drop (with their comma). */
   forbiddenProps: AnyNode[];
+  /** Silent map-safe deletions (e.g. unreferenced TS type-only React imports left by Bun.Transpiler). */
+  silentCuts?: Array<[number, number]>;
   /** Positions where a `;` must be inserted (ASI guard, see asiGuardPosition). */
   insertions: number[];
   stripped: AuditFinding[];
@@ -1978,6 +2026,304 @@ function auditImports(ast: Node): { error: string; loc?: { line?: number; column
   return null;
 }
 
+const REACT_SHIM_AVAILABLE_HINT =
+  "available hooks: useState, useReducer, useEffect, useLayoutEffect, useMemo, useCallback, " +
+  "useRef, useContext, useId, useDebugValue, useImperativeHandle, useTransition, useDeferredValue, " +
+  "useSyncExternalStore, startTransition; components/helpers: Fragment, Children, Component, " +
+  "PureComponent, createElement, cloneElement, createContext, isValidElement, forwardRef, memo, " +
+  "createPortal, createRoot";
+
+function moduleExportName(node: AnyNode | null | undefined): string | null {
+  if (!node) return null;
+  if (node.type === "Identifier") return node.name;
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  return null;
+}
+
+/**
+ * Collect every top-level binding name referenced anywhere outside its own
+ * `ImportDeclaration` (expression reads, assignments/updates, loop targets,
+ * and local re-exports). Respects lexical shadowing so a nested function
+ * parameter with the same name does not count as a reference to the import.
+ */
+function collectUsedTopLevelBindings(ast: Node): Set<string> {
+  const used = new Set<string>();
+  walk.ancestor(ast, {
+    Identifier(node: AnyNode, ancestors: AnyNode[]) {
+      if (!isIdentifierReference(node, ancestors)) return;
+      if (bindingScopeFor(node.name, ancestors) === ast) used.add(node.name);
+    },
+    ExportNamedDeclaration(node: AnyNode, ancestors: AnyNode[]) {
+      if (node.source || !Array.isArray(node.specifiers)) return;
+      for (const spec of node.specifiers) {
+        const localName: string | undefined = spec.local?.name;
+        if (localName && bindingScopeFor(localName, ancestors) === ast) used.add(localName);
+      }
+    },
+    AssignmentExpression(node: AnyNode, ancestors: AnyNode[]) {
+      const names = new Set<string>();
+      addBindingNames(node.left, names);
+      for (const name of names) {
+        if (bindingScopeFor(name, ancestors) === ast) used.add(name);
+      }
+    },
+    UpdateExpression(node: AnyNode, ancestors: AnyNode[]) {
+      if (node.argument?.type === "Identifier" && bindingScopeFor(node.argument.name, ancestors) === ast) {
+        used.add(node.argument.name);
+      }
+    },
+    ForInStatement(node: AnyNode, ancestors: AnyNode[]) {
+      if (node.left && node.left.type !== "VariableDeclaration") {
+        const names = new Set<string>();
+        addBindingNames(node.left, names);
+        for (const name of names) {
+          if (bindingScopeFor(name, ancestors) === ast) used.add(name);
+        }
+      }
+    },
+    ForOfStatement(node: AnyNode, ancestors: AnyNode[]) {
+      if (node.left && node.left.type !== "VariableDeclaration") {
+        const names = new Set<string>();
+        addBindingNames(node.left, names);
+        for (const name of names) {
+          if (bindingScopeFor(name, ancestors) === ast) used.add(name);
+        }
+      }
+    },
+  });
+  return used;
+}
+
+/**
+ * Validate named imports/re-exports from the embedded React shim modules
+ * (`react`, `react-dom`, `react-dom/client`, `react/jsx-runtime`,
+ * `react/jsx-dev-runtime`).
+ *
+ * - Runtime references to names not exported by `react-shim.js` (e.g.
+ *   `useOptimistic`, `Suspense`, `StrictMode`) fail compile/audit identically
+ *   on both the lint (sucrase) and publish (`Bun.Transpiler`) paths.
+ * - Unreferenced non-shim named specifiers (such as TypeScript type imports
+ *   like `CSSProperties`, `ReactNode`, `FC`, `ChangeEvent` left behind by
+ *   `Bun.Transpiler`) are silently stripped in place with newlines preserved
+ *   so live serve never crashes with an ESM missing-export `SyntaxError`.
+ */
+function auditReactShimImports(
+  ast: Node,
+  source: string,
+): { error: { error: string; loc?: { line?: number; column?: number } } | null; stripRanges: Array<[number, number]> } {
+  const usedTopLevel = collectUsedTopLevelBindings(ast);
+  const stripRanges: Array<[number, number]> = [];
+  let error: { error: string; loc?: { line?: number; column?: number } } | null = null;
+
+  const fail = (name: string, node: AnyNode) => {
+    if (error) return;
+    const line: number | undefined = node.loc?.start?.line;
+    const column: number | undefined = node.loc?.start?.column;
+    const at = typeof line === "number" ? ` (line ${line})` : "";
+    error = {
+      loc: { line, column },
+      error: `unsupported react import '${name}'${at} — not provided by the widget runtime (${REACT_SHIM_AVAILABLE_HINT})`,
+    };
+  };
+
+  walk.simple(ast, {
+    ImportDeclaration(node: AnyNode) {
+      if (error) return;
+      const specStr = String(node.source?.value ?? "");
+      if (!REACT_SHIM_SPECIFIERS.has(specStr)) return;
+      const allSpecs: AnyNode[] = node.specifiers || [];
+      const namedSpecs = allSpecs.filter((s) => s.type === "ImportSpecifier");
+      if (namedSpecs.length === 0) return;
+
+      const unusedBad: AnyNode[] = [];
+      for (const spec of namedSpecs) {
+        const importedName = moduleExportName(spec.imported);
+        if (!importedName || importedName === "default" || REACT_SHIM_EXPORTS.has(importedName)) continue;
+        const localName: string | undefined = spec.local?.name;
+        if (localName && usedTopLevel.has(localName)) {
+          fail(importedName, spec);
+          return;
+        }
+        unusedBad.push(spec);
+      }
+
+      if (unusedBad.length === 0) return;
+      if (unusedBad.length === allSpecs.length) {
+        stripRanges.push([node.start, node.end]);
+      } else {
+        for (const spec of unusedBad) {
+          stripRanges.push(cutItemWithComma(spec, namedSpecs, source));
+        }
+      }
+    },
+    ExportNamedDeclaration(node: AnyNode) {
+      if (error || !node.source) return;
+      const specStr = String(node.source.value ?? "");
+      if (!REACT_SHIM_SPECIFIERS.has(specStr)) return;
+      for (const spec of node.specifiers || []) {
+        const importedName = moduleExportName(spec.local);
+        if (importedName && importedName !== "default" && !REACT_SHIM_EXPORTS.has(importedName)) {
+          fail(importedName, spec);
+          return;
+        }
+      }
+    },
+  });
+
+  return { error, stripRanges };
+}
+
+const CANVAS_COLOR_ASSIGN_PROPS = new Set(["fillStyle", "strokeStyle", "shadowColor"]);
+const CHART_COLOR_PROPS = new Set([
+  "color",
+  "backgroundColor",
+  "borderColor",
+  "pointBackgroundColor",
+  "pointBorderColor",
+  "hoverBackgroundColor",
+  "hoverBorderColor",
+  "pointHoverBackgroundColor",
+  "pointHoverBorderColor",
+  "backdropColor",
+  "textStrokeColor",
+]);
+
+const CSS_VAR_RE = /\bvar\(\s*--/i;
+
+function extractCssVarLiteral(node: AnyNode, source: string): string | null {
+  const staticVal = staticStringValue(node);
+  if (staticVal !== null) {
+    const trimmed = staticVal.trim();
+    return CSS_VAR_RE.test(trimmed) ? trimmed : null;
+  }
+  if (node?.type === "TemplateLiteral" && Array.isArray(node.quasis) && node.quasis.length > 0) {
+    const hasVar = node.quasis.some((q: AnyNode) => CSS_VAR_RE.test(q?.value?.cooked ?? q?.value?.raw ?? ""));
+    if (hasVar) {
+      return source.slice(node.start + 1, node.end - 1).trim();
+    }
+  }
+  return null;
+}
+
+function collectCssVarLiterals(
+  node: AnyNode | null | undefined,
+  source: string,
+  out: Array<{ node: AnyNode; value: string }>,
+  allowArrays: boolean,
+): void {
+  if (!node) return;
+  let cur: AnyNode = node;
+  while (cur && (cur.type === "ParenthesizedExpression" || cur.type === "ChainExpression")) {
+    cur = cur.expression;
+  }
+  if (!cur) return;
+  const matched = extractCssVarLiteral(cur, source);
+  if (matched !== null) {
+    out.push({ node: cur, value: matched });
+    return;
+  }
+  if (cur.type === "ConditionalExpression") {
+    collectCssVarLiterals(cur.consequent, source, out, allowArrays);
+    collectCssVarLiterals(cur.alternate, source, out, allowArrays);
+    return;
+  }
+  if (cur.type === "LogicalExpression") {
+    collectCssVarLiterals(cur.left, source, out, allowArrays);
+    collectCssVarLiterals(cur.right, source, out, allowArrays);
+    return;
+  }
+  if (allowArrays && cur.type === "ArrayExpression") {
+    for (const el of cur.elements || []) {
+      if (el) collectCssVarLiterals(el, source, out, allowArrays);
+    }
+  }
+}
+
+/**
+ * Static lint check for CSS custom properties (`var(--...)`) passed directly
+ * into Canvas 2D APIs (`addColorStop`, `fillStyle`, `strokeStyle`,
+ * `shadowColor`) or Chart.js configuration objects (`new Chart(...)`,
+ * `Chart.defaults.*`).
+ *
+ * Canvas 2D cannot resolve CSS variables — `addColorStop` throws `SyntaxError`,
+ * while `fillStyle`/`strokeStyle` and Chart.js colors silently ignore them or
+ * render pitch black. Intentionally excludes React JSX inline `style={{...}}`,
+ * SVG attributes, and `<style>` CSS strings where `var(--...)` is valid.
+ */
+export function auditCanvasCssVars(compiledCode: string): AuditFinding[] {
+  const ast = parseModelModule(compiledCode);
+  if (!ast) return [];
+  const hits: Array<{ node: AnyNode; value: string }> = [];
+  try {
+    walk.simple(ast, {
+      CallExpression(node: AnyNode) {
+        if (
+          node.callee?.type === "MemberExpression" &&
+          propName(node.callee.property, node.callee.computed) === "addColorStop"
+        ) {
+          collectCssVarLiterals(node.arguments?.[1], compiledCode, hits, false);
+        }
+      },
+      AssignmentExpression(node: AnyNode) {
+        if (node.left?.type !== "MemberExpression") return;
+        const prop = propName(node.left.property, node.left.computed);
+        if (!prop) return;
+        if (CANVAS_COLOR_ASSIGN_PROPS.has(prop)) {
+          collectCssVarLiterals(node.right, compiledCode, hits, false);
+          return;
+        }
+        if (CHART_COLOR_PROPS.has(prop)) {
+          const root = rootIdentifier(node.left);
+          const props = memberProps(node.left);
+          const isChartDefaults =
+            (root === "Chart" && !!props && props[0] === "defaults") ||
+            (!!props && props.includes("Chart") && props.includes("defaults"));
+          if (isChartDefaults) {
+            collectCssVarLiterals(node.right, compiledCode, hits, true);
+          }
+        }
+      },
+      NewExpression(node: AnyNode) {
+        const callee = node.callee;
+        const isChartCtor =
+          (callee?.type === "Identifier" && callee.name === "Chart") ||
+          (callee?.type === "MemberExpression" && propName(callee.property, callee.computed) === "Chart");
+        if (!isChartCtor || !node.arguments?.[1]) return;
+        walk.simple(node.arguments[1], {
+          ObjectExpression(obj: AnyNode) {
+            for (const p of obj.properties || []) {
+              if (p.type !== "Property") continue;
+              const key = propName(p.key, p.computed);
+              if (key && CHART_COLOR_PROPS.has(key)) {
+                collectCssVarLiterals(p.value, compiledCode, hits, true);
+              }
+            }
+          },
+        });
+      },
+    });
+  } catch {
+    return [];
+  }
+  const seen = new Set<number>();
+  const findings: AuditFinding[] = [];
+  for (const hit of hits) {
+    const start: number = typeof hit.node.start === "number" ? hit.node.start : -1;
+    if (start >= 0) {
+      if (seen.has(start)) continue;
+      seen.add(start);
+    }
+    findings.push({
+      line: hit.node.loc?.start?.line,
+      column: hit.node.loc?.start?.column,
+      reason:
+        `Canvas 2D / Chart.js cannot parse CSS custom property '${hit.value}' — ` +
+        `read the resolved color via getComputedStyle(document.documentElement).getPropertyValue('--gu-...').trim() instead`,
+    });
+  }
+  return findings;
+}
+
 export type ModelModuleResult =
   | { ok: true; code: string; stripped: AuditFinding[]; map: object }
   | { ok: false; error: string; errorLoc?: { line?: number; column?: number } };
@@ -1993,7 +2339,12 @@ export function sanitizeModelModule(compiledCode: string): ModelModuleResult {
   const importError = auditImports(ast);
   if (importError) return { ok: false, error: importError.error, errorLoc: importError.loc };
   try {
+    const reactAudit = auditReactShimImports(ast, compiledCode);
+    if (reactAudit.error) {
+      return { ok: false, error: reactAudit.error.error, errorLoc: reactAudit.error.loc };
+    }
     const verdict = audit(ast, compiledCode);
+    if (reactAudit.stripRanges.length > 0) verdict.silentCuts = reactAudit.stripRanges;
     const { code, map } = sanitizeCode(compiledCode, verdict);
     return { ok: true, code, map, stripped: verdict.stripped };
   } catch {
@@ -2025,6 +2376,9 @@ function sanitizeCode(code: string, verdict: Verdict): { code: string; map: obje
   const cuts: Cut[] = [];
   for (const prop of verdict.forbiddenProps) {
     const [a, b] = prop.cutRange ?? [prop.start, prop.end];
+    cuts.push({ a, b, text: "" });
+  }
+  for (const [a, b] of verdict.silentCuts ?? []) {
     cuts.push({ a, b, text: "" });
   }
   for (const node of verdict.forbidden) {

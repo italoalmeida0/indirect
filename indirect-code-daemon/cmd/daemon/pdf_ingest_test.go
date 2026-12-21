@@ -1508,7 +1508,7 @@ func TestPDFDaemonWiringSkillPolicyActorApprovalAndWatchdog(t *testing.T) {
 					Permissions: map[string]skills.PermSpec{
 						"read":       {Policy: skills.PolicyYolo},
 						"fetch_url":  {Policy: skills.PolicyDeny},
-						"search_web": {Policy: skills.PolicyDeny},
+						"web_search": {Policy: skills.PolicyDeny},
 					},
 				},
 			},

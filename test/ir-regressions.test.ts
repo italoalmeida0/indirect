@@ -317,13 +317,13 @@ describe("IR request and target regressions", () => {
       messages: [{ role: "user", content: "hi" }],
     });
     expect((encodeIR("openai", offIR, "deepseek-flash", { supportedEfforts: supported }) as any).reasoning_effort).toBeUndefined();
-    expect((encodeIR("openai", offIR, "deepseek-flash", { supportedEfforts: supported }) as any).chat_template_kwargs).toEqual({ thinking: false });
+    expect((encodeIR("openai", offIR, "deepseek-flash", { supportedEfforts: supported }) as any).chat_template_kwargs).toEqual({ thinking: false, enable_thinking: false });
     expect((encodeIR("responses", offIR, "deepseek-flash", { supportedEfforts: supported }) as any).reasoning).toBeUndefined();
 
     // Family-aware reasoning-off wire adaptation:
-    // - OpenRouter converts chat_template_kwargs.thinking=false into reasoning:{enabled:false}
+    // - OpenRouter converts chat_template_kwargs thinking/enable_thinking=false into reasoning:{enabled:false}
     // - Strict OpenAI strips chat_template_kwargs
-    // - Synthetic/generic keeps chat_template_kwargs:{thinking:false}
+    // - Synthetic/generic keeps chat_template_kwargs:{thinking:false,enable_thinking:false}
     const offChat = encodeIR("openai", offIR, "deepseek-flash", { supportedEfforts: supported }) as Record<string, unknown>;
     const orOff = normalizeAttemptBody(offChat, {
       via: "openai",
@@ -345,7 +345,7 @@ describe("IR request and target regressions", () => {
       openai_base_url: "https://api.synthetic.new/v1",
       upstreamModel: "hf:deepseek-ai/DeepSeek-V4.1-Flash",
     }) as any;
-    expect(synOff.chat_template_kwargs).toEqual({ thinking: false });
+    expect(synOff.chat_template_kwargs).toEqual({ thinking: false, enable_thinking: false });
 
     // OpenRouter must preserve reasoning: { enabled: false } for ALL open-weight
     // thinking families (including gpt-oss and minimax) on both translated and
@@ -474,5 +474,177 @@ describe("IR request and target regressions", () => {
       "m",
     );
     expect(anth).toMatchObject({ inTok: 805, cacheTok: 137216, outTok: 0, reportedUsage: true });
+  });
+  test("chat thinking-off dialects decode to reasoningEffort:'none' and survive cross-provider failover", async () => {
+    const base = { model: "qwen3-32b", messages: [{ role: "user", content: "hi" }] };
+    const offBodies: Record<string, unknown>[] = [
+      { ...base, chat_template_kwargs: { thinking: false } },
+      { ...base, chat_template_kwargs: { enable_thinking: false } },
+      { ...base, reasoning: { enabled: false } },
+      { ...base, reasoning: { effort: "none" } },
+      { ...base, thinking: { type: "disabled" } },
+    ];
+    for (const body of offBodies) {
+      const ir = await decodeToIR("openai", body);
+      expect(ir.params.reasoningEffort).toBe("none");
+
+      // Failover to open-weight Chat target keeps thinking off (never resets to "high").
+      const chatOut = encodeIR("openai", ir, "Qwen/Qwen3-32B") as any;
+      expect(chatOut.reasoning_effort).toBeUndefined();
+      expect(chatOut.chat_template_kwargs).toEqual({ thinking: false, enable_thinking: false });
+
+      // Failover to Anthropic keeps thinking disabled.
+      const anthOut = encodeIR("anthropic", ir, "claude-haiku-4-5") as any;
+      expect(anthOut.thinking).toEqual({ type: "disabled" });
+
+      // Failover to Responses omits reasoning instead of defaulting to "high".
+      const respOut = encodeIR("responses", ir, "deepseek-flash") as any;
+      expect(respOut.reasoning).toBeUndefined();
+    }
+
+    // normalizeForTarget: generic open-weight completes missing flag when only one is set,
+    // preserves extra kwargs, and stays reference-identical when already normalized.
+    const onlyThinking = normalizeAttemptBody(
+      { ...base, chat_template_kwargs: { thinking: false, add_generation_prompt: true } },
+      { via: "openai", openai_base_url: "https://llm.hezz.it/v1", upstreamModel: "Qwen/Qwen3-32B" },
+    ) as any;
+    expect(onlyThinking.chat_template_kwargs).toEqual({
+      thinking: false,
+      enable_thinking: false,
+      add_generation_prompt: true,
+    });
+    expect(
+      normalizeAttemptBody(onlyThinking, {
+        via: "openai",
+        openai_base_url: "https://llm.hezz.it/v1",
+        upstreamModel: "Qwen/Qwen3-32B",
+      }),
+    ).toBe(onlyThinking);
+
+    const onlyEnable = normalizeAttemptBody(
+      { ...base, chat_template_kwargs: { enable_thinking: false } },
+      { via: "openai", openai_base_url: "https://llm.hezz.it/v1", upstreamModel: "deepseek-v3.2" },
+    ) as any;
+    expect(onlyEnable.chat_template_kwargs).toEqual({ thinking: false, enable_thinking: false });
+
+    const reqEffortNone = normalizeAttemptBody(
+      { ...base, reasoning_effort: "none" },
+      { via: "openai", openai_base_url: "https://llm.hezz.it/v1", upstreamModel: "deepseek-v3.2" },
+    ) as any;
+    expect(reqEffortNone.reasoning_effort).toBeUndefined();
+    expect(reqEffortNone.chat_template_kwargs).toEqual({ thinking: false, enable_thinking: false });
+
+    // OpenRouter strips BOTH thinking and enable_thinking when mapping to reasoning:{enabled:false},
+    // preserving unrelated chat_template_kwargs entries.
+    const orBoth = normalizeAttemptBody(
+      { ...base, chat_template_kwargs: { thinking: false, enable_thinking: false, add_generation_prompt: true } },
+      { via: "openai", openai_base_url: "https://openrouter.ai/api/v1", upstreamModel: "qwen/qwen3-32b" },
+    ) as any;
+    expect(orBoth.chat_template_kwargs).toEqual({ add_generation_prompt: true });
+    expect(orBoth.reasoning).toEqual({ enabled: false });
+
+    const orEnableOnly = normalizeAttemptBody(
+      { ...base, chat_template_kwargs: { enable_thinking: false } },
+      { via: "openai", openai_base_url: "https://openrouter.ai/api/v1", upstreamModel: "qwen/qwen3-32b" },
+    ) as any;
+    expect(orEnableOnly.chat_template_kwargs).toBeUndefined();
+    expect(orEnableOnly.reasoning).toEqual({ enabled: false });
+
+    // Same-protocol Chat Completions passthrough preserves ALL Chat thinking-off dialects
+    // (reasoning:{effort:"none"}, reasoning:{enabled:false}, thinking:{type:"disabled"})
+    // for both OpenRouter and generic/Synthetic open-weight backends.
+    for (const modelId of ["deepseek/deepseek-v4.1-flash", "openai/gpt-oss-120b", "minimax/minimax-m2.5"]) {
+      const orEffortNone = normalizeAttemptBody(
+        { ...base, model: modelId, reasoning: { effort: "none" } },
+        { via: "openai", openai_base_url: "https://openrouter.ai/api/v1", upstreamModel: modelId },
+      ) as any;
+      expect(orEffortNone.reasoning).toEqual({ enabled: false });
+
+      const orEffortNoneExtra = normalizeAttemptBody(
+        { ...base, model: modelId, reasoning: { effort: "none", exclude: true } },
+        { via: "openai", openai_base_url: "https://openrouter.ai/api/v1", upstreamModel: modelId },
+      ) as any;
+      expect(orEffortNoneExtra.reasoning).toEqual({ exclude: true, enabled: false });
+
+      // Already-normalized { reasoning: { enabled: false } } stays reference-identical on OpenRouter.
+      const alreadyOrOff = { ...base, model: modelId, reasoning: { enabled: false } };
+      const orDisabled = normalizeAttemptBody(alreadyOrOff, {
+        via: "openai",
+        openai_base_url: "https://openrouter.ai/api/v1",
+        upstreamModel: modelId,
+      });
+      expect(orDisabled).toBe(alreadyOrOff);
+
+      const orThinkingDisabled = normalizeAttemptBody(
+        { ...base, model: modelId, thinking: { type: "disabled" } },
+        { via: "openai", openai_base_url: "https://openrouter.ai/api/v1", upstreamModel: modelId },
+      ) as any;
+      expect(orThinkingDisabled.thinking).toBeUndefined();
+      expect(orThinkingDisabled.reasoning).toEqual({ enabled: false });
+
+      const orCtkAndThinkingDisabled = normalizeAttemptBody(
+        {
+          ...base,
+          model: modelId,
+          chat_template_kwargs: { thinking: false, add_generation_prompt: true },
+          thinking: { type: "disabled" },
+        },
+        { via: "openai", openai_base_url: "https://openrouter.ai/api/v1", upstreamModel: modelId },
+      ) as any;
+      expect(orCtkAndThinkingDisabled.thinking).toBeUndefined();
+      expect(orCtkAndThinkingDisabled.chat_template_kwargs).toEqual({ add_generation_prompt: true });
+      expect(orCtkAndThinkingDisabled.reasoning).toEqual({ enabled: false });
+    }
+
+    for (const [baseUrl, modelId] of [
+      ["https://llm.hezz.it/v1", "Qwen/Qwen3-32B"],
+      ["https://api.synthetic.new/v1", "hf:deepseek-ai/DeepSeek-V4.1-Flash"],
+    ] as const) {
+      const genEffortNone = normalizeAttemptBody(
+        { ...base, model: modelId, reasoning: { effort: "none" } },
+        { via: "openai", openai_base_url: baseUrl, upstreamModel: modelId },
+      ) as any;
+      expect(genEffortNone.reasoning).toBeUndefined();
+      expect(genEffortNone.chat_template_kwargs).toEqual({ thinking: false, enable_thinking: false });
+
+      const genReasoningDisabled = normalizeAttemptBody(
+        { ...base, model: modelId, reasoning: { enabled: false }, chat_template_kwargs: { add_generation_prompt: true } },
+        { via: "openai", openai_base_url: baseUrl, upstreamModel: modelId },
+      ) as any;
+      expect(genReasoningDisabled.reasoning).toBeUndefined();
+      expect(genReasoningDisabled.chat_template_kwargs).toEqual({
+        add_generation_prompt: true,
+        thinking: false,
+        enable_thinking: false,
+      });
+
+      const genThinkingDisabled = normalizeAttemptBody(
+        { ...base, model: modelId, thinking: { type: "disabled" } },
+        { via: "openai", openai_base_url: baseUrl, upstreamModel: modelId },
+      ) as any;
+      expect(genThinkingDisabled.thinking).toBeUndefined();
+      expect(genThinkingDisabled.chat_template_kwargs).toEqual({ thinking: false, enable_thinking: false });
+    }
+
+    // Active reasoning effort tiers (low/medium/high/xhigh/max) remain untouched on passthrough.
+    for (const tier of ["low", "medium", "high", "xhigh", "max"] as const) {
+      const orActive = { ...base, model: "deepseek/deepseek-v4.1-flash", reasoning_effort: tier };
+      expect(
+        normalizeAttemptBody(orActive, {
+          via: "openai",
+          openai_base_url: "https://openrouter.ai/api/v1",
+          upstreamModel: "deepseek/deepseek-v4.1-flash",
+        }),
+      ).toBe(orActive);
+
+      const genActive = { ...base, model: "Qwen/Qwen3-32B", reasoning_effort: tier };
+      expect(
+        normalizeAttemptBody(genActive, {
+          via: "openai",
+          openai_base_url: "https://llm.hezz.it/v1",
+          upstreamModel: "Qwen/Qwen3-32B",
+        }),
+      ).toBe(genActive);
+    }
   });
 });

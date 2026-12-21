@@ -217,7 +217,7 @@ test("talk turns keep only the trailing plain text (interim text is ephemeral)",
   const list: ChatMessage[] = [
     {id:"u",role:"user",srcIdx:0,blocks:[{type:"text",text:"hi"}]},
     {id:"a1",role:"assistant",srcIdx:1,blocks:[{type:"text",text:"Let me search that."}]},
-    {id:"a2",role:"assistant",srcIdx:2,blocks:[{type:"tool_call",toolId:"s",toolName:"search_web"}]},
+    {id:"a2",role:"assistant",srcIdx:2,blocks:[{type:"tool_call",toolId:"s",toolName:"web_search"}]},
     {id:"t1",role:"tool",srcIdx:3,blocks:[{type:"tool_result",toolId:"s",toolResult:"results"}]},
     {id:"a3",role:"assistant",srcIdx:4,blocks:[{type:"text",text:"Final answer."}]},
   ];
@@ -665,10 +665,16 @@ describe("Indirect Code toolSummary", () => {
       result: { type: "tool_result", toolId: "e2", toolDetails: { dry_run: false } },
     })).toEqual({ icon: "iconoven:file-diff", verb: "Edited", target: "a.ts" });
   });
-  test("summarizes search_web and fetch_url calls", () => {
+  test("summarizes web_search and fetch_url calls", () => {
     expect(toolSummary({
-      call: { type: "tool_call", toolId: "w1", toolName: "search_web", toolArgs: JSON.stringify({ query: "golang html parser" }) }
+      call: { type: "tool_call", toolId: "w1", toolName: "web_search", toolArgs: JSON.stringify({ query: "golang html parser" }) }
     })).toEqual({ icon: "iconoven:globe", verb: "Searching web", target: "golang html parser" });
+    expect(toolSummary({
+      call: { type: "tool_call", toolId: "w1b", toolName: "web_search", toolArgs: JSON.stringify({ query: "asyncio", allowed_domains: ["https://www.docs.python.org/3/", "github.com"] }) }
+    })).toEqual({ icon: "iconoven:globe", verb: "Searching web", target: "asyncio (docs.python.org, github.com)" });
+    expect(toolSummary({
+      call: { type: "tool_call", toolId: "w1c", toolName: "web_search", toolArgs: JSON.stringify({ query: "asyncio", allowed_domains: ["docs.python.org", "github.com", "peps.python.org"] }) }
+    })).toEqual({ icon: "iconoven:globe", verb: "Searching web", target: "asyncio (docs.python.org +2)" });
     expect(toolSummary({
       call: { type: "tool_call", toolId: "w2", toolName: "fetch_url", toolArgs: JSON.stringify({ url: "https://www.example.com/post?q=1" }) }
     })).toEqual({ icon: "iconoven:link", verb: "Fetching", target: "example.com" });

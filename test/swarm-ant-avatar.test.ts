@@ -273,7 +273,7 @@ beforeAll(async () => {
             `,
             loader: "js",
           }));
-          build.onResolve({ filter: /^(highlight\.js|katex)/ }, (args) => ({
+          build.onResolve({ filter: /^(highlight\.js|katex|mermaid)/ }, (args) => ({
             path: args.path,
             namespace: "stub-heavy",
           }));
@@ -350,7 +350,7 @@ beforeAll(async () => {
           build.onResolve({ filter: /^solid-js$/ }, () => ({ path: solidClientPath }));
           build.onResolve({ filter: /^solid-js\/store$/ }, () => ({ path: solidStorePath }));
           build.onResolve({ filter: /^solid-js\/web$/ }, () => ({ path: solidWebPath }));
-          build.onResolve({ filter: /^(highlight\.js|katex)/ }, (args) => ({
+          build.onResolve({ filter: /^(highlight\.js|katex|mermaid)/ }, (args) => ({
             path: args.path,
             namespace: "stub-heavy",
           }));
@@ -385,7 +385,7 @@ beforeAll(async () => {
             `,
             loader: "js",
           }));
-          build.onResolve({ filter: /^(highlight\.js|katex)/ }, (args) => ({
+          build.onResolve({ filter: /^(highlight\.js|katex|mermaid)/ }, (args) => ({
             path: args.path,
             namespace: "stub-heavy",
           }));

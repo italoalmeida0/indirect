@@ -37,10 +37,17 @@ const TalkContinueNudgeText = "<system-warn>Automated system notice (not from th
 // fast-chat turns (even at effort=max) deliver high-craft results quickly
 // instead of spiraling into 6-7 minute max_tokens exhaustion.
 const (
-	DefaultTalkThinkingHandoffAfter    = 20 * time.Second
-	DefaultTalkThinkingHandoffMinChars = 4000
-	maxThinkingHandoffNotesChars       = 7000
+	DefaultTalkThinkingHandoffAfter    = 18 * time.Second
+	DefaultTalkThinkingHandoffMinChars = 3500
+	maxThinkingHandoffNotesChars       = 5000
+	maxThinkingHandoffFinalNotesChars  = 2500
+	maxThinkingHandoffsPerStep         = 2
 )
+
+// ErrThinkingHandoffExhausted is returned when a model keeps streaming
+// reasoning without producing visible output or tool calls even after
+// forced-off thinking handoffs exhaust their retry budget.
+var ErrThinkingHandoffExhausted = errors.New("model kept streaming reasoning after thinking handoffs without producing output — try lowering reasoning effort")
 
 // completionNudgeTemplate is the discarded-text nudge. The turn-ending tool
 // name is spliced in by the loop (a.CompletionTool), so the nudge always
@@ -181,7 +188,38 @@ const (
 type stepOverrides struct {
 	forceReasoning    bool
 	reasoningValue    string
+	handoffAttempt    int
 	ephemeralReminder string
+}
+
+func forcedOffHandoffAfter(base time.Duration) time.Duration {
+	half := base / 2
+	if base >= DefaultTalkThinkingHandoffAfter {
+		return max(8*time.Second, half)
+	}
+	if half < 10*time.Millisecond && base >= 10*time.Millisecond {
+		return 10 * time.Millisecond
+	}
+	if half <= 0 {
+		return base
+	}
+	return half
+}
+
+func hardSafetyHandoffAfter(base time.Duration) time.Duration {
+	doubled := base * 2
+	if base >= DefaultTalkThinkingHandoffAfter {
+		return max(30*time.Second, doubled)
+	}
+	return doubled
+}
+
+func hardSafetyHandoffMinChars(minChars int) int {
+	quad := minChars * 4
+	if minChars >= DefaultTalkThinkingHandoffMinChars {
+		return max(16000, quad)
+	}
+	return max(1, quad)
 }
 
 type thinkingHandoffError struct {
@@ -234,10 +272,14 @@ func compactThinkingNotes(raw string, maxChars int) string {
 	if maxChars <= 0 || len(s) <= maxChars {
 		return s
 	}
-	half := maxChars / 2
-	head := truncateUTF8Prefix(s, half)
-	tail := truncateUTF8Suffix(s, half)
-	return head + "\n...[middle omitted]...\n" + tail
+	const sep = "\n...[middle omitted]...\n"
+	if maxChars <= len(sep) {
+		return truncateUTF8Prefix(s, maxChars)
+	}
+	budget := maxChars - len(sep)
+	head := truncateUTF8Prefix(s, budget/2)
+	tail := truncateUTF8Suffix(s, budget-budget/2)
+	return head + sep + tail
 }
 
 func truncateUTF8Prefix(s string, maxBytes int) string {
@@ -269,6 +311,9 @@ func lastToolPassedWidgetLint(msgs []provider.Message) bool {
 		if m.Role == provider.RoleTool {
 			toolIdx = i
 			break
+		}
+		if m.Role == provider.RoleAssistant && strings.TrimSpace(extractText(m)) != "" {
+			return false
 		}
 		if m.Role == provider.RoleUser && !strings.HasPrefix(strings.TrimSpace(extractText(m)), "<system-") {
 			return false
@@ -317,24 +362,44 @@ func lastToolPassedWidgetLint(msgs []provider.Message) bool {
 	return sawLintOK
 }
 
-func buildThinkingHandoffReminder(notes string, talkMode bool, completionTool string, justPassedWidgetLint bool) string {
+func buildPostWidgetLintReplyReminder() string {
+	return "<system-reminder>\n" +
+		"Your widget ALREADY compiled and passed live render LINT OK in the previous step.\n" +
+		"Stop reasoning and DO NOT call widget_set, widget_edit, widget_read, or widget_lint again in this turn.\n" +
+		"Reply immediately to the user with the generative_ui fence (widget_id:, placeholder:, and optional state:) at the very top of your reply, followed by a concise controls/summary note.\n" +
+		"</system-reminder>"
+}
+
+func buildThinkingHandoffReminder(notes string, talkMode bool, completionTool string, justPassedWidgetLint bool, attempt int) string {
 	var b strings.Builder
 	b.WriteString("<system-reminder>\n")
+	if attempt >= maxThinkingHandoffsPerStep {
+		b.WriteString("FINAL EXECUTION ATTEMPT: Previous attempts spent too long reasoning without producing output. STOP ALL DELIBERATION IMMEDIATELY and output your concrete tool call or final answer NOW with ZERO further reasoning.\n")
+	}
 	if talkMode && justPassedWidgetLint {
 		b.WriteString("Your widget ALREADY compiled and passed live render LINT OK in the previous step. Stop reasoning and DO NOT call widget_set, widget_edit, widget_read, or widget_lint again in this turn.\n")
-		b.WriteString("Reply directly to the user RIGHT NOW with the generative_ui fence at the top of your reply and a concise summary/controls guide.\n")
+		b.WriteString("Reply directly to the user RIGHT NOW with the generative_ui fence at the top of your reply and a concise controls/summary note.\n")
 	} else if talkMode {
-		b.WriteString("You have finished upfront planning for this step (key design notes preserved below). Stop reasoning and execute your concrete next action IMMEDIATELY:\n")
+		if attempt < maxThinkingHandoffsPerStep {
+			b.WriteString("You have finished upfront planning for this step (key design notes preserved below). Stop reasoning and execute your concrete next action IMMEDIATELY:\n")
+		}
 		b.WriteString("- If you still need a domain craft subskill, call use_skill right now.\n")
-		b.WriteString("- If calling widget_set, ship ONE clean, complete, high-craft widget in ~240-440 lines (strictly <= 480 lines; concise helpers, real 3D Three.js when 3D is requested, zero bloated boilerplate).\n")
-		b.WriteString("- Once a widget passes LINT OK, do NOT call widget_set or widget_edit again — reply directly to the user with the generative_ui fence at the top.\n")
-		b.WriteString("- Otherwise call the next tool (widget_edit, search_web, fetch_url) or write your final answer directly to the user.\n")
+		b.WriteString("- If calling widget_set, ship ONE clean, complete, high-craft widget (~180-380 lines for tools/visualizers/dashboards, ~240-440 lines for 3D/RPG games; zero bloated boilerplate).\n")
+		b.WriteString("- Resolve CSS variables via getComputedStyle(document.documentElement) before passing colors to Canvas 2D or Chart.js, and use `import type` for TypeScript-only types like CSSProperties.\n")
+		b.WriteString("- Once a widget passes LINT OK, do NOT call widget_set or widget_edit again — reply immediately to the user with the generative_ui fence at the top.\n")
+		b.WriteString("- Otherwise call the next tool (widget_edit, web_search, fetch_url) or write your final answer directly to the user.\n")
 	} else if completionTool != "" {
-		b.WriteString("You have finished upfront planning for this step (key design notes preserved below). Stop reasoning and execute your next concrete workspace tool call IMMEDIATELY, or call ")
+		if attempt < maxThinkingHandoffsPerStep {
+			b.WriteString("You have finished upfront planning for this step (key design notes preserved below). ")
+		}
+		b.WriteString("Stop reasoning and execute your next concrete workspace tool call IMMEDIATELY, or call ")
 		b.WriteString(completionTool)
 		b.WriteString(" if all work is complete and verified.\n")
 	} else {
-		b.WriteString("You have finished upfront planning for this step (key design notes preserved below). Stop reasoning and execute your next concrete tool call or write your response directly to the user IMMEDIATELY.\n")
+		if attempt < maxThinkingHandoffsPerStep {
+			b.WriteString("You have finished upfront planning for this step (key design notes preserved below). ")
+		}
+		b.WriteString("Stop reasoning and execute your next concrete tool call or write your response directly to the user IMMEDIATELY.\n")
 	}
 	if strings.TrimSpace(notes) != "" {
 		b.WriteString("\n[Design notes from your reasoning]\n")
@@ -1094,19 +1159,31 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 		}
 
 		var (
-			stop                provider.StopReason
-			assistantMsg        provider.Message
-			discardedChars      int
-			thinkingTime        time.Duration
-			paraphraseWarned    bool
-			err                 error
-			overflowPasses      int
-			visionShedPasses    int
-			opaque400ShedPasses int
-			thinkingHandoffUsed bool
+			stop                 provider.StopReason
+			assistantMsg         provider.Message
+			discardedChars       int
+			thinkingTime         time.Duration
+			paraphraseWarned     bool
+			err                  error
+			overflowPasses       int
+			visionShedPasses     int
+			opaque400ShedPasses  int
+			thinkingHandoffCount int
+			lastHandoffNotes     string
 		)
 		stepOv := nextStepOv
 		nextStepOv = stepOverrides{}
+		thinkingHandoffCount = stepOv.handoffAttempt
+		a.mu.Lock()
+		talkPostLintOK := a.TalkMode && !stepOv.forceReasoning && lastToolPassedWidgetLint(a.messages)
+		a.mu.Unlock()
+		if talkPostLintOK {
+			stepOv = stepOverrides{
+				forceReasoning:    true,
+				reasoningValue:    "",
+				ephemeralReminder: buildPostWidgetLintReplyReminder(),
+			}
+		}
 		for attempt := 0; ; attempt++ {
 			stop, assistantMsg, discardedChars, thinkingTime, paraphraseWarned, err = a.oneTurnStep(ctx, step, stepOv, sink)
 			if err == nil {
@@ -1118,22 +1195,43 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 				break
 			}
 			var thErr *thinkingHandoffError
-			if errors.As(err, &thErr) && !thinkingHandoffUsed {
-				thinkingHandoffUsed = true
-				notes := compactThinkingNotes(thErr.Reasoning, maxThinkingHandoffNotesChars)
-				a.mu.Lock()
-				talkMode := a.TalkMode
-				completionTool := a.CompletionTool
-				justLintedOK := talkMode && lastToolPassedWidgetLint(a.messages)
-				a.mu.Unlock()
-				stepOv = stepOverrides{
-					forceReasoning:    true,
-					reasoningValue:    "",
-					ephemeralReminder: buildThinkingHandoffReminder(notes, talkMode, completionTool, justLintedOK),
+			if errors.As(err, &thErr) {
+				if thinkingHandoffCount < maxThinkingHandoffsPerStep {
+					thinkingHandoffCount++
+					notesBudget := maxThinkingHandoffNotesChars
+					rawNotes := thErr.Reasoning
+					if thinkingHandoffCount >= maxThinkingHandoffsPerStep {
+						notesBudget = maxThinkingHandoffFinalNotesChars
+						if lastHandoffNotes != "" && strings.TrimSpace(rawNotes) != "" {
+							rawNotes = lastHandoffNotes + "\n---\n" + strings.TrimSpace(rawNotes)
+						} else if strings.TrimSpace(rawNotes) == "" {
+							rawNotes = lastHandoffNotes
+						}
+					}
+					notes := compactThinkingNotes(rawNotes, notesBudget)
+					lastHandoffNotes = notes
+					a.mu.Lock()
+					talkMode := a.TalkMode
+					completionTool := a.CompletionTool
+					justLintedOK := talkMode && lastToolPassedWidgetLint(a.messages)
+					a.mu.Unlock()
+					stepOv = stepOverrides{
+						forceReasoning:    true,
+						reasoningValue:    "",
+						handoffAttempt:    thinkingHandoffCount,
+						ephemeralReminder: buildThinkingHandoffReminder(notes, talkMode, completionTool, justLintedOK, thinkingHandoffCount),
+					}
+					progressText := "Turning plan into output…"
+					if thinkingHandoffCount >= maxThinkingHandoffsPerStep {
+						progressText = "Forcing final output…"
+					}
+					sink(EvToolProgress{Text: progressText})
+					sink(EvRetry{Attempt: attempt + 1, Delay: 0, Err: thErr})
+					continue
 				}
-				sink(EvToolProgress{Text: "Turning plan into output…"})
-				sink(EvRetry{Attempt: attempt + 1, Delay: 0, Err: thErr})
-				continue
+				err = fmt.Errorf("%w (streamed %d reasoning chars over %s)", ErrThinkingHandoffExhausted, len(thErr.Reasoning), thErr.Elapsed.Round(time.Second))
+				stop = provider.StopError
+				break
 			}
 			pulseProgress := func(string) {
 				if sink != nil {
@@ -1313,6 +1411,7 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 				stepOv = stepOverrides{
 					forceReasoning:    true,
 					reasoningValue:    nextReason,
+					handoffAttempt:    stepOv.handoffAttempt,
 					ephemeralReminder: "<system-reminder>\nYour previous attempt entered a repetition loop and was aborted. Break out of the loop, keep reasoning brief, and immediately produce a clean non-repetitive response or tool call.\n</system-reminder>",
 				}
 				sink(EvToolProgress{Text: "Repetition detected — retrying response…"})
@@ -1397,7 +1496,11 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 				turnThinkingStopLengths++
 				if stopLengthNudges < maxStopLengthContinueNudges && turnThinkingStopLengths <= maxTurnThinkingStopLengths {
 					stopLengthNudges++
-					notes := compactThinkingNotes(extractReasoning(assistantMsg), maxThinkingHandoffNotesChars)
+					notesBudget := maxThinkingHandoffNotesChars
+					if turnThinkingStopLengths >= maxThinkingHandoffsPerStep {
+						notesBudget = maxThinkingHandoffFinalNotesChars
+					}
+					notes := compactThinkingNotes(extractReasoning(assistantMsg), notesBudget)
 					a.mu.Lock()
 					curReason := a.Reasoning
 					talkMode := a.TalkMode
@@ -1412,7 +1515,8 @@ func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent)) error {
 					nextStepOv = stepOverrides{
 						forceReasoning:    true,
 						reasoningValue:    nextReason,
-						ephemeralReminder: buildThinkingHandoffReminder(notes, talkMode, completionTool, justLintedOK),
+						handoffAttempt:    min(turnThinkingStopLengths, maxThinkingHandoffsPerStep-1),
+						ephemeralReminder: buildThinkingHandoffReminder(notes, talkMode, completionTool, justLintedOK, turnThinkingStopLengths),
 					}
 					emitStepThinkingNudges()
 					a.appendNudge(thinkingStopLengthNudge(completionTool), sink)
@@ -1722,6 +1826,13 @@ const maxRepetitionLoopRetries = 3
 // context cancellation stop immediately.
 func (a *Agent) canRetryError(err error, attempt int) bool {
 	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrThinkingHandoffExhausted) {
+		return false
+	}
+	var thErr *thinkingHandoffError
+	if errors.As(err, &thErr) {
 		return false
 	}
 	if errors.Is(err, ErrRepetitionLoop) {
@@ -2158,6 +2269,7 @@ func (a *Agent) oneTurnStep(ctx context.Context, step int, ov stepOverrides, sin
 		finalMsg         provider.Message
 		loopErr          error
 		handoffErr       *thinkingHandoffError
+		exhaustedErr     error
 		stepMaxInput     int
 		stepBestUsage    provider.Usage
 		reqEstTokens     int
@@ -2210,9 +2322,39 @@ streamLoop:
 				break
 			}
 			sink(EvReasoningDelta{Delta: e.Delta})
-			if !ov.forceReasoning && !sawVisibleOrTool && handoffAfter > 0 && handoffErr == nil {
+			if !sawVisibleOrTool && handoffAfter > 0 && handoffErr == nil && exhaustedErr == nil && loopErr == nil {
 				elapsed := thinkingTime + time.Since(thinkingStart)
-				if elapsed >= handoffAfter && reasoningBuf.Len() >= handoffMinChars {
+				rLen := reasoningBuf.Len()
+				if ov.handoffAttempt >= maxThinkingHandoffsPerStep {
+					hardAfter := hardSafetyHandoffAfter(handoffAfter)
+					hardMinChars := hardSafetyHandoffMinChars(handoffMinChars)
+					hardCeilingChars := max(24000, handoffMinChars*6)
+					if (elapsed >= hardAfter && rLen >= hardMinChars) || rLen >= hardCeilingChars {
+						exhaustedErr = fmt.Errorf("%w (streamed %d reasoning chars over %s)", ErrThinkingHandoffExhausted, rLen, elapsed.Round(time.Second))
+						cancelReq()
+						go func() {
+							for range stream {
+							}
+						}()
+						break streamLoop
+					}
+				} else if ov.forceReasoning && ov.reasoningValue == "" {
+					after := forcedOffHandoffAfter(handoffAfter)
+					minChars := max(1, handoffMinChars/2)
+					maxForcedOffChars := max(8000, handoffMinChars*2)
+					if (elapsed >= after && rLen >= minChars) || rLen >= maxForcedOffChars {
+						handoffErr = &thinkingHandoffError{
+							Reasoning: reasoningBuf.String(),
+							Elapsed:   elapsed,
+						}
+						cancelReq()
+						go func() {
+							for range stream {
+							}
+						}()
+						break streamLoop
+					}
+				} else if elapsed >= handoffAfter && rLen >= handoffMinChars {
 					handoffErr = &thinkingHandoffError{
 						Reasoning: reasoningBuf.String(),
 						Elapsed:   elapsed,
@@ -2280,6 +2422,12 @@ streamLoop:
 			return provider.StopAborted, provider.Message{}, 0, thinkingTime, false, ctx.Err()
 		}
 		return provider.StopAborted, provider.Message{}, 0, thinkingTime, false, handoffErr
+	}
+	if exhaustedErr != nil {
+		if ctx.Err() != nil {
+			return provider.StopAborted, provider.Message{}, 0, thinkingTime, false, ctx.Err()
+		}
+		return provider.StopError, provider.Message{}, 0, thinkingTime, false, exhaustedErr
 	}
 	if loopErr != nil {
 		finalErr = loopErr

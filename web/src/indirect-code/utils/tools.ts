@@ -15,7 +15,7 @@ export const DAEMON_BUILTIN_TOOLS = [
   "inspect",
   "bash",
   "run_code",
-  "search_web",
+  "web_search",
   "fetch_url",
   "bg_check",
   "bg_await",

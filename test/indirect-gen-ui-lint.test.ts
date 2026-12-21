@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { ensureObscuraBrowser } from "../server/routes/obscura";
-import { runWidgetLint } from "../server/routes/widget-lint";
+import { LINT_PAGE_CSP, lintPageHTML, runWidgetLint } from "../server/routes/widget-lint";
 import { compileJsxModule } from "../web/src/indirect-code/components/generative-ui/jsx-compile";
 
 let prevLintConcurrency: string | undefined;
@@ -1617,5 +1617,204 @@ if (r.fyUnique !== 4) throw new Error("FisherYatesPermutation: " + r.fyUnique);
     const res = await runWidgetLint({ id: "t-obl-pand", source: src, test: testCode });
     expect(res.errors).toEqual([]);
     expect(res.ok).toBe(true);
+  }, 60_000);
+
+  test("static Canvas 2D / Chart.js var(--...) check fails lint with original line frame and ignores JSX/SVG", async () => {
+    const badCanvas = `import { useEffect, useRef } from "react";
+export default function App() {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  const draw = () => {
+    const ctx = ref.current?.getContext("2d");
+    if (!ctx) return;
+    const g = ctx.createLinearGradient(0, 0, 100, 0);
+    g.addColorStop(0, "var(--gu-brand)");
+    ctx.fillStyle = "var(--gu-text)";
+  };
+  return <div className="gu-root"><canvas ref={ref} width={100} height={60} /><button onClick={draw}>Draw</button></div>;
+}`;
+    const badRes = await runWidgetLint({ id: "t-canvas-var", source: badCanvas });
+    expect(badRes.ok).toBe(false);
+    const auditErrs = badRes.errors.filter((e) => e.phase === "audit");
+    expect(auditErrs.length).toBe(2);
+    expect(auditErrs[0].line).toBe(8);
+    expect(auditErrs[0].message).toContain("var(--gu-brand)");
+    expect(auditErrs[0].message).toContain("getComputedStyle");
+    expect(auditErrs[0].message).toContain("8 |");
+    expect(auditErrs[1].line).toBe(9);
+    expect(auditErrs[1].message).toContain("var(--gu-text)");
+
+    const okCss = `export default function App() {
+  return (
+    <div className="gu-root" style={{ color: "var(--gu-text)", backgroundColor: "var(--gu-bg)" }}>
+      <style>{\`.x { border-color: var(--gu-line); }\`}</style>
+      <svg width="24" height="24"><circle cx="12" cy="12" r="8" fill="var(--gu-brand)" /></svg>
+    </div>
+  );
+}`;
+    const okRes = await runWidgetLint({ id: "t-css-var-ok", source: okCss });
+    expect(okRes.errors).toEqual([]);
+    expect(okRes.ok).toBe(true);
+    expect((okRes.notes || []).some((n) => n.includes("overflow"))).toBe(false);
+  }, 60_000);
+
+  test("unreferenced React TS type import passes lint while unsupported runtime React import fails audit", async () => {
+    const typeOk = `import { useState, CSSProperties } from "react";
+export default function App() {
+  const [n] = useState(1);
+  const s: CSSProperties = { color: "var(--gu-text)" };
+  return <div className="gu-root" style={s}>{n}</div>;
+}`;
+    const okRes = await runWidgetLint({ id: "t-react-type-ok", source: typeOk });
+    expect(okRes.errors).toEqual([]);
+    expect(okRes.ok).toBe(true);
+
+    const badHook = `import { useState, useOptimistic } from "react";
+export default function App() {
+  const [n] = useState(1);
+  const [opt] = useOptimistic(n);
+  return <div className="gu-root">{opt}</div>;
+}`;
+    const badRes = await runWidgetLint({ id: "t-react-bad-hook", source: badHook });
+    expect(badRes.ok).toBe(false);
+    expect(badRes.errors[0].phase).toBe("audit");
+    expect(badRes.errors[0].message).toContain("unsupported react import 'useOptimistic'");
+    expect(badRes.errors[0].line).toBe(1);
+  }, 60_000);
+
+  test("smoke lint exercises primary action button click and catches post-start rAF crashes", async () => {
+    const src = `import { useEffect, useState } from "react";
+export default function App() {
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => {
+    if (!playing) return;
+    let id = 0;
+    let ticks = 0;
+    const loop = () => {
+      ticks++;
+      if (ticks >= 2) throw new Error("post-start rAF boom");
+      id = requestAnimationFrame(loop);
+    };
+    id = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(id);
+  }, [playing]);
+  return (
+    <div className="gu-root">
+      <button className="gu-btn-primary" onClick={() => setPlaying(true)}>Play</button>
+    </div>
+  );
+}`;
+    const res = await runWidgetLint({ id: "t-click-play", source: src });
+    expect(res.ok).toBe(false);
+    expect(res.errors.some((e) => e.phase === "render" && e.message.includes("post-start rAF boom"))).toBe(true);
+  }, 60_000);
+
+  test("smoke lint exercises 390px mobile resize and catches narrow-viewport crashes + notes wide overflow", async () => {
+    const narrowCrash = `import { useEffect, useRef } from "react";
+export default function App() {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    const onResize = () => {
+      const w = document.body.clientWidth;
+      if (w > 0 && w <= 400) {
+        const ctx = ref.current?.getContext("2d");
+        ctx?.beginPath();
+        ctx?.arc(50, 50, -10, 0, Math.PI * 2);
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return <div className="gu-root"><canvas ref={ref} width={100} height={100} /></div>;
+}`;
+    const crashRes = await runWidgetLint({ id: "t-mobile-crash", source: narrowCrash });
+    expect(crashRes.ok).toBe(false);
+    expect(crashRes.errors.some((e) => e.phase === "render" && /negative|radius|IndexSizeError/i.test(e.message))).toBe(true);
+
+    const wideWidget = `export default function App() {
+  return <div style={{ width: "720px", height: "40px" }}>wide block</div>;
+}`;
+    const wideRes = await runWidgetLint({ id: "t-mobile-overflow-note", source: wideWidget });
+    expect(wideRes.ok).toBe(true);
+    expect(wideRes.errors).toEqual([]);
+    expect((wideRes.notes || []).some((n) => n.includes("390px") && n.includes("overflow"))).toBe(true);
+  }, 60_000);
+
+  test("LINT_PAGE_CSP blocks form navigation with form-action 'none'", () => {
+    expect(LINT_PAGE_CSP).toContain("form-action 'none'");
+    const html = lintPageHTML("{}", false, {});
+    expect(html).toContain("form-action 'none'");
+  });
+
+  test("static audit and runtime patchGrad catch nested color-mix var(--...) and non-finite addColorStop offsets", async () => {
+    // Static audit catches nested color-mix string & multi-quasi template literal.
+    const nestedStatic = `import { useRef } from "react";
+export default function App() {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  const draw = (c: string) => {
+    const ctx = ref.current?.getContext("2d");
+    if (!ctx) return;
+    const g = ctx.createLinearGradient(0, 0, 100, 0);
+    g.addColorStop(0, "color-mix(in oklab, var(--gu-brand) 30%, transparent)");
+    ctx.fillStyle = \`color-mix(in oklab, \${c}, var(--gu-brand))\`;
+  };
+  return <div className="gu-root"><canvas ref={ref} width={100} height={60} /><button onClick={() => draw("#fff")}>Draw</button></div>;
+}`;
+    const staticRes = await runWidgetLint({ id: "t-canvas-nested-var-static", source: nestedStatic });
+    expect(staticRes.ok).toBe(false);
+    const staticAudit = staticRes.errors.filter((e) => e.phase === "audit");
+    expect(staticAudit.length).toBe(2);
+    expect(staticAudit[0].line).toBe(8);
+    expect(staticAudit[1].line).toBe(9);
+
+    // Runtime smoke lint (patchGrad) catches dynamically constructed nested var(--...).
+    const nestedRuntime = `import { useEffect, useRef } from "react";
+export default function App() {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    const ctx = ref.current?.getContext("2d");
+    if (!ctx) return;
+    const g = ctx.createLinearGradient(0, 0, 100, 0);
+    const dynColor = ["color-mix(in oklab, ", "var(", "--gu-brand) 30%, transparent)"].join("");
+    g.addColorStop(0, dynColor);
+  }, []);
+  return <div className="gu-root"><canvas ref={ref} width={100} height={60} /></div>;
+}`;
+    const runtimeVarRes = await runWidgetLint({ id: "t-canvas-nested-var-runtime", source: nestedRuntime });
+    expect(runtimeVarRes.ok).toBe(false);
+    expect(
+      runtimeVarRes.errors.some((e) => e.phase === "render" && /SyntaxError|could not be parsed as a color/i.test(e.message)),
+    ).toBe(true);
+
+    // Runtime patchGrad throws TypeError for NaN / Infinity gradient stops (matching Chrome).
+    const nanOffset = `import { useEffect, useRef } from "react";
+export default function App() {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    const ctx = ref.current?.getContext("2d");
+    if (!ctx) return;
+    const g = ctx.createLinearGradient(0, 0, 100, 0);
+    g.addColorStop(NaN, "#ffffff");
+  }, []);
+  return <div className="gu-root"><canvas ref={ref} width={100} height={60} /></div>;
+}`;
+    const nanRes = await runWidgetLint({ id: "t-canvas-nan-stop", source: nanOffset });
+    expect(nanRes.ok).toBe(false);
+    expect(nanRes.errors.some((e) => e.phase === "render" && /TypeError|non-finite/i.test(e.message))).toBe(true);
+
+    // Runtime patchGrad still throws IndexSizeError for finite out-of-range offsets.
+    const oorOffset = `import { useEffect, useRef } from "react";
+export default function App() {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    const ctx = ref.current?.getContext("2d");
+    if (!ctx) return;
+    const g = ctx.createLinearGradient(0, 0, 100, 0);
+    g.addColorStop(1.5, "#ffffff");
+  }, []);
+  return <div className="gu-root"><canvas ref={ref} width={100} height={60} /></div>;
+}`;
+    const oorRes = await runWidgetLint({ id: "t-canvas-oor-stop", source: oorOffset });
+    expect(oorRes.ok).toBe(false);
+    expect(oorRes.errors.some((e) => e.phase === "render" && /IndexSizeError|outside the range/i.test(e.message))).toBe(true);
   }, 60_000);
 });

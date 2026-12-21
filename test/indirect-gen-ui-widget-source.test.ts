@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  failWidgetFetch,
   fetchWidgetSource,
   invalidateWidgetSources,
   noteWidgetData,
@@ -34,11 +35,15 @@ describe("widget source cache", () => {
     const p1 = fetchWidgetSource((c) => sent.push(c), "h1", "s1", "w1");
     expect(sent).toHaveLength(1);
     noteWidgetData({ requestId: sent[0].requestId, sessionId: "s1", widget: rec("w1", "v1") });
-    expect((await p1)?.source).toBe("v1");
+    const r1 = await p1;
+    expect(r1.status).toBe("ok");
+    if (r1.status === "ok") expect(r1.widget.source).toBe("v1");
 
     const p2 = fetchWidgetSource((c) => sent.push(c), "h1", "s1", "w1");
     expect(sent).toHaveLength(1); // cache hit: no new command
-    expect((await p2)?.source).toBe("v1");
+    const r2 = await p2;
+    expect(r2.status).toBe("ok");
+    if (r2.status === "ok") expect(r2.widget.source).toBe("v1");
     invalidateWidgetSources("s1");
     await drain();
   });
@@ -48,7 +53,7 @@ describe("widget source cache", () => {
     const before = widgetSourceVersion.get();
     const p = fetchWidgetSource((c) => sent.push(c), "h1", "s2", "w2", 0);
     // Simulate the request timing out, then the daemon answering late.
-    expect(await p).toBeNull();
+    expect(await p).toEqual({ status: "unavailable", reason: "timeout" });
     await drain();
     noteWidgetData({ requestId: sent[0].requestId, sessionId: "s2", widget: rec("w2", "late") });
     expect(widgetSourceVersion.get()).toBeGreaterThan(before);
@@ -57,26 +62,49 @@ describe("widget source cache", () => {
     // stayed empty forever.
     const p2 = fetchWidgetSource((c) => sent.push(c), "h1", "s2", "w2");
     expect(sent).toHaveLength(1);
-    expect((await p2)?.source).toBe("late");
+    const r2 = await p2;
+    expect(r2.status).toBe("ok");
+    if (r2.status === "ok") expect(r2.widget.source).toBe("late");
     invalidateWidgetSources("s2");
     await drain();
   });
 
-  test("null answers are never cached (widget_set later must be visible)", async () => {
+  test("confirmed missing answers are never cached (widget_set later must be visible)", async () => {
     const sent: Sent = [];
-    const p = fetchWidgetSource((c) => sent.push(c), "h1", "s3", "w3", 0);
-    // Daemon answers "no widget".
-    noteWidgetData({ requestId: sent[0].requestId, sessionId: "s3" });
-    expect(await p).toBeNull();
+    const p = fetchWidgetSource((c) => sent.push(c), "h1", "s3", "w3", 5000);
+    // Daemon confirms "no widget".
+    noteWidgetData({ requestId: sent[0].requestId, sessionId: "s3", found: false });
+    expect(await p).toEqual({ status: "missing" });
 
     // widget_set happens (invalidates), then a fence re-renders.
     invalidateWidgetSources("s3", "w3");
     await drain();
     const p2 = fetchWidgetSource((c) => sent.push(c), "h1", "s3", "w3");
-    expect(sent).toHaveLength(2); // a fresh request, NOT a cached null
+    expect(sent).toHaveLength(2); // a fresh request, NOT a cached missing
     noteWidgetData({ requestId: sent[1].requestId, sessionId: "s3", widget: rec("w3", "fresh") });
-    expect((await p2)?.source).toBe("fresh");
+    const r2 = await p2;
+    expect(r2.status).toBe("ok");
+    if (r2.status === "ok") expect(r2.widget.source).toBe("fresh");
     invalidateWidgetSources("s3");
+    await drain();
+  });
+
+  test("busy daemon answers resolve unavailable (not missing) and never cache", async () => {
+    const sent: Sent = [];
+    const before = widgetSourceVersion.get();
+    const p = fetchWidgetSource((c) => sent.push(c), "h1", "s3b", "w3b", 5000);
+    noteWidgetData({ requestId: sent[0].requestId, sessionId: "s3b", busy: true });
+    expect(await p).toEqual({ status: "unavailable", reason: "busy" });
+
+    // A follow-up retry sends a fresh request (busy was not cached).
+    const p2 = fetchWidgetSource((c) => sent.push(c), "h1", "s3b", "w3b", 5000);
+    expect(sent).toHaveLength(2);
+    noteWidgetData({ requestId: sent[1].requestId, sessionId: "s3b", widget: rec("w3b", "recovered") });
+    const r2 = await p2;
+    expect(r2.status).toBe("ok");
+    if (r2.status === "ok") expect(r2.widget.source).toBe("recovered");
+    expect(widgetSourceVersion.get()).toBeGreaterThanOrEqual(before);
+    invalidateWidgetSources("s3b");
     await drain();
   });
 
@@ -90,8 +118,10 @@ describe("widget source cache", () => {
     const p2 = fetchWidgetSource((c) => sent.push(c), "h1", "s4", "w4");
     expect(sent).toHaveLength(2); // re-fetched after invalidation
     noteWidgetData({ requestId: sent[1].requestId, sessionId: "s4", widget: rec("w4", "new") });
-    expect((await p2)?.source).toBe("new");
-    expect(await p).toBeNull(); // the invalidated request resolved null
+    const r2 = await p2;
+    expect(r2.status).toBe("ok");
+    if (r2.status === "ok") expect(r2.widget.source).toBe("new");
+    expect((await p).status).toBe("unavailable"); // the invalidated request resolved unavailable
     invalidateWidgetSources("s4");
     await drain();
   });
@@ -110,9 +140,13 @@ describe("widget source cache", () => {
     const a2 = fetchWidgetSource((c) => sent.push(c), "h1", "s5", "wa");
     const b2 = fetchWidgetSource((c) => sent.push(c), "h1", "s5", "wb");
     expect(sent).toHaveLength(3); // only wa re-requested
-    expect((await b2)?.source).toBe("B");
+    const rb2 = await b2;
+    expect(rb2.status).toBe("ok");
+    if (rb2.status === "ok") expect(rb2.widget.source).toBe("B");
     noteWidgetData({ requestId: sent[2].requestId, sessionId: "s5", widget: rec("wa", "A2") });
-    expect((await a2)?.source).toBe("A2");
+    const ra2 = await a2;
+    expect(ra2.status).toBe("ok");
+    if (ra2.status === "ok") expect(ra2.widget.source).toBe("A2");
     invalidateWidgetSources("s5");
     await drain();
   });
@@ -121,7 +155,9 @@ describe("widget source cache", () => {
     const sent: Sent = [];
     const p = fetchWidgetSource((c) => sent.push(c), "h1", "gone", "w");
     noteWidgetData({ requestId: sent[0].requestId, sessionId: "gone", widget: rec("w", "old") });
-    expect((await p)?.source).toBe("old");
+    const r1 = await p;
+    expect(r1.status).toBe("ok");
+    if (r1.status === "ok") expect(r1.widget.source).toBe("old");
 
     // Re-entering the session drops its cache (fresh source on return).
     invalidateWidgetSources("gone");
@@ -129,7 +165,9 @@ describe("widget source cache", () => {
     const p2 = fetchWidgetSource((c) => sent.push(c), "h1", "gone", "w");
     expect(sent).toHaveLength(2);
     noteWidgetData({ requestId: sent[1].requestId, sessionId: "gone", widget: rec("w", "updated") });
-    expect((await p2)?.source).toBe("updated");
+    const r2 = await p2;
+    expect(r2.status).toBe("ok");
+    if (r2.status === "ok") expect(r2.widget.source).toBe("updated");
     invalidateWidgetSources("gone");
     await drain();
   });
@@ -143,5 +181,34 @@ describe("widget source cache", () => {
     unsub();
     invalidateWidgetSources("sub-session", "w1");
     expect(seen.length).toBe(1);
+  });
+
+  test("failWidgetFetch settles matching pending request(s) without caching and supports wildcard failure", async () => {
+    const sent: Sent = [];
+    const p1 = fetchWidgetSource((c) => sent.push(c), "h1", "s6", "w1", 5000);
+    const p2 = fetchWidgetSource((c) => sent.push(c), "h1", "s6", "w2", 5000);
+    expect(sent).toHaveLength(2);
+
+    // Unknown requestId returns false and leaves pending requests untouched.
+    expect(failWidgetFetch("wg-does-not-exist", "busy")).toBe(false);
+
+    // Specific requestId fails only that entry with the given reason and does not cache.
+    expect(failWidgetFetch(sent[0].requestId, "offline")).toBe(true);
+    expect(await p1).toEqual({ status: "unavailable", reason: "offline" });
+    // Repeating on already-settled id returns false.
+    expect(failWidgetFetch(sent[0].requestId, "offline")).toBe(false);
+
+    // Wildcard (undefined requestId) settles all remaining pending requests.
+    expect(failWidgetFetch(undefined, "busy")).toBe(true);
+    expect(await p2).toEqual({ status: "unavailable", reason: "busy" });
+    expect(failWidgetFetch(undefined, "busy")).toBe(false);
+
+    // Retrying w1 sends a fresh request (negative result was never cached) and succeeds.
+    const p3 = fetchWidgetSource((c) => sent.push(c), "h1", "s6", "w1", 5000);
+    expect(sent).toHaveLength(3);
+    noteWidgetData({ requestId: sent[2].requestId, sessionId: "s6", widget: rec("w1", "ok-after-fail") });
+    expect(await p3).toEqual({ status: "ok", widget: rec("w1", "ok-after-fail") });
+    invalidateWidgetSources("s6");
+    await drain();
   });
 });

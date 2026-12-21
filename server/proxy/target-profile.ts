@@ -267,7 +267,7 @@ export function isAnthropicAdaptiveTarget(upstreamModel: string): boolean {
 
 /** True when the upstream model is an open-weight thinking model commonly
  *  served by vLLM/SGLang/Synthetic/OpenRouter where omitting reasoning_effort
- *  defaults to thinking ON and `chat_template_kwargs: { thinking: false }`
+ *  defaults to thinking ON and `chat_template_kwargs: { thinking: false, enable_thinking: false }`
  *  (or OpenRouter `reasoning: { enabled: false }`) is needed to turn thinking off. */
 export function isOpenWeightThinkingModel(upstreamModel: string): boolean {
   const m = upstreamModel.toLowerCase();
@@ -496,12 +496,16 @@ export function normalizeForTarget(
   // always-thinking targets (DeepSeek/Qwen/GLM/Kimi on Synthetic/vLLM or
   // OpenRouter), preserve an explicit disable hint in the target's dialect so
   // off actually disables thinking instead of falling back to unbounded CoT.
-  const chatRequestedOff = via === "openai" && effortIsOff(out.reasoning_effort);
+  const reasoningObj = asRecord(out.reasoning);
+  const chatReasoningEffortOff = via === "openai" && effortIsOff(reasoningObj.effort);
+  const chatReasoningDisabled = via === "openai" && reasoningObj.enabled === false;
+  const chatThinkingDisabled = via === "openai" && asRecord(out.thinking).type === "disabled";
+  const chatRequestedOff = via === "openai" && (effortIsOff(out.reasoning_effort) || chatReasoningEffortOff);
   if (effortIsOff(out.reasoning_effort)) {
     const { reasoning_effort: _dropOff, ...rest } = out;
     out = rest;
   }
-  if (effortIsOff(asRecord(out.reasoning).effort)) {
+  if (effortIsOff(reasoningObj.effort)) {
     const { reasoning: _dropOffReasoning, ...rest } = out;
     out = rest;
   }
@@ -509,29 +513,62 @@ export function normalizeForTarget(
     const family = profile.apiFamily ?? "generic";
     const openWeight = isOpenWeightThinkingModel(upstreamModel ?? "");
     const ctk = asRecord(out.chat_template_kwargs);
-    const hasCtkThinkingOff = ctk.thinking === false;
+    const hasCtkThinkingOff = ctk.thinking === false || ctk.enable_thinking === false;
     const strictProprietary =
       family === "openai" || family === "meta" || family === "google" || family === "anthropic" || family === "xai";
 
     if (family === "openrouter") {
       if (hasCtkThinkingOff) {
-        const { thinking: _t, ...otherCtk } = ctk;
+        const { effort: _dropEffortKey, ...restReasoning } = chatReasoningEffortOff
+          ? reasoningObj
+          : asRecord(out.reasoning);
+        const { thinking: _t, enable_thinking: _et, ...otherCtk } = ctk;
         const { chat_template_kwargs: _dropCtk, ...rest } = out;
+        let next = rest;
+        if (chatThinkingDisabled && "thinking" in next) {
+          const { thinking: _dropThinking, ...withoutThinking } = next;
+          next = withoutThinking;
+        }
         out = {
-          ...rest,
+          ...next,
           ...(Object.keys(otherCtk).length > 0 ? { chat_template_kwargs: otherCtk } : {}),
-          reasoning: { ...asRecord(rest.reasoning), enabled: false },
+          reasoning: { ...restReasoning, enabled: false },
         };
-      } else if (chatRequestedOff && (isReasoningTarget(upstreamModel ?? "") || openWeight)) {
-        out = { ...out, reasoning: { ...asRecord(out.reasoning), enabled: false } };
+      } else if ((chatRequestedOff || chatThinkingDisabled) && (isReasoningTarget(upstreamModel ?? "") || openWeight)) {
+        const { effort: _dropEffortKey, ...restReasoning } = chatReasoningEffortOff
+          ? reasoningObj
+          : asRecord(out.reasoning);
+        let next = out;
+        if (chatThinkingDisabled && "thinking" in next) {
+          const { thinking: _dropThinking, ...withoutThinking } = next;
+          next = withoutThinking;
+        }
+        out = { ...next, reasoning: { ...restReasoning, enabled: false } };
       }
     } else if (strictProprietary) {
       if ("chat_template_kwargs" in out) {
         const { chat_template_kwargs: _dropCtk, ...rest } = out;
         out = rest;
       }
-    } else if (chatRequestedOff && openWeight && !hasCtkThinkingOff) {
-      out = { ...out, chat_template_kwargs: { ...ctk, thinking: false } };
+    } else if (openWeight && (chatRequestedOff || hasCtkThinkingOff || chatReasoningDisabled || chatThinkingDisabled)) {
+      const needsCtk = ctk.thinking !== false || ctk.enable_thinking !== false;
+      const dropForeignReasoning = chatReasoningDisabled && "reasoning" in out;
+      const dropForeignThinking = chatThinkingDisabled && "thinking" in out;
+      if (needsCtk || dropForeignReasoning || dropForeignThinking) {
+        let next = out;
+        if (dropForeignReasoning) {
+          const { reasoning: _dropReasoning, ...rest } = next;
+          next = rest;
+        }
+        if (dropForeignThinking) {
+          const { thinking: _dropThinking, ...rest } = next;
+          next = rest;
+        }
+        if (needsCtk) {
+          next = { ...next, chat_template_kwargs: { ...ctk, thinking: false, enable_thinking: false } };
+        }
+        out = next;
+      }
     }
   }
   if (via === "anthropic" && "output_config" in out) {

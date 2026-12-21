@@ -248,8 +248,8 @@ func TestResolveChainFallbackToDeny(t *testing.T) {
 	if p := eff.ToolDecision("read"); p != PolicyDeny {
 		t.Errorf("read = %v, want deny (chain fallback)", p)
 	}
-	if p := eff.ToolDecision("search_web"); p != PolicyDeny {
-		t.Errorf("search_web = %v, want deny (chain fallback)", p)
+	if p := eff.ToolDecision("web_search"); p != PolicyDeny {
+		t.Errorf("web_search = %v, want deny (chain fallback)", p)
 	}
 	// Arg decision: arg -> tool -> chain -> deny. An unlisted arg of an
 	// explicitly granted tool follows THAT tool's policy (arg -> tool).

@@ -1534,12 +1534,35 @@ export function toolSummary(u: ToolUnit): ToolSummary {
         ...(st.add > 0 || st.del > 0 ? { statAdd: st.add, statDel: st.del } : {}),
       };
     }
-    case "search_web": {
+    case "web_search": {
       const q = String(args.query || "").replace(/\s+/g, " ").trim();
+      const rawDomains = Array.isArray(args.allowed_domains)
+        ? args.allowed_domains
+            .map((d: unknown) =>
+              String(d || "")
+                .trim()
+                .replace(/^https?:\/\//i, "")
+                .replace(/^\/\//, "")
+                .replace(/[/?#].*$/, "")
+                .replace(/^\*\./, "")
+                .replace(/^www\./i, "")
+                .toLowerCase(),
+            )
+            .filter(Boolean)
+        : [];
+      const domains = Array.from(new Set(rawDomains));
+      const domainHint =
+        domains.length === 0
+          ? ""
+          : domains.length <= 2
+            ? ` (${domains.join(", ")})`
+            : ` (${domains[0]} +${domains.length - 1})`;
+      const base = q || (domains.length > 0 ? domains.join(", ") : "query");
+      const full = q && domainHint ? `${base}${domainHint}` : base;
       return {
         icon: "iconoven:globe",
         verb: u.result ? "Searched web" : "Searching web",
-        target: q.length > 90 ? q.slice(0, 90) + "…" : q || "query",
+        target: full.length > 90 ? full.slice(0, 90) + "…" : full,
       };
     }
     case "fetch_url": {

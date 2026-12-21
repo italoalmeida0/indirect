@@ -183,6 +183,37 @@ describe("WIDGET_BASE_CSS mobile, spacing, and touch-control craft", () => {
     expect(WIDGET_BASE_CSS).toContain('.gu-game-stage canvas[data-engine^="three.js"]');
     expect(WIDGET_BASE_CSS).toContain("width: 100% !important; height: 100% !important;");
   });
+
+  test("preserves SVG presentation attributes, slider track contrast, desktop touch-control auto-hide, mobile chip targets, and game-stage HUD contrast", () => {
+    expect(WIDGET_BASE_CSS).toContain(".gu-svg text:not([fill]) { fill: var(--gu-text-faint); }");
+    expect(WIDGET_BASE_CSS).toContain(".gu-svg text:not([font-size]) { font-size: 11px; }");
+    expect(WIDGET_BASE_CSS).toContain("color-mix(in oklab, var(--gu-text) 16%, transparent)");
+    expect(WIDGET_BASE_CSS).toContain("@media (min-width: 560px) and (hover: hover) and (pointer: fine)");
+    expect(WIDGET_BASE_CSS).toContain(".gu-touch-controls:not([data-always-show]) { display: none !important; }");
+    expect(WIDGET_BASE_CSS).toContain(".gu-chip { min-height: 36px; padding: 6px 12px; }");
+    expect(WIDGET_BASE_CSS).toContain(".gu-game-stage .gu-hud-pill");
+    expect(WIDGET_BASE_CSS).toContain(".gu-game-stage .gu-touch-btn");
+    expect(WIDGET_BASE_CSS).toContain(".gu-game-stage .gu-field > span");
+
+    // Game-stage touch buttons (primary + active/pressed states) must override generic
+    // var(--gu-bg) rules with dark-base oklch backgrounds placed AFTER the generic rules
+    // so light mode maintains high contrast with zero hardcoded hex colors.
+    const genericActiveIdx = WIDGET_BASE_CSS.indexOf(".gu-touch-btn-primary:active, .gu-touch-btn-primary.is-active");
+    const stageBtnIdx = WIDGET_BASE_CSS.indexOf(".gu-game-stage .gu-touch-btn {");
+    const stageBtnActiveIdx = WIDGET_BASE_CSS.indexOf(".gu-game-stage .gu-touch-btn:active,");
+    const stagePrimaryIdx = WIDGET_BASE_CSS.indexOf(".gu-game-stage .gu-touch-btn-primary {");
+    const stagePrimaryActiveIdx = WIDGET_BASE_CSS.indexOf(".gu-game-stage .gu-touch-btn-primary:active,");
+    expect(genericActiveIdx).toBeGreaterThan(-1);
+    expect(stageBtnIdx).toBeGreaterThan(genericActiveIdx);
+    expect(stageBtnActiveIdx).toBeGreaterThan(stageBtnIdx);
+    expect(stagePrimaryIdx).toBeGreaterThan(stageBtnActiveIdx);
+    expect(stagePrimaryActiveIdx).toBeGreaterThan(stagePrimaryIdx);
+
+    const stageTouchSlice = WIDGET_BASE_CSS.slice(stageBtnIdx, WIDGET_BASE_CSS.indexOf(".gu-touch-btn-round"));
+    expect(stageTouchSlice).not.toContain("var(--gu-bg)");
+    expect(stageTouchSlice).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(stageTouchSlice).toContain("oklch(14% 0.01 255 /");
+  });
 });
 
 describe("createWidgetPublishController race serialization", () => {
@@ -293,5 +324,38 @@ describe("GenerativeUiWidget fullscreen layout", () => {
     expect(src).not.toContain('? { height: "100%" }');
     expect(src).toContain('class="shrink-0 border-b border-border-subtle bg-surface-subtle p-3 text-fg"');
     expect(src).toContain('class="flex shrink-0 items-center gap-2 border-t border-border-subtle bg-surface-subtle px-3 py-2"');
+  });
+
+  test("docks toolbar above inline frames, allows sandbox forms, distinguishes unavailable vs missing, shows boot overlay, and adds scroll clearance", () => {
+    expect(src).toContain('sandbox="allow-scripts allow-forms"');
+    expect(src).toContain("gu-card-host scroll-mt-16");
+    expect(src).not.toContain("gu-host-toolbar");
+    expect(src).toContain("Could not load widget right now");
+    expect(src).toContain("Loading interactive widget…");
+    expect(src).toContain("setFrameReady(true)");
+  });
+
+  test("reload delegates to the single cancellable fetch effect, keeps source panel outside loading overlay, bounds post-load grace timer, and resets remounted frame state", () => {
+    // Only the cancellable createEffect calls fetchWidgetSource (reload never fires a duplicate RPC).
+    const fetchCalls = src.match(/\bfetchWidgetSource\(/g) ?? [];
+    expect(fetchCalls).toHaveLength(1);
+    expect(src).toContain("setRepublishSeq((n) => n + 1)");
+    expect(src).toContain("setReloading(true)");
+
+    // Source panel renders outside the relative iframe+overlay wrapper in both inline & fullscreen views.
+    expect(src).toContain('{renderSourcePanel()}\n              <div class="relative bg-surface">{renderCardContents(false)}</div>');
+    expect(src).toContain('{renderSourcePanel()}\n            <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-surface">');
+    const cardContentsBody = src.slice(src.indexOf("const renderCardContents"), src.indexOf("return (\n    <>"));
+    expect(cardContentsBody).not.toContain("showSource()");
+
+    // Post-onLoad bounded grace timer prevents eternal opaque spinner on degraded frames.
+    expect(src).toContain("const FRAME_LOAD_GRACE_MS = 4000;");
+    expect(src).toContain("armFrameLoadGraceTimer();");
+    expect(src).toContain("clearFrameLoadGraceTimer();");
+
+    // Streaming fences never flip to static before widget_id arrives; frozen/missing never collide.
+    expect(src).toContain("const isStatic = () => !streaming() && (!data().id || !props.ctx);");
+    expect(src).toContain("<Show when={!frozen() && !streaming() && missing()}>");
+    expect(src).toContain("if (isFrozen || isUnavailable)");
   });
 });

@@ -47,6 +47,8 @@ function safeUrl(value: string, image: boolean): string | null {
 const codeSource = new WeakMap<Element, string>();
 const closedNodes = new WeakSet<Element>();
 const validCodeSpans = new WeakSet<Element>();
+const validMathNodes = new WeakSet<Element>();
+const mathDelim = new WeakMap<Element, string>();
 const tableAlignments = new WeakMap<Element, string[]>();
 const highlightedAt = new WeakMap<Element, number>();
 const sourceCode = (code: Element) => codeSource.get(code) ?? code.textContent ?? "";
@@ -138,6 +140,7 @@ interface TarnavRendererOptions {
   highlight?: boolean;
   fileIcons?: boolean;
   math?: boolean;
+  mermaid?: boolean;
   noNestedScroll?: boolean;
   getSessionId?: () => string;
   getSend?: () => ((cmd: DaemonCommand) => void) | undefined;
@@ -151,6 +154,7 @@ interface NodeStack {
   index: number;
   dirty: Set<Element>;
   cleanup: (() => void)[];
+  endingParser?: boolean;
 }
 
 /** IconOven inline SVG helpers for markdown code/table/image controls. */
@@ -359,7 +363,9 @@ function makeRenderer(root: HTMLElement, opts: TarnavRendererOptions) {
         codeSource.set(code, "");
         if (opts.highlight !== false) code.setAttribute("data-hl", "");
         // The copy control is anchored outside both scroll axes.
-        const copy = header.appendChild(makeCopyButton(() => copyCode(code), "Copy code", data.cleanup));
+        const actions = header.appendChild(document.createElement("div"));
+        actions.className = "tarnav-code-actions";
+        const copy = actions.appendChild(makeCopyButton(() => copyCode(code), "Copy code", data.cleanup));
         copy.classList.add("tarnav-copy");
         data.nodes[++data.index] = code;
         return;
@@ -430,6 +436,10 @@ function makeRenderer(root: HTMLElement, opts: TarnavRendererOptions) {
       const el = document.createElement(spec.tag);
       if (spec.sd) el.setAttribute("data-streamdown", spec.sd);
       if (spec.cls) el.className = spec.cls;
+      if (spec.tag === "equation-block" || spec.tag === "equation-inline") {
+        const delim = data.parser?.equation_end || (spec.tag === "equation-block" ? "$$" : "$");
+        mathDelim.set(el, delim);
+      }
       if (spec.tag === "equation-block" && opts.noNestedScroll) {
         el.style.overflowX = "visible";
         el.style.overflowWrap = "anywhere";
@@ -462,10 +472,19 @@ function makeRenderer(root: HTMLElement, opts: TarnavRendererOptions) {
       // Pop one level, but never above the root (mirrors default renderer
       // semantics; guards against unbalanced streams mid-chunk).
       if (data.index > 0) {
+        const cur = current();
         const state = data.parser;
-        if (current().matches('code[data-streamdown="inline-code"]') && state &&
-            state.pending.trim().length === state.fence_start && /^ *`+$/.test(state.pending)) validCodeSpans.add(current());
-        closedNodes.add(current()); data.dirty.add(current());
+        if (cur.matches('code[data-streamdown="inline-code"]') && state &&
+            state.pending.trim().length === state.fence_start && /^ *`+$/.test(state.pending)) validCodeSpans.add(cur);
+        if (
+          (cur.tagName === "EQUATION-INLINE" || cur.tagName === "EQUATION-BLOCK") &&
+          !data.endingParser &&
+          state &&
+          state.equation_end !== ""
+        ) {
+          validMathNodes.add(cur);
+        }
+        closedNodes.add(cur); data.dirty.add(cur);
         data.index -= 1;
       }
     },
@@ -487,7 +506,10 @@ function makeRenderer(root: HTMLElement, opts: TarnavRendererOptions) {
       // "block" strategy picks it up (equations never see add_text).
       el.setAttribute("data-dirty", "1");
       data.dirty.add(el);
-      if ((type === Attr.Href || type === Attr.Src) && safeUrl(value, type === Attr.Src) === null) return;
+      if ((type === Attr.Href || type === Attr.Src) && safeUrl(value, type === Attr.Src) === null) {
+        if (type === Attr.Href && el.tagName === "A") el.setAttribute("data-unsafe-href", "1");
+        return;
+      }
       if (type === Attr.Href && el.tagName === "A") {
         el.setAttribute("href", value);
         if (parseSwarmHref(value)) {
@@ -583,8 +605,121 @@ function ensureKatexCss(): void {
   katexCssRequested = true;
   const link = document.createElement("link");
   link.rel = "stylesheet";
-  link.href = new URL("katex/dist/katex.min.css", import.meta.url).href;
+  link.href = "/vendor/katex/katex.min.css";
   document.head.appendChild(link);
+}
+
+/**
+ * Gentle fallback repair for common LLM LaTeX slips inside genuine math
+ * (unescaped `%` comments and Unicode math operators/Greek letters). Only
+ * invoked if verbatim KaTeX strict parsing throws.
+ */
+function repairLatexForKatex(tex: string): string {
+  return tex
+    .replace(/(^|[^\\])%/g, "$1\\%")
+    .replace(/√([0-9]+|[a-zA-Z])/g, "\\sqrt{$1}")
+    .replace(/[−–]/g, "-")
+    .replace(/×/g, "\\times ")
+    .replace(/÷/g, "\\div ")
+    .replace(/≤/g, "\\le ")
+    .replace(/≥/g, "\\ge ")
+    .replace(/≠/g, "\\ne ")
+    .replace(/≈/g, "\\approx ")
+    .replace(/±/g, "\\pm ")
+    .replace(/∞/g, "\\infty ")
+    .replace(/→/g, "\\to ")
+    .replace(/←/g, "\\leftarrow ")
+    .replace(/↔/g, "\\leftrightarrow ")
+    .replace(/⇒/g, "\\Rightarrow ")
+    .replace(/·/g, "\\cdot ")
+    .replace(/°/g, "^\\circ ")
+    .replace(/π/g, "\\pi ")
+    .replace(/α/g, "\\alpha ")
+    .replace(/β/g, "\\beta ")
+    .replace(/γ/g, "\\gamma ")
+    .replace(/δ/g, "\\delta ")
+    .replace(/Δ/g, "\\Delta ")
+    .replace(/θ/g, "\\theta ")
+    .replace(/λ/g, "\\lambda ")
+    .replace(/μ/g, "\\mu ")
+    .replace(/σ/g, "\\sigma ")
+    .replace(/Σ/g, "\\Sigma ")
+    .replace(/Ω/g, "\\Omega ");
+}
+
+/**
+ * Render KaTeX strictly (never emitting red `.katex-error` markup). Retries
+ * once with `repairLatexForKatex` when verbatim parsing fails.
+ */
+function renderKatexStrict(tex: string, target: HTMLElement, displayMode: boolean): boolean {
+  const opts = { throwOnError: true, strict: "ignore" as const, displayMode };
+  try {
+    katex.render(tex, target, opts);
+    return true;
+  } catch {
+    const repaired = repairLatexForKatex(tex);
+    if (repaired !== tex) {
+      try {
+        target.replaceChildren();
+        katex.render(repaired, target, opts);
+        return true;
+      } catch {
+        // Fall through to clean literal fallback.
+      }
+    }
+    return false;
+  }
+}
+
+/**
+ * Guard against accidental single-dollar prose / shell-variable spans
+ * (e.g. `"$SWARM_SCRATCH" (write "$SWARM_SCRATCH/...")`, file paths, or plain
+ * multi-word prose caught between two stray `$` signs).
+ */
+function looksLikeAccidentalDollarSpan(tex: string, host: HTMLElement): boolean {
+  if (!tex || /^\s|\s$/.test(tex) || tex.includes("\n")) return true;
+  // Unmatched double quotes strongly indicate prose/shell quoting.
+  const quoteCount = (tex.match(/"/g) || []).length;
+  if (quoteCount % 2 === 1) return true;
+  // Leading ALL_CAPS_SNAKE or quoted/path shell/env variable token (e.g. $SWARM_SCRATCH, $HOME/.config).
+  if (
+    !/\\[a-zA-Z]+/.test(tex) &&
+    (/^[A-Z]{2,}_[A-Z0-9_]{2,}(?:["'/\s,;:.)]|$)/.test(tex) ||
+      /^[A-Z]{2,}[A-Z0-9_]*["'/]/.test(tex))
+  ) {
+    return true;
+  }
+  // Immediate trailing word character after closing `$` (e.g. `"$VAR" ... "$VAR2"`).
+  const nextText = host.nextSibling?.nodeType === 3 ? (host.nextSibling.textContent ?? "") : "";
+  if (/^[\p{L}\p{N}_]/u.test(nextText) && (/[A-Z]{2,}_[A-Z0-9_]+/.test(tex) || tex.includes('"') || /\s/.test(tex))) {
+    return true;
+  }
+  // File path segments like `foo/bar.md` or `a/b/c` outside explicit TeX commands.
+  if (
+    !/\\[a-zA-Z]+/.test(tex) &&
+    (/[a-zA-Z0-9_-]{2,}\/[a-zA-Z0-9_.-]+\.[a-zA-Z]{2,5}\b/.test(tex) ||
+      /[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+/.test(tex) ||
+      (!/[=^_<>±≤≥≠≈]/.test(tex) && /[a-zA-Z0-9_-]{3,}\/[a-zA-Z0-9_-]{3,}/.test(tex)))
+  ) {
+    return true;
+  }
+  // Multi-word plain prose with zero LaTeX commands and zero math operators.
+  const hasTexCmd = /\\[a-zA-Z]+/.test(tex);
+  const hasMathOp = /[=<>±≤≥≠≈×÷^_{}+*/|]/.test(tex);
+  if (!hasTexCmd && !hasMathOp) {
+    const words = tex.match(/\b[\p{L}]{3,}\b/gu) || [];
+    if (words.length >= 2) return true;
+  }
+  return false;
+}
+
+function unwrapEquationToLiteral(host: HTMLElement, literal: string): void {
+  const parent = host.parentElement;
+  if (!parent) {
+    host.textContent = literal;
+    return;
+  }
+  parent.replaceChild(document.createTextNode(literal), host);
 }
 
 function katexOne(host: HTMLElement) {
@@ -607,26 +742,71 @@ function katexOne(host: HTMLElement) {
   }
   const tex = seed;
   if (!tex.trim()) return;
-  if (host.getAttribute("data-katex-tex") === tex) return;
+  const isBlock = host.tagName === "EQUATION-BLOCK";
+  const delim = mathDelim.get(host) ?? (isBlock ? "$$" : "$");
+  const isClosed = closedNodes.has(host);
+  const isValidClose = validMathNodes.has(host);
+  const renderKey = `${isClosed ? "1" : "0"}:${isValidClose ? "1" : "0"}:${tex}`;
+  if (host.getAttribute("data-katex-tex") === renderKey) return;
   host.setAttribute("data-latex", tex);
-  host.setAttribute("data-katex-tex", tex);
+  host.setAttribute("data-katex-tex", renderKey);
   // Drop consumed raw text nodes (keep only the rendered span + future input).
   for (const n of [...host.childNodes]) {
     if (n.nodeType === 3) host.removeChild(n);
   }
-  // NOTE: no data-katex-done flag — data-katex-tex IS the guard.
+
+  // Closed single-dollar inline span that was aborted/unclosed or looks like
+  // accidental prose/shell-variable syntax: restore literal text cleanly.
+  if (isClosed && !isBlock && delim === "$") {
+    if (!isValidClose) {
+      unwrapEquationToLiteral(host, `$${tex}`);
+      return;
+    }
+    if (looksLikeAccidentalDollarSpan(tex, host)) {
+      unwrapEquationToLiteral(host, `$${tex}$`);
+      return;
+    }
+  }
+
+  // Still streaming: never flash red errors on half-typed formulas. Render
+  // only when the current prefix parses cleanly; otherwise show neutral raw text.
+  if (!isClosed) {
+    const span = document.createElement("span");
+    span.className = "katex-holder";
+    if ((!isBlock && delim === "$" && looksLikeAccidentalDollarSpan(tex, host)) || !renderKatexStrict(tex, span, isBlock)) {
+      if (!host.querySelector(".katex-holder")) {
+        const preview = document.createElement("span");
+        preview.className = "rc-math-pending";
+        preview.textContent = !isBlock && delim === "$" ? `$${tex}` : tex;
+        host.replaceChildren(preview);
+      }
+      return;
+    }
+    ensureKatexCss();
+    host.replaceChildren(span);
+    return;
+  }
+
+  // Closed equation: render strictly with gentle repair, falling back cleanly
+  // to normal-colored text (never bright red `.katex-error` markup).
   const span = document.createElement("span");
   span.className = "katex-holder";
-  host.replaceChildren(span);
-  ensureKatexCss();
-  try {
-    katex.render(tex, span, {
-      throwOnError: false,
-      displayMode: host.tagName === "EQUATION-BLOCK",
-    });
-  } catch {
-    span.textContent = tex;
+  if (renderKatexStrict(tex, span, isBlock)) {
+    ensureKatexCss();
+    host.replaceChildren(span);
+    return;
   }
+
+  if (!isBlock && delim === "$") {
+    unwrapEquationToLiteral(host, `$${tex}$`);
+    return;
+  }
+  const fallback = document.createElement("span");
+  fallback.className = isBlock
+    ? "rc-math-fallback block font-mono text-xs text-fg-secondary whitespace-pre-wrap py-1"
+    : "rc-math-fallback font-mono text-[0.92em] text-fg";
+  fallback.textContent = tex;
+  host.replaceChildren(fallback);
 }
 
 /** Map a fence language to an hljs id (same rules as the app's CodeBlock). */
@@ -792,6 +972,285 @@ function decorateCallout(paragraph: Element) {
   label.className = "rc-callout-label";
   label.textContent = marker[1].charAt(0) + marker[1].slice(1).toLowerCase();
   quote.prepend(label);
+}
+
+/**
+ * Unwrap bare `[placeholder]` anchors that closed without an `href` so prose
+ * templates like `[Nome]` or `[data]` render as literal bracketed text instead
+ * of dead styled links. GitHub callout markers (`[!NOTE]` at the start of a
+ * blockquote's first paragraph) are checked with `decorateCallout` first.
+ */
+function unwrapHreflessAnchor(a: Element) {
+  if (a.tagName !== "A" || a.getAttribute("data-streamdown") !== "link") return;
+  if (!closedNodes.has(a) || a.hasAttribute("href")) return;
+  const parent = a.parentElement;
+  if (!parent) return;
+  if (
+    parent.tagName === "P" &&
+    parent.parentElement?.tagName === "BLOCKQUOTE" &&
+    parent.parentElement.firstElementChild === parent &&
+    parent.firstChild === a &&
+    /^!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)$/.test(a.textContent ?? "")
+  ) {
+    decorateCallout(parent);
+    if (!parent.contains(a)) return;
+    if (!closedNodes.has(parent)) return;
+  }
+  const unsafeHref = a.hasAttribute("data-unsafe-href");
+  const frag = document.createDocumentFragment();
+  const onlyText = a.childNodes.length === 1 && a.firstChild?.nodeType === Node.TEXT_NODE;
+  if (onlyText) {
+    const raw = a.firstChild!.textContent ?? "";
+    frag.appendChild(document.createTextNode(unsafeHref ? raw : `[${raw}]`));
+  } else {
+    if (!unsafeHref) frag.appendChild(document.createTextNode("["));
+    while (a.firstChild) frag.appendChild(a.firstChild);
+    if (!unsafeHref) frag.appendChild(document.createTextNode("]"));
+  }
+  parent.replaceChild(frag, a);
+}
+
+const DIGIT_MATH_CONTAINERS = new Set([
+  "P", "LI", "TD", "TH", "BLOCKQUOTE", "H1", "H2", "H3", "H4", "H5", "H6",
+]);
+const DIGIT_MATH_SKIP_TAGS = new Set([
+  "CODE", "PRE", "EQUATION-INLINE", "EQUATION-BLOCK", "A", "SCRIPT", "STYLE",
+]);
+const DIGIT_START_INLINE_MATH_RE = /(?<![\\$\p{L}])\$([0-9][^$\n]{1,120}?)\$(?!\d)/gu;
+const DIGIT_MATH_OPERATOR_RE = /[\\^_=+×÷<>±≤≥≠≈]|(?:\s[+\-*/]\s)/;
+
+/**
+ * Hydrate single-dollar digit-start inline LaTeX (e.g. `$1000 \times 0{,}01 = 10$`,
+ * `$9+50=59$`) that `streaming-markdown` leaves as literal text to protect
+ * currency amounts (`R$ 150,00`, `$100 e $200`, `$10/mês`).
+ */
+function hydrateDigitStartInlineMath(root: Element) {
+  const visit = (node: Element) => {
+    for (const child of [...node.childNodes]) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        const text = child.textContent ?? "";
+        if (!text.includes("$")) continue;
+        DIGIT_START_INLINE_MATH_RE.lastIndex = 0;
+        let lastIdx = 0;
+        let frag: DocumentFragment | null = null;
+        let m: RegExpExecArray | null;
+        while ((m = DIGIT_START_INLINE_MATH_RE.exec(text)) !== null) {
+          const inner = m[1]!;
+          if (/^\s|\s$/.test(inner)) continue;
+          if (!DIGIT_MATH_OPERATOR_RE.test(inner)) continue;
+          const span = document.createElement("span");
+          span.className = "katex-holder";
+          if (!renderKatexStrict(inner, span, false)) continue;
+          if (!frag) frag = document.createDocumentFragment();
+          if (m.index > lastIdx) {
+            frag.appendChild(document.createTextNode(text.slice(lastIdx, m.index)));
+          }
+          const eq = document.createElement("equation-inline");
+          eq.setAttribute("data-latex", inner);
+          eq.setAttribute("data-katex-tex", `1:1:${inner}`);
+          mathDelim.set(eq, "$");
+          closedNodes.add(eq);
+          validMathNodes.add(eq);
+          ensureKatexCss();
+          eq.appendChild(span);
+          frag.appendChild(eq);
+          lastIdx = m.index + m[0].length;
+        }
+        if (frag) {
+          if (lastIdx < text.length) {
+            frag.appendChild(document.createTextNode(text.slice(lastIdx)));
+          }
+          node.replaceChild(frag, child);
+        }
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        const el = child as Element;
+        if (DIGIT_MATH_SKIP_TAGS.has(el.tagName)) continue;
+        if (
+          el.classList.contains("katex-holder") ||
+          el.classList.contains("katex") ||
+          el.classList.contains("tarnav-codeblock") ||
+          el.classList.contains("rc-mermaid-preview")
+        ) {
+          continue;
+        }
+        if (DIGIT_MATH_CONTAINERS.has(el.tagName)) continue;
+        visit(el);
+      }
+    }
+  };
+  visit(root);
+}
+
+type MermaidApi = {
+  initialize: (config: Record<string, unknown>) => void;
+  render: (id: string, text: string) => Promise<{ svg: string; bindFunctions?: (el: Element) => void }>;
+};
+
+let mermaidLoader: Promise<MermaidApi | null> | null = null;
+let mermaidRenderQueue: Promise<void> = Promise.resolve();
+let mermaidRenderSeq = 0;
+let mermaidLastTheme: string | null = null;
+
+function loadMermaid(): Promise<MermaidApi | null> {
+  if (!mermaidLoader) {
+    mermaidLoader = import("mermaid")
+      .then((mod) => {
+        const api = (mod as unknown as { default?: MermaidApi }).default ?? (mod as unknown as MermaidApi);
+        return api && typeof api.render === "function" ? api : null;
+      })
+      .catch(() => {
+        mermaidLoader = null;
+        return null;
+      });
+  }
+  return mermaidLoader;
+}
+
+function currentMarkdownTheme(): "dark" | "light" {
+  if (typeof document === "undefined" || !document.documentElement) return "dark";
+  const attr = document.documentElement.getAttribute("data-theme");
+  if (attr === "light" || attr === "dark") return attr;
+  return document.documentElement.classList.contains("light") ? "light" : "dark";
+}
+
+const themeListeners = new Set<() => void>();
+let themeObserver: MutationObserver | null = null;
+
+function subscribeMarkdownTheme(fn: () => void): () => void {
+  if (typeof document === "undefined" || typeof MutationObserver === "undefined" || !document.documentElement) {
+    return () => {};
+  }
+  themeListeners.add(fn);
+  if (!themeObserver) {
+    themeObserver = new MutationObserver(() => {
+      for (const cb of [...themeListeners]) {
+        try { cb(); } catch {}
+      }
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "class"],
+    });
+  }
+  return () => {
+    themeListeners.delete(fn);
+    if (themeListeners.size === 0 && themeObserver) {
+      themeObserver.disconnect();
+      themeObserver = null;
+    }
+  };
+}
+
+const mermaidThemeBound = new WeakSet<Element>();
+
+function isMermaidErrorSvg(svg: string): boolean {
+  return (
+    !svg ||
+    !svg.includes("<svg") ||
+    svg.includes('aria-roledescription="error"') ||
+    svg.includes('class="error-icon"') ||
+    svg.includes("syntax-error")
+  );
+}
+
+function renderMermaidFence(code: HTMLElement, host: HTMLElement, cleanup: (() => void)[]) {
+  if (typeof document === "undefined" || !closedNodes.has(code)) return;
+  const lang = (code.parentElement?.getAttribute("data-language") ?? "").trim().toLowerCase();
+  if (lang !== "mermaid") return;
+  const src = copyCode(code).trim();
+  if (!src) return;
+  const wrap = code.closest(".tarnav-codeblock") as HTMLElement | null;
+  const codeContainer = code.parentElement?.parentElement as HTMLElement | null;
+  if (!wrap || !codeContainer) return;
+
+  if (!mermaidThemeBound.has(code)) {
+    mermaidThemeBound.add(code);
+    cleanup.push(
+      subscribeMarkdownTheme(() => {
+        if (host.contains(code)) renderMermaidFence(code, host, cleanup);
+      }),
+    );
+  }
+
+  const theme = currentMarkdownTheme();
+  const renderKey = `${theme}\u0000${src}`;
+  if (code.dataset.mermaidKey === renderKey) return;
+  code.dataset.mermaidKey = renderKey;
+
+  let disposed = false;
+  cleanup.push(() => { disposed = true; });
+
+  mermaidRenderQueue = mermaidRenderQueue.then(async () => {
+    if (disposed || !host.contains(code) || code.dataset.mermaidKey !== renderKey) return;
+    const mermaid = await loadMermaid();
+    if (!mermaid || disposed || !host.contains(code) || code.dataset.mermaidKey !== renderKey) return;
+    const renderId = `rc-mmd-${++mermaidRenderSeq}`;
+    let previewEl: HTMLElement | null = null;
+    try {
+      const mmdTheme = theme === "dark" ? "dark" : "default";
+      if (mermaidLastTheme !== mmdTheme) {
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: "strict",
+          suppressErrorRendering: true,
+          theme: mmdTheme,
+          fontFamily: "inherit",
+        });
+        mermaidLastTheme = mmdTheme;
+      }
+      const res = await mermaid.render(renderId, src);
+      if (disposed || !host.contains(code) || code.dataset.mermaidKey !== renderKey) return;
+      if (isMermaidErrorSvg(res?.svg ?? "")) return;
+
+      let preview = wrap.querySelector(":scope > .rc-mermaid-preview") as HTMLElement | null;
+      if (!preview) {
+        preview = document.createElement("div");
+        preview.className = "rc-mermaid-preview";
+        preview.setAttribute("data-mermaid-preview", "");
+        wrap.insertBefore(preview, codeContainer);
+      }
+      previewEl = preview;
+      preview.innerHTML = res.svg;
+      if (typeof res.bindFunctions === "function") {
+        try { res.bindFunctions(preview); } catch {}
+      }
+
+      const applyView = (showCode: boolean) => {
+        wrap.dataset.mermaidView = showCode ? "code" : "diagram";
+        preview!.hidden = showCode;
+        codeContainer.hidden = !showCode;
+        const btn = wrap.querySelector(":scope > .tarnav-code-header .rc-mermaid-toggle") as HTMLButtonElement | null;
+        if (btn) {
+          btn.textContent = showCode ? "Diagram" : "Code";
+          btn.setAttribute("aria-pressed", showCode ? "true" : "false");
+          btn.setAttribute("data-rc-tip", showCode ? "Show rendered diagram" : "Show Mermaid source");
+        }
+      };
+
+      const actions = wrap.querySelector(":scope > .tarnav-code-header .tarnav-code-actions") as HTMLElement | null;
+      if (actions && !actions.querySelector(".rc-mermaid-toggle")) {
+        const toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.className = "rc-mermaid-toggle";
+        toggle.addEventListener("click", (e) => {
+          e.stopPropagation();
+          applyView(wrap.dataset.mermaidView !== "code");
+        });
+        actions.insertBefore(toggle, actions.firstChild);
+      }
+
+      applyView(wrap.dataset.mermaidView === "code");
+    } catch {
+      // Syntax error or unsupported diagram: leave highlighted source visible cleanly.
+    } finally {
+      if (typeof document !== "undefined") {
+        const stray = document.getElementById(renderId);
+        if (stray && (!previewEl || !previewEl.contains(stray))) stray.remove();
+        const strayHost = document.getElementById(`d${renderId}`);
+        if (strayHost && (!previewEl || !previewEl.contains(strayHost))) strayHost.remove();
+      }
+    }
+  });
 }
 
 function imageFilenameFromRaw(raw: string): string {
@@ -1034,9 +1493,15 @@ function postPassSync(host: HTMLElement, opts: TarnavRendererOptions, data: Node
   const dirties = [...data.dirty];
   let retryIn = Infinity;
   data.dirty.clear();
+  // Pass 1: GitHub callouts (`> [!NOTE]`) must run BEFORE unwrapping href-less
+  // anchors so `[!NOTE]` markers are converted rather than restored to brackets.
   for (const el of dirties) {
     if (!host.contains(el)) continue;
     if (el.tagName === "P") decorateCallout(el);
+  }
+  for (const el of dirties) {
+    if (!host.contains(el)) continue;
+    if (el.tagName === "A") unwrapHreflessAnchor(el);
     else if (el.tagName === "IMG") hydrateMarkdownImage(el as HTMLImageElement, host, opts, data.cleanup);
     else if ((el.tagName === "EQUATION-INLINE" || el.tagName === "EQUATION-BLOCK") && opts.math !== false) katexOne(el as HTMLElement);
     else if (el.matches("code[data-hl]") && opts.highlight !== false) {
@@ -1051,11 +1516,20 @@ function postPassSync(host: HTMLElement, opts: TarnavRendererOptions, data: Node
       const html = highlightCodeSync(copyCode(code), hljsLang(code.parentElement?.getAttribute("data-language") ?? ""));
       if (html != null) { applyCodeHtml(code, text, html, opts.noNestedScroll); highlightedAt.set(code, performance.now()); }
       else data.dirty.add(el); // The initial async language load retries this set.
+      if (opts.mermaid !== false && closedNodes.has(code)) {
+        renderMermaidFence(code, host, data.cleanup);
+      }
     } else if (el.matches('code[data-streamdown="inline-code"]')) {
       unwrapBogusInlineCode(el);
       if (opts.fileIcons !== false && host.contains(el)) iconOne(el as HTMLElement);
     } else if (el.tagName === "TR" && closedNodes.has(el)) {
       normalizeTableRow(el, opts.noNestedScroll);
+    }
+    if (DIGIT_MATH_CONTAINERS.has(el.tagName) && closedNodes.has(el) && host.contains(el)) {
+      for (const anchor of [...el.querySelectorAll('a[data-streamdown="link"]:not([href])')]) {
+        unwrapHreflessAnchor(anchor);
+      }
+      if (opts.math !== false) hydrateDigitStartInlineMath(el);
     }
     el.removeAttribute("data-dirty");
   }
@@ -1120,6 +1594,7 @@ export function mountTarnavMarkdownHost(
       highlight: true,
       fileIcons: true,
       math: isMathEnabled(props),
+      mermaid: props.mode !== "basic",
       noNestedScroll: props.noNestedScroll,
       getSessionId: imageHooks?.getSessionId,
       getSend: imageHooks?.getSend,
@@ -1204,7 +1679,9 @@ export function mountTarnavMarkdownHost(
     }
     fed = full.slice(0, end);
     if (end === full.length && !props.streaming && !ended) {
+      view!.data.endingParser = true;
       parser_end(p!);
+      view!.data.endingParser = false;
       for (const el of view!.data.nodes.slice(1, view!.data.index + 1)) {
         closedNodes.add(el); view!.data.dirty.add(el);
       }

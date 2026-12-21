@@ -139,10 +139,11 @@ describe("gen-ui widget routes", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/html");
     const csp = res.headers.get("content-security-policy") || "";
-    expect(csp).toContain("sandbox allow-scripts");
+    expect(csp).toContain("sandbox allow-scripts allow-forms");
     expect(csp).toContain("default-src 'none'");
-    // Network is limited to images, https data and the esm.sh lib CDN.
-    expect(csp).toContain("connect-src https:");
+    // Network is limited to images, https/data/blob connect and the esm.sh lib CDN.
+    expect(csp).toContain("connect-src https: data: blob:");
+    expect(csp).toContain("form-action 'none'");
     expect(csp).toContain("https://esm.sh");
     expect(csp).not.toMatch(/script-src[^;]*unsafe-inline/);
     // CSP script sources must be absolute (paths are rejected by the
@@ -477,10 +478,10 @@ describe("gen-ui widget routes", () => {
     const res = await get(out.url);
     const csp = res.headers.get("content-security-policy") || "";
     expect(csp).toContain("img-src data: blob: https: http:");
-    expect(csp).toContain("connect-src https:");
+    expect(csp).toContain("connect-src https: data: blob:");
     // esm.sh is the one extra script origin, on every widget.
     expect(csp).toContain("https://esm.sh");
-    expect(csp).toContain("sandbox allow-scripts");
+    expect(csp).toContain("sandbox allow-scripts allow-forms");
     const html = await res.text();
     // The leaflet style (with inlined images) rides inside the lib module,
     // not the document.

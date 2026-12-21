@@ -25,7 +25,7 @@ func installGrantingTestSkills(t *testing.T) map[string]skills.SessionSkill {
 		"build": {Name: "build", Mode: "agentic", Permissions: map[string]skills.PermSpec{
 			"read": ask, "inspect_images": ask, "write": ask, "edit": ask, "bash": ask, "run_code": ask,
 			"glob": ask, "search": ask, "inspect": ask,
-			"search_web": ask, "fetch_url": ask,
+			"web_search": ask, "fetch_url": ask,
 			"bg_await": ask, "bg_check": ask, "bg_cancel": ask,
 			"explore":  ask,
 			"question": yolo, "todo": yolo, "session_history": yolo,

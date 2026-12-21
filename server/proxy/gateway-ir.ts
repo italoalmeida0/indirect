@@ -131,6 +131,22 @@ function isReasoningOff(effort: string | undefined): boolean {
   return normalizeReasoningEffortValue(effort) === "none";
 }
 
+/** Extract the client's requested reasoning effort from a Chat Completions body.
+ *  When `reasoning_effort` is absent, also recognize explicit thinking-off
+ *  signals from open-weight (vLLM/SGLang), OpenRouter, and Anthropic-compat
+ *  dialects so cross-provider failover preserves `"none"` instead of falling
+ *  back to a target's default `"high"`. */
+function chatReasoningEffort(body: Record<string, unknown>): string | undefined {
+  const direct = normalizeReasoningEffortValue(body.reasoning_effort);
+  if (direct !== undefined) return direct;
+  const ctk = asRecord(body.chat_template_kwargs);
+  if (ctk.thinking === false || ctk.enable_thinking === false) return "none";
+  const reasoning = asRecord(body.reasoning);
+  if (reasoning.enabled === false || normalizeReasoningEffortValue(reasoning.effort) === "none") return "none";
+  if (asRecord(body.thinking).type === "disabled") return "none";
+  return undefined;
+}
+
 /** Map an Anthropic manual thinking budget onto the nearest effort
  *  tier (no/invalid budget = the historical "high"). */
 function effortFromThinkingBudget(budget: unknown): string {
@@ -582,7 +598,7 @@ export async function decodeChatToIR(
       topP: typeof body.top_p === "number" ? body.top_p : undefined,
       stopSequences: stops.length ? stops : undefined,
       stream: body.stream === true ? true : undefined,
-      reasoningEffort: normalizeReasoningEffortValue(body.reasoning_effort),
+      reasoningEffort: chatReasoningEffort(body),
     },
     warnings,
   };
@@ -1117,9 +1133,11 @@ export function encodeIRToChat(
   } else if (isReasoningOff(effectiveEffort) && isOpenWeightThinkingModel(model)) {
     // Open-weight always-thinking models (DeepSeek/Qwen/GLM/Kimi on vLLM/SGLang/Synthetic)
     // ignore absent reasoning_effort and think unconditionally unless given
-    // chat_template_kwargs.thinking=false. normalizeForTarget converts this to
-    // reasoning:{enabled:false} for OpenRouter and strips it for strict APIs.
-    out.chat_template_kwargs = { thinking: false };
+    // chat_template_kwargs thinking-off flags. Different templates check
+    // `thinking: false` (DeepSeek/SGLang) or `enable_thinking: false` (Qwen/vLLM),
+    // so emit both. normalizeForTarget converts this to reasoning:{enabled:false}
+    // for OpenRouter and strips it for strict proprietary APIs.
+    out.chat_template_kwargs = { thinking: false, enable_thinking: false };
   }
   if (out.stream === true) out.stream_options = { include_usage: true };
   return out;

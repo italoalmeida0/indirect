@@ -87,8 +87,8 @@ func TestMigrateV7IconOvenSkills(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate v6->v7 failed: %v", err)
 	}
-	if len(applied) != 1 || applied[0] != 7 {
-		t.Fatalf("applied = %v, want [7]", applied)
+	if len(applied) != CurrentVersion-6 || applied[0] != 7 || applied[len(applied)-1] != CurrentVersion {
+		t.Fatalf("applied = %v, want chain 7..%d", applied, CurrentVersion)
 	}
 	if v, err := StoredVersion(slotDir); err != nil || v != CurrentVersion {
 		t.Fatalf("StoredVersion = %d (err=%v), want %d", v, err, CurrentVersion)
@@ -212,8 +212,8 @@ func TestMigrateV7PreservesBodyProseCommentsWhitespaceCaseAndSkipsSymlinks(t *te
 	if err != nil {
 		t.Fatalf("Migrate v6->v7 failed: %v", err)
 	}
-	if len(applied) != 1 || applied[0] != 7 {
-		t.Fatalf("applied = %v, want [7]", applied)
+	if len(applied) != CurrentVersion-6 || applied[0] != 7 || applied[len(applied)-1] != CurrentVersion {
+		t.Fatalf("applied = %v, want chain 7..%d", applied, CurrentVersion)
 	}
 
 	rawProse, err := os.ReadFile(filepath.Join(skillsDir, "prose_safe.js"))

@@ -280,7 +280,7 @@ export default {
   description: "embedded base",
   usable: "never",
   mode: "talk",
-  permissions: { search_web: "yolo" },
+  permissions: { web_search: "yolo" },
   body: "embedded body",
 };
 `),
@@ -293,7 +293,7 @@ export default {
 		t.Fatal("module-only source must not be returned as a disk skill")
 	}
 	combo := list["disk_combo"]
-	if combo.Mode != "talk" || combo.Permissions["search_web"].Policy != PolicyYolo {
+	if combo.Mode != "talk" || combo.Permissions["web_search"].Policy != PolicyYolo {
 		t.Fatalf("extra-layer import lost fields: %+v", combo)
 	}
 	if combo.Body != "embedded body + disk body" {

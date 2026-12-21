@@ -55,7 +55,7 @@ import { PreviewModal } from "./modals/PreviewModal";
 import { ProjectFilesModal } from "./modals/ProjectFilesModal";
 import { GlobalImageLightbox } from "./components/ImageLightbox";
 import { createImageLightbox } from "./hooks/useImageLightbox";
-import { noteWidgetData, invalidateWidgetSources } from "./components/generative-ui/widget-source";
+import { noteWidgetData, invalidateWidgetSources, failWidgetFetch } from "./components/generative-ui/widget-source";
 import { closeTopFullscreenWidget, hasFullscreenWidget } from "./components/generative-ui/fullscreen-state";
 import { createBackNavigation } from "./hooks/useBackNavigation";
 import { sharedBlobUrlCache } from "./utils/blobUrlCache";
@@ -1005,7 +1005,9 @@ export default function IndirectCodePage() {
   } | null>(null);
   let subscribedChildSid = "";
   let restoredHostId = "";
+  let restoringSessionId = "";
   let restoreTimeout: ReturnType<typeof setTimeout> | undefined;
+  const [hostSyncSettled, setHostSyncSettled] = createSignal("");
   onCleanup(() => {
     clearTimeout(restoreTimeout);
     restoreTimeout = undefined;
@@ -1026,6 +1028,19 @@ export default function IndirectCodePage() {
   >();
   const syncedOnlineHosts = new Set<string>();
 
+  const localRequestIds = new Set<string>();
+  function rememberLocalRequestId(payload: unknown) {
+    if (!payload || typeof payload !== "object") return;
+    const rid = (payload as { requestId?: unknown }).requestId;
+    if (typeof rid !== "string" || !rid) return;
+    localRequestIds.add(rid);
+    while (localRequestIds.size > 256) {
+      const oldest = localRequestIds.values().next().value;
+      if (oldest === undefined) break;
+      localRequestIds.delete(oldest);
+    }
+  }
+
   const relay = createRelay({
     getHostId: () => hosts.activeHostId(),
     onMessage: (data) => {
@@ -1045,21 +1060,30 @@ export default function IndirectCodePage() {
       daemonUpdate.checkNow(hostId);
       syncedOnlineHosts.add(hostId);
       mirror.dataLayer.storeFor(hostId).syncAll().then(() => {
+        if (hosts.activeHostId() === hostId && isHostOnline()) setHostSyncSettled(hostId);
         const hid = hosts.activeHostId();
         if (hid === hostId && restoredHostId !== hid) {
           let saved: string | null = null;
           try { saved = localStorage.getItem(`llmgw-rc-session:${hid}`); } catch {}
           if (saved && saved !== "new") {
             const fresh = mirror.sessions();
+            clearTimeout(restoreTimeout);
+            restoreTimeout = undefined;
             if (fresh.some((s) => s.id === saved)) {
-              clearTimeout(restoreTimeout);
               restoredHostId = hid;
+              restoringSessionId = "";
+              selectSession(saved, undefined, { preserveView: true });
+            } else if (isHostOnline() && relay.wsOpen()) {
+              // Saved session may be outside the initial mirror page; probe the
+              // daemon directly instead of wiping localStorage. If deleted, the
+              // daemon's "Session not found" reply falls back cleanly without a toast.
+              restoredHostId = hid;
+              restoringSessionId = saved;
               selectSession(saved, undefined, { preserveView: true });
             } else {
-              clearTimeout(restoreTimeout);
-              restoredHostId = hid;
-              startNewConversation(undefined, { preserveView: true });
-              try { localStorage.setItem(`llmgw-rc-session:${hid}`, "new"); } catch {}
+              // Host is offline or host list has not loaded yet: leave
+              // restoredHostId unset so online sync / reconnect can restore it.
+              startNewConversation(undefined, { preserveView: true, preserveSavedSession: true });
             }
           }
         }
@@ -1081,6 +1105,8 @@ export default function IndirectCodePage() {
     },
     onClose: () => {
       subscribedChildSid = "";
+      localRequestIds.clear();
+      setHostSyncSettled("");
       inFlightPullClocks.clear();
       syncedOnlineHosts.clear();
       options.resetPendingChoice();
@@ -1093,6 +1119,7 @@ export default function IndirectCodePage() {
       projects.setCreatingProject(false);
       projectFiles.onProjectFilesDisconnected();
       review.failPreview(undefined, "Host disconnected. Reconnect to view this file.");
+      failWidgetFetch(undefined, "offline");
       plugins.onDisconnected();
       dismissSecretUnlockLocal();
       goal.onDisconnected();
@@ -1104,6 +1131,11 @@ export default function IndirectCodePage() {
     ensureAuth: () => hosts.loadHosts(),
     isActiveHost: (hostId) => hosts.activeHostId() === hostId,
   });
+  const rawRelaySend = relay.send;
+  relay.send = (payload) => {
+    rememberLocalRequestId(payload);
+    rawRelaySend(payload);
+  };
   const wsOpen = () => relay.wsOpen();
   relaySend = (payload) => relay.send(payload);
   const isHostOnline = () => hosts.activeHost()?.status === "online";
@@ -1982,6 +2014,13 @@ export default function IndirectCodePage() {
   // --- Session orchestration (composes the domains) ---
   function selectSession(id: string, messageIdx?: number, opts?: { preserveView?: boolean }) {
     if (creatingSession()) return;
+    if (id !== restoringSessionId) restoringSessionId = "";
+    const activeHid = hosts.activeHostId();
+    if (activeHid) {
+      restoredHostId = activeHid;
+      clearTimeout(restoreTimeout);
+      restoreTimeout = undefined;
+    }
     if (!opts?.preserveView && mainView() !== "chat") setMainView("chat");
     if (activeSessionId() === id && !draftMode() && !isChildView()) {
       closeMenus();
@@ -2178,8 +2217,9 @@ export default function IndirectCodePage() {
   }
 
   // Open a centered draft without creating a conversation on the host.
-  function startNewConversation(projectId?: string, opts?: { preserveView?: boolean }) {
+  function startNewConversation(projectId?: string, opts?: { preserveView?: boolean; preserveSavedSession?: boolean }) {
     if (creatingSession()) return;
+    restoringSessionId = "";
     const prevSessionId = untrack(activeSessionId);
     if (voice.isActive()) voice.cancel();
     else voice.clearReveal();
@@ -2202,10 +2242,17 @@ export default function IndirectCodePage() {
     });
     if (!opts?.preserveView) setMainView("chat");
     setActiveSessionId("");
-    try {
-      const hid = hosts.activeHostId();
-      if (hid) localStorage.setItem(`llmgw-rc-session:${hid}`, "new");
-    } catch {}
+    if (!opts?.preserveSavedSession) {
+      try {
+        const hid = hosts.activeHostId();
+        if (hid) {
+          restoredHostId = hid;
+          clearTimeout(restoreTimeout);
+          restoreTimeout = undefined;
+          localStorage.setItem(`llmgw-rc-session:${hid}`, "new");
+        }
+      } catch {}
+    }
     turnChanges.reset();
     const remembered = options.getLastLocalSelection() || mirror.configDoc()?.lastSelection;
     const catalog = gatewayModels();
@@ -2550,7 +2597,10 @@ export default function IndirectCodePage() {
         if (msg.hostId) {
           if (msg.status === "online") {
             syncedOnlineHosts.add(msg.hostId);
-            mirror.dataLayer.storeFor(msg.hostId).syncAll().catch((e) => console.warn("[rc-sync] syncAll:", e));
+            const onlineHid = msg.hostId;
+            mirror.dataLayer.storeFor(onlineHid).syncAll().then(() => {
+              if (hosts.activeHostId() === onlineHid && isHostOnline()) setHostSyncSettled(onlineHid);
+            }).catch((e) => console.warn("[rc-sync] syncAll:", e));
             if (msg.hostId === hosts.activeHostId() && activeSessionId()) {
               if (isChildView()) ensureChildSubscribed(activeSessionId(), true);
               transcript.fetchSession(activeSessionId());
@@ -2560,6 +2610,7 @@ export default function IndirectCodePage() {
             }
           } else {
             syncedOnlineHosts.delete(msg.hostId);
+            if (hosts.activeHostId() === msg.hostId) setHostSyncSettled("");
           }
         }
         // The overlay reads host status directly (updating = naive
@@ -2770,7 +2821,7 @@ export default function IndirectCodePage() {
       }
 
       case "widget_data": {
-        noteWidgetData(msg as any);
+        noteWidgetData(msg);
         break;
       }
 
@@ -2800,6 +2851,7 @@ export default function IndirectCodePage() {
           }
         }
         if (sid && sid === activeSessionId()) {
+          if (restoringSessionId === sid) restoringSessionId = "";
           const rawKind = (r as any).kind ?? (r as any).sessionKind ?? (r as any).session_kind;
           if (isChildSessionKind(rawKind) || isChildView()) {
             const prevChild = untrack(activeChildSession);
@@ -2884,6 +2936,7 @@ export default function IndirectCodePage() {
       }
       case "session_content": {
         if (msg.sessionId !== activeSessionId()) break;
+        if (restoringSessionId === msg.sessionId) restoringSessionId = "";
         if ((msg as any).page) {
           transcript.noteHistoryPage(
             msg.messages || [],
@@ -3147,6 +3200,16 @@ export default function IndirectCodePage() {
           );
           break;
         }
+        if (msg.replyTo === "get_widget") {
+          const isOffline = msg.message === "Remote host is offline";
+          if (isOffline) hosts.markActiveHostOffline();
+          failWidgetFetch(msg.requestId, isOffline ? "offline" : "busy");
+          break;
+        }
+        if (msg.requestId && failWidgetFetch(msg.requestId, msg.message === "Remote host is offline" ? "offline" : "busy")) {
+          if (msg.message === "Remote host is offline") hosts.markActiveHostOffline();
+          break;
+        }
         if (projects.isProjectCreation(msg.requestId)) {
           projects.setCreatingProject(false);
           if (projects.showNewProjectModal()) { projects.setFolderError(msg.message || "Could not create project"); break; }
@@ -3174,6 +3237,25 @@ export default function IndirectCodePage() {
         }
         // Sync pulls on an offline host are expected background noise.
         if (msg.replyTo === "pull") break;
+
+        if (msg.message === "Session not found") {
+          const isForeignReq = Boolean(msg.requestId && !localRequestIds.has(msg.requestId));
+          if (msg.requestId) localRequestIds.delete(msg.requestId);
+          // Relay fans out all daemon messages for this host to every tab:
+          // ignore foreign-client "Session not found" errors (including
+          // empty-sessionId errors like ws_server.go:2663) or errors when we
+          // have no active session open.
+          if (isForeignReq || (!msg.sessionId && !activeSessionId())) break;
+          // If an optimistic saved-session restore failed because the session
+          // was deleted on the daemon, silently return to a fresh draft.
+          if (restoringSessionId && (!msg.sessionId || msg.sessionId === restoringSessionId)) {
+            restoringSessionId = "";
+            startNewConversation(undefined, { preserveView: true });
+            break;
+          }
+        } else if (msg.requestId) {
+          localRequestIds.delete(msg.requestId);
+        }
 
         transcript.clearCompacting();
         notice.toast(msg.message || "Host returned an error", "err");
@@ -3453,7 +3535,11 @@ export default function IndirectCodePage() {
     const switchingHosts = Boolean(prevHostId && prevHostId !== hid);
     prevHostId = hid;
     clearTimeout(restoreTimeout);
+    restoreTimeout = undefined;
     restoredHostId = "";
+    restoringSessionId = "";
+    setHostSyncSettled("");
+    localRequestIds.clear();
     knownSessionIds = new Set();
     {
       // Switching hosts swaps the whole world: nothing from the previous
@@ -3540,11 +3626,14 @@ export default function IndirectCodePage() {
     knownSessionIds = cur;
   });
 
-  // Restore saved session from localStorage (or fallback to new conversation if not found)
+  // Restore saved session from localStorage (wait for initial sync before falling back)
   createEffect(() => {
     const hid = hosts.activeHostId();
     if (!hid) return;
     if (restoredHostId === hid) return;
+    // Track online status while restore is still pending so offline -> online
+    // transitions (or delayed host list loads) re-attempt restore cleanly.
+    void isHostOnline();
 
     let saved: string | null = null;
     try {
@@ -3554,6 +3643,7 @@ export default function IndirectCodePage() {
     if (!saved || saved === "new") {
       restoredHostId = hid;
       clearTimeout(restoreTimeout);
+      restoreTimeout = undefined;
       startNewConversation(undefined, { preserveView: true });
       return;
     }
@@ -3561,7 +3651,9 @@ export default function IndirectCodePage() {
     const all = mirror.sessions();
     if (all.some((s) => s.id === saved)) {
       restoredHostId = hid;
+      restoringSessionId = "";
       clearTimeout(restoreTimeout);
+      restoreTimeout = undefined;
       selectSession(saved, undefined, { preserveView: true });
       return;
     }
@@ -3580,13 +3672,20 @@ export default function IndirectCodePage() {
         const fresh = mirror.sessions();
         if (fresh.some((s) => s.id === saved)) {
           restoredHostId = hid;
+          restoringSessionId = "";
           clearTimeout(restoreTimeout);
+          restoreTimeout = undefined;
           selectSession(saved, undefined, { preserveView: true });
-        } else if (!isHostOnline() || !relay.wsOpen()) {
-          restoredHostId = hid;
+        } else if (
+          !isHostOnline() &&
+          hosts.hosts().length > 0 &&
+          relay.connectionState() === "disconnected"
+        ) {
+          // Host is offline and IndexedDB has no copy of `saved`: open draft
+          // view WITHOUT wiping localStorage so reconnect restores cleanly.
           clearTimeout(restoreTimeout);
-          startNewConversation(undefined, { preserveView: true });
-          try { localStorage.setItem(`llmgw-rc-session:${hid}`, "new"); } catch {}
+          restoreTimeout = undefined;
+          startNewConversation(undefined, { preserveView: true, preserveSavedSession: true });
         }
       });
     }
@@ -3596,13 +3695,23 @@ export default function IndirectCodePage() {
       if (cancelled || restoredHostId === hid) return;
       const fresh = mirror.sessions();
       if (fresh.some((s) => s.id === saved)) {
+        restoredHostId = hid;
+        restoringSessionId = "";
         selectSession(saved, undefined, { preserveView: true });
+      } else if (isHostOnline() && relay.wsOpen()) {
+        // Host is online & connected: probe `saved` directly instead of
+        // destructively wiping localStorage to "new".
+        restoredHostId = hid;
+        restoringSessionId = saved;
+        selectSession(saved, undefined, { preserveView: true });
+      } else if (isHostOnline() && hostSyncSettled() === hid && fresh.length > 0) {
+        restoredHostId = hid;
+        startNewConversation(undefined, { preserveView: true, preserveSavedSession: true });
       } else {
-        startNewConversation(undefined, { preserveView: true });
-        try { localStorage.setItem(`llmgw-rc-session:${hid}`, "new"); } catch {}
+        // Still syncing/connecting or offline: show draft without overwriting localStorage.
+        startNewConversation(undefined, { preserveView: true, preserveSavedSession: true });
       }
-      restoredHostId = hid;
-    }, 2000);
+    }, 12000);
   });
 
   // Sync active session state (todosOpen, options) from mirror to UI

@@ -613,7 +613,7 @@ func TestDumpToolsSchema(t *testing.T) {
 		&QuestionTool{},
 		&ReadTool{},
 		&SearchTool{},
-		&SearchWebTool{},
+		&WebSearchTool{},
 		&TodoTool{},
 		&WriteTool{},
 	}

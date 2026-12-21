@@ -100,7 +100,7 @@ function resolveFallbackTarget(args: Record<string, unknown>): string {
 
 const TOOL_DISPLAY_NAMES: Record<string, string> = {
   run_code: "JavaScript",
-  search_web: "Web search",
+  web_search: "Web search",
   fetch_url: "Fetch URL",
   bg_await: "Wait",
   bg_cancel: "Stop task",
@@ -1056,7 +1056,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
                           icon={
                             rawArgs().url ||
                             name() === "fetch_url" ||
-                            name() === "search_web"
+                            name() === "web_search"
                               ? "iconoven:globe"
                               : "iconoven:wrench"
                           }

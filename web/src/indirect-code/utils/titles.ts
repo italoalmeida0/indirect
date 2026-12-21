@@ -65,7 +65,7 @@ function talkToolLabel(u: ToolUnit): string {
     return clipTalkTitle(verb);
   }
 
-  if (name === "search_web") {
+  if (name === "web_search") {
     if (target === "query") return clipTalkTitle(verb);
     return clipTalkTitle(`${verb}: ${target}`);
   }
@@ -170,7 +170,7 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   const edits = count("edit", "write");
   const questions = count("question");
   const webPages = count("fetch_url");
-  const webSearches = count("search_web");
+  const webSearches = count("web_search");
   const bgChecks = count("bg_check");
   const bgCancels = count("bg_cancel");
   const todoWrites = count("todo");

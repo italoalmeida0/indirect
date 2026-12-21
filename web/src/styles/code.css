@@ -277,6 +277,26 @@ html.mobile:root[data-theme="dark"] .rc-sticky-prompt-btn:active {
   color: var(--text-muted); font-size: 11px; font-weight: 500; line-height: 1.4;
 }
 .tarnav-code-language { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tarnav-code-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.rc-mermaid-toggle {
+  appearance: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 22px; padding: 0 8px; border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
+  border-radius: 6px; background: var(--surface); color: var(--text-muted);
+  font: inherit; font-size: 11px; font-weight: 500; line-height: 1; cursor: pointer;
+  transition: color var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard);
+}
+html:not(.mobile) .rc-mermaid-toggle:hover,
+html.mobile .rc-mermaid-toggle:active { color: var(--foreground); background: var(--surface-muted); }
+.rc-mermaid-preview {
+  display: flex; justify-content: center; align-items: flex-start;
+  overflow-x: auto; padding: 1rem;
+  background: var(--surface);
+  border-radius: 0 0 0.65rem 0.65rem;
+}
+.rc-mermaid-preview svg { max-width: 100%; height: auto; display: block; }
+.rc-mermaid-preview[hidden],
+.tarnav-codeblock > [hidden] { display: none !important; }
 .tarnav-codeblock > .font-mono { border-radius: 0 0 0.65rem 0.65rem; scrollbar-gutter: auto; }
 .rc-markdown .tarnav-codeblock pre[data-streamdown="code-block"] {
   margin: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none;
@@ -327,12 +347,6 @@ html:not(.mobile) .rc-message-actions { opacity: 0; transition: opacity var(--du
 html:not(.mobile) .group\/msg:hover .rc-message-actions,
 html:not(.mobile) .group\/msg:focus-within .rc-message-actions { opacity: 1; }
 html.mobile .rc-message-actions { opacity: 1; }
-/* Generative UI floating corner toolbar: reveal on hover/focus on desktop,
- * always visible on touch devices (including landscape tablets via html.mobile). */
-html:not(.mobile) .gu-host-toolbar { opacity: 0; transition: opacity var(--duration-fast) var(--ease-standard); }
-html:not(.mobile) .group\/guhost:hover .gu-host-toolbar,
-html:not(.mobile) .group\/guhost:focus-within .gu-host-toolbar { opacity: 1; }
-html.mobile .gu-host-toolbar { opacity: 1; }
 
 /* Search match highlight inside workspace & history cards. */
 .rc-app-shell mark {
@@ -826,6 +840,10 @@ html.mobile .rc-mode-trigger-pill:active,
 .rc-markdown .rc-table-scroll th, .rc-markdown .rc-table-scroll td {
   border: 0; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
   padding: 0.55rem 0.75rem;
+}
+.rc-markdown .rc-table-scroll:not(.overflow-hidden) td {
+  word-break: normal;
+  overflow-wrap: normal;
 }
 .rc-markdown .rc-table-scroll tr > :last-child { border-right: 0; }
 .rc-markdown .rc-table-scroll tbody tr:last-child > td { border-bottom: 0; }

@@ -1,5 +1,5 @@
 diff --git a/smd.d.ts b/smd.d.ts
-index cc589fed84ee0cf97ef0fafefbb4c3cd930e5e90..6e5ff0ea75cd90f0b96836cce998f4231bc0d436 100644
+index cc589fe..6e5ff0e 100644
 --- a/smd.d.ts
 +++ b/smd.d.ts
 @@ -10,7 +10,7 @@ export function attr_to_html_attr(type: Attr): string;
@@ -21,7 +21,7 @@ index cc589fed84ee0cf97ef0fafefbb4c3cd930e5e90..6e5ff0ea75cd90f0b96836cce998f423
  //# sourceMappingURL=smd.d.ts.map
 \ No newline at end of file
 diff --git a/smd.js b/smd.js
-index f7ad270f0172e7b2a9ce07b3c3bd95d3207083ca..f04f6281c577f8bbd0b491a0b62d73615a93c232 100644
+index f7ad270..550ff0d 100644
 --- a/smd.js
 +++ b/smd.js
 @@ -192,6 +192,7 @@ export const heading_to_level = (token) => {
@@ -157,7 +157,7 @@ index f7ad270f0172e7b2a9ce07b3c3bd95d3207083ca..f04f6281c577f8bbd0b491a0b62d7361
                      add_text(p)
                      end_token(p)
                      p.pending = char
-@@ -1062,46 +1104,44 @@ export function parser_write(p, chunk) {
+@@ -1062,46 +1104,55 @@ export function parser_write(p, chunk) {
              }
              break
          case MAYBE_EQ_BLOCK:
@@ -168,11 +168,6 @@ index f7ad270f0172e7b2a9ce07b3c3bd95d3207083ca..f04f6281c577f8bbd0b491a0b62d7361
 -            if (char === '\n') {
 -                add_text(p)
 -                add_token(p, EQUATION_BLOCK)
--                p.pending = ""
--            } else {
--                p.token = p.tokens[p.len]
--                if (p.pending[0] === '\\') {
--                    p.text += '['
 +            // Display math may start on the same line as its delimiter.
 +            p.equation_end = p.pending[0] === '\\' ? '\\]' : '$$'
 +            add_text(p)
@@ -182,6 +177,21 @@ index f7ad270f0172e7b2a9ce07b3c3bd95d3207083ca..f04f6281c577f8bbd0b491a0b62d7361
 +            continue
 +        case EQUATION_BLOCK:
 +        case EQUATION_INLINE:
++            // Single-dollar inline math never spans across newlines: abort back
++            // to literal text when a newline arrives before the closing `$`.
++            if (p.equation_end === '$' && char === '\n') {
++                p.text += p.pending
+                 p.pending = ""
+-            } else {
+-                p.token = p.tokens[p.len]
+-                if (p.pending[0] === '\\') {
+-                    p.text += '['
++                add_text(p)
++                p.equation_end = ""
++                end_token(p)
++                parser_write(p, '\n')
++                continue
++            }
 +            // Math is opaque to Markdown. Preserve escapes, matrix row breaks,
 +            // underscores and pipes; only the matching unescaped delimiter ends it.
 +            if (p.pending === '\\') {
@@ -230,7 +240,7 @@ index f7ad270f0172e7b2a9ce07b3c3bd95d3207083ca..f04f6281c577f8bbd0b491a0b62d7361
          /* Raw URLs */
          case MAYBE_URL:
              if ("http://"  === pending_with_char ||
-@@ -1213,6 +1253,7 @@ export function parser_write(p, chunk) {
+@@ -1213,6 +1264,7 @@ export function parser_write(p, chunk) {
          switch (p.pending[0]) {
          /* Escape character */
          case '\\':
@@ -238,7 +248,7 @@ index f7ad270f0172e7b2a9ce07b3c3bd95d3207083ca..f04f6281c577f8bbd0b491a0b62d7361
              if (p.token === IMAGE ||
                  p.token === EQUATION_BLOCK ||
                  p.token === EQUATION_INLINE)
-@@ -1220,13 +1261,24 @@ export function parser_write(p, chunk) {
+@@ -1220,13 +1272,24 @@ export function parser_write(p, chunk) {
  
              switch (char) {
              case '(':
@@ -267,7 +277,7 @@ index f7ad270f0172e7b2a9ce07b3c3bd95d3207083ca..f04f6281c577f8bbd0b491a0b62d7361
                  continue
              case '\n':
                  // Escaped newline has the same affect as unescaped one
-@@ -1270,6 +1322,7 @@ export function parser_write(p, chunk) {
+@@ -1270,6 +1333,7 @@ export function parser_write(p, chunk) {
              break
          /* <br> */
          case '<':
@@ -275,7 +285,7 @@ index f7ad270f0172e7b2a9ce07b3c3bd95d3207083ca..f04f6281c577f8bbd0b491a0b62d7361
              if (p.token !== IMAGE &&
                  p.token !== EQUATION_BLOCK &&
                  p.token !== EQUATION_INLINE
-@@ -1297,12 +1350,37 @@ export function parser_write(p, chunk) {
+@@ -1297,12 +1361,37 @@ export function parser_write(p, chunk) {
              continue
          case '_':
          case '*': {
@@ -313,7 +323,7 @@ index f7ad270f0172e7b2a9ce07b3c3bd95d3207083ca..f04f6281c577f8bbd0b491a0b62d7361
              /** @type {Token} */ let italic = ITALIC_AST
              /** @type {Token} */ let strong = STRONG_AST
              const symbol = p.pending[0]
-@@ -1353,6 +1431,7 @@ export function parser_write(p, chunk) {
+@@ -1353,6 +1442,7 @@ export function parser_write(p, chunk) {
              break
          }
          case '~':
@@ -321,7 +331,7 @@ index f7ad270f0172e7b2a9ce07b3c3bd95d3207083ca..f04f6281c577f8bbd0b491a0b62d7361
              if (p.token !== IMAGE &&
                  p.token !== STRIKE
              ) {
-@@ -1379,6 +1458,7 @@ export function parser_write(p, chunk) {
+@@ -1379,6 +1469,7 @@ export function parser_write(p, chunk) {
              break
          /* $eq$ | $$eq$$ */
          case '$':
@@ -329,7 +339,28 @@ index f7ad270f0172e7b2a9ce07b3c3bd95d3207083ca..f04f6281c577f8bbd0b491a0b62d7361
              if (p.token !== IMAGE &&
                  p.token !== STRIKE &&
                  "$" === p.pending
-@@ -1402,6 +1482,7 @@ export function parser_write(p, chunk) {
+@@ -1391,10 +1482,18 @@ export function parser_write(p, chunk) {
+                     p.pending = pending_with_char
+                     continue
+                 }
+-                /* $123
++                /* $123, $ foo, R$foo, foo$bar, ($)
+                     ^
+                 */
+-                else if (is_delimeter_or_number(char.charCodeAt(0))) {
++                else if (
++                    is_delimeter_or_number(char.charCodeAt(0)) ||
++                    char === ' ' || char === '\t' || char === '\n' || char === '\r' ||
++                    char === ')' || char === ']' || char === '}' ||
++                    char === ',' || char === ';' || char === ':' ||
++                    char === '.' || char === '!' || char === '?' ||
++                    char === '"' || char === "'" ||
++                    is_word_char(hist.length >= 3 ? hist[hist.length - 3] : "")
++                ) {
+                     break
+                 }
+                 /* $EQUATION_INLINE$
+@@ -1402,6 +1501,7 @@ export function parser_write(p, chunk) {
                  */
                  else {
                      add_text(p)
@@ -337,7 +368,7 @@ index f7ad270f0172e7b2a9ce07b3c3bd95d3207083ca..f04f6281c577f8bbd0b491a0b62d7361
                      add_token(p, EQUATION_INLINE)
                      p.pending = char
                      continue
-@@ -1410,7 +1491,8 @@ export function parser_write(p, chunk) {
+@@ -1410,7 +1510,8 @@ export function parser_write(p, chunk) {
              break
          /* [Image](url) */
          case '[':
@@ -347,7 +378,7 @@ index f7ad270f0172e7b2a9ce07b3c3bd95d3207083ca..f04f6281c577f8bbd0b491a0b62d7361
                  p.token !== LINK &&
                  p.token !== EQUATION_BLOCK &&
                  p.token !== EQUATION_INLINE &&
-@@ -1424,6 +1506,7 @@ export function parser_write(p, chunk) {
+@@ -1424,6 +1525,7 @@ export function parser_write(p, chunk) {
              break
          /* ![Image](url) */
          case '!':
@@ -355,7 +386,7 @@ index f7ad270f0172e7b2a9ce07b3c3bd95d3207083ca..f04f6281c577f8bbd0b491a0b62d7361
              if (!(p.token === IMAGE) &&
                  '[' === char
              ) {
-@@ -1448,6 +1531,7 @@ export function parser_write(p, chunk) {
+@@ -1448,6 +1550,7 @@ export function parser_write(p, chunk) {
              p.token !== LINK &&
              p.token !== EQUATION_BLOCK &&
              p.token !== EQUATION_INLINE &&

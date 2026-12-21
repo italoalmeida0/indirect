@@ -404,7 +404,7 @@ export function ToolSearchBodies(props: ToolPartProps) {
             );
           })()}
         </Show>
-        <Show when={props.m.name() === "search_web"}>
+        <Show when={props.m.name() === "web_search"}>
           {(() => {
             const webResults = () => props.m.webDetails()?.results || [];
             const webOut = () => props.m.terminal().output || props.m.output() || props.m.prog() || "";

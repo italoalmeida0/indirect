@@ -2,11 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { parse } from "acorn";
 
 import {
+  REACT_SHIM_EXPORTS,
+  auditCanvasCssVars,
   buildJsxModuleBody,
   sanitizeModelJS,
   sanitizeModelModule,
 } from "../web/src/indirect-code/components/generative-ui/model-code";
 import { compileJsxModule } from "../web/src/indirect-code/components/generative-ui/jsx-compile";
+import { compileWidgetForLint } from "../web/src/indirect-code/components/generative-ui/lint-compile";
+import { buildReactShimModule } from "../web/src/indirect-code/components/generative-ui/widget-doc";
 
 /**
  * Unit tests for the model-code boundary's AST sanitizer. Every sanitized
@@ -1301,5 +1305,239 @@ describe("model-code audit produces actionable diagnostics (never .null)", () =>
       const { stripped } = sanitize(src);
       expect(stripped).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("React shim export validation stays identical across lint and publish compilation", () => {
+  test("REACT_SHIM_EXPORTS matches every named export in buildReactShimModule()", () => {
+    const shimAst = parse(buildReactShimModule(), { ecmaVersion: "latest", sourceType: "module" }) as {
+      body: Array<{ type: string; declaration?: { declarations?: Array<{ id?: { name?: string } }> } }>;
+    };
+    const exported = new Set<string>();
+    for (const stmt of shimAst.body) {
+      if (stmt.type !== "ExportNamedDeclaration") continue;
+      for (const decl of stmt.declaration?.declarations ?? []) {
+        if (decl.id?.name) exported.add(decl.id.name);
+      }
+    }
+    expect([...REACT_SHIM_EXPORTS].sort()).toEqual([...exported].sort());
+  });
+
+  test("unreferenced TS type-only React imports succeed on both compileWidgetForLint and compileJsxModule", () => {
+    const cases = [
+      `import { useState, CSSProperties } from "react";
+export default function App() {
+  const [n] = useState(0);
+  const style: CSSProperties = { color: "var(--gu-text)" };
+  return <div style={style}>{n}</div>;
+}`,
+      `import { CSSProperties, FC } from "react";
+export default function App() {
+  const style: CSSProperties = { color: "var(--gu-text)" };
+  return <div style={style}>ok</div>;
+}`,
+      `import React, { CSSProperties as Style, ReactNode } from "react";
+export default function App() {
+  const style: Style = { color: "var(--gu-text)" };
+  const child: ReactNode = "hi";
+  return <div style={style}>{child}</div>;
+}`,
+      `import { useState, CSSProperties } from "react";
+export default function App() {
+  const CSSProperties = { color: "red" };
+  return <div style={CSSProperties}>{useState(1)[0]}</div>;
+}`,
+    ];
+    for (const src of cases) {
+      const lint = compileWidgetForLint(src);
+      const serve = compileJsxModule(src);
+      expect(lint.ok).toBe(true);
+      expect(serve.ok).toBe(true);
+      if (!lint.ok || !serve.ok) continue;
+      expect(lint.findings).toEqual([]);
+      expect(serve.stripped).toEqual([]);
+      // Neither compiled ESM module may leave a dead CSSProperties/FC/ReactNode import behind.
+      expect(lint.code).not.toMatch(/import[^;\n]*\b(?:CSSProperties|ReactNode|FC)\b/);
+      expect(serve.code).not.toMatch(/import[^;\n]*\b(?:CSSProperties|ReactNode|FC)\b/);
+      expect(() => parse(lint.code, { ecmaVersion: "latest", sourceType: "module" })).not.toThrow();
+      expect(() => parse(serve.code, { ecmaVersion: "latest", sourceType: "module" })).not.toThrow();
+    }
+  });
+
+  test("unsupported runtime React imports fail on both compileWidgetForLint and compileJsxModule", () => {
+    const cases: Array<[string, string]> = [
+      [
+        "useOptimistic",
+        `import { useState, useOptimistic } from "react";
+export default function App() {
+  const [n] = useState(0);
+  const [opt] = useOptimistic(n);
+  return <div>{opt}</div>;
+}`,
+      ],
+      [
+        "Suspense",
+        `import { Suspense } from "react";
+export default function App() {
+  return <Suspense fallback={null}><div>ok</div></Suspense>;
+}`,
+      ],
+      [
+        "StrictMode",
+        `import { StrictMode } from "react";
+export default function App() {
+  return <StrictMode><div>ok</div></StrictMode>;
+}`,
+      ],
+      [
+        "useFormStatus",
+        `import { useFormStatus } from "react-dom";
+export default function App() {
+  const s = useFormStatus();
+  return <div>{String(s.pending)}</div>;
+}`,
+      ],
+      [
+        "flushSync",
+        `import { flushSync } from "react-dom/client";
+export default function App() {
+  flushSync(() => {});
+  return <div />;
+}`,
+      ],
+      [
+        "useOptimistic",
+        `export { useOptimistic } from "react";
+export default function App() { return <div />; }`,
+      ],
+    ];
+    for (const [name, src] of cases) {
+      const lint = compileWidgetForLint(src);
+      const serve = compileJsxModule(src);
+      expect(lint.ok).toBe(false);
+      expect(serve.ok).toBe(false);
+      if (!lint.ok) {
+        expect(lint.error).toContain(`unsupported react import '${name}'`);
+        expect(lint.error).toContain("available hooks:");
+        expect(lint.pos?.line).toBe(1);
+      }
+      if (!serve.ok) {
+        expect(serve.error).toContain(`unsupported react import '${name}'`);
+        expect(serve.error).toContain("available hooks:");
+      }
+    }
+  });
+});
+
+describe("auditCanvasCssVars catches Canvas 2D / Chart.js var(--...) without JSX/SVG false positives", () => {
+  test("flags addColorStop, fillStyle/strokeStyle/shadowColor, Chart config colors, and Chart.defaults", () => {
+    const bad = `
+      function draw(ctx, grad, dark, i) {
+        grad.addColorStop(0, "var(--gu-brand)");
+        grad.addColorStop(1, \`var(--gu-chart-\${i})\`);
+        ctx.fillStyle = "var(--gu-text)";
+        ctx.strokeStyle = \`var(--gu-line)\`;
+        ctx.shadowColor = dark ? "var(--gu-brand)" : "#000";
+        Chart.defaults.color = "var(--gu-text-faint)";
+        new Chart(ctx, {
+          type: "bar",
+          data: {
+            datasets: [{
+              backgroundColor: ["var(--gu-chart-1)", "var(--gu-chart-2)"],
+              borderColor: "var(--gu-brand)",
+              hoverBackgroundColor: "var(--gu-accent)",
+            }],
+          },
+          options: {
+            scales: {
+              x: { grid: { color: "var(--gu-grid)" }, ticks: { color: "var(--gu-text-muted)" } },
+            },
+          },
+        });
+      }
+    `;
+    const findings = auditCanvasCssVars(bad);
+    expect(findings.length).toBe(12);
+    for (const f of findings) {
+      expect(f.reason).toContain("Canvas 2D / Chart.js cannot parse CSS custom property");
+      expect(f.reason).toContain("getComputedStyle(document.documentElement).getPropertyValue('--gu-...').trim()");
+      expect(typeof f.line).toBe("number");
+    }
+  });
+
+  test("ignores valid React JSX styles, SVG fill/stroke, DOM element styles, and <style> CSS", () => {
+    const okSrc = `export default function App() {
+      const style = { color: "var(--gu-text)", backgroundColor: "var(--gu-elev)", borderColor: "var(--gu-line)" };
+      const paint = (ctx: any, el: any) => {
+        el.style.color = "var(--gu-text)";
+        el.style.backgroundColor = "var(--gu-bg)";
+        const brand = getComputedStyle(document.documentElement).getPropertyValue("--gu-brand").trim();
+        ctx.fillStyle = brand || "#2dd4bf";
+        ctx.strokeStyle = "oklch(72% 0.13 182)";
+        const g = ctx.createLinearGradient(0, 0, 100, 0);
+        g.addColorStop(0, brand || "#2dd4bf");
+        new Chart(ctx, {
+          type: "line",
+          data: { datasets: [{ backgroundColor: brand, borderColor: "#2dd4bf" }] },
+          options: { scales: { x: { grid: { color: "#333" }, ticks: { color: "#aaa" } } } },
+        });
+      };
+      return (
+        <div className="gu-root" style={style}>
+          <style>{\`.badge { color: var(--gu-brand); background: var(--gu-fill); }\`}</style>
+          <svg><circle fill="var(--gu-brand)" stroke="var(--gu-line)" r="10" /></svg>
+        </div>
+      );
+    }`;
+    const compiled = compileWidgetForLint(okSrc);
+    expect(compiled.ok).toBe(true);
+    if (!compiled.ok) return;
+    expect(auditCanvasCssVars(compiled.code)).toEqual([]);
+  });
+
+  test("catches nested color-mix(..., var(--...)) and multi-quasi template literals without false positives", () => {
+    const bad = `
+      function draw(ctx, grad, baseColor, altColor) {
+        grad.addColorStop(0, "color-mix(in oklab, var(--gu-brand) 30%, transparent)");
+        grad.addColorStop(1, \`color-mix(in oklab, \${baseColor}, var(--gu-brand))\`);
+        ctx.fillStyle = "color-mix(in srgb, var(--gu-accent) 50%, #000)";
+        ctx.strokeStyle = \`color-mix(in oklab, \${baseColor} 40%, \${altColor} var(--gu-line))\`;
+        ctx.shadowColor = "rgb(from var(--gu-brand) r g b / 0.25)";
+        Chart.defaults.color = "color-mix(in oklab, var(--gu-text) 70%, transparent)";
+        new Chart(ctx, {
+          type: "line",
+          data: {
+            datasets: [{
+              backgroundColor: \`color-mix(in oklab, \${baseColor} 20%, var(--gu-chart-1))\`,
+              borderColor: "color-mix(in oklab, var(--gu-brand) 80%, white)",
+            }],
+          },
+        });
+      }
+    `;
+    const findings = auditCanvasCssVars(bad);
+    expect(findings.length).toBe(8);
+    for (const f of findings) {
+      expect(f.reason).toContain("Canvas 2D / Chart.js cannot parse CSS custom property");
+    }
+
+    // Word boundary prevents matching unrelated identifiers ending in "var(--",
+    // and nested color-mix(var(--...)) inside JSX/SVG/<style> remains allowed.
+    const okSrc = `export default function App() {
+      const paint = (ctx: any) => {
+        ctx.fillStyle = "color-mix(in oklab, #2dd4bf 30%, transparent)";
+        ctx.strokeStyle = "myvar(--not-a-css-var)";
+      };
+      return (
+        <div style={{ backgroundColor: "color-mix(in oklab, var(--gu-brand) 30%, transparent)" }}>
+          <style>{\`.chip { background: color-mix(in oklab, var(--gu-brand) 25%, transparent); }\`}</style>
+          <svg><rect fill="color-mix(in oklab, var(--gu-brand) 40%, transparent)" /></svg>
+        </div>
+      );
+    }`;
+    const compiled = compileWidgetForLint(okSrc);
+    expect(compiled.ok).toBe(true);
+    if (!compiled.ok) return;
+    expect(auditCanvasCssVars(compiled.code)).toEqual([]);
   });
 });

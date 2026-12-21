@@ -102,6 +102,34 @@ function resolveDevPdfJsAsset(urlPath: string): { file: string; contentType: str
           : "application/octet-stream";
   return { file: full, contentType };
 }
+
+const KATEX_DIST_DIR = path.resolve(DEV_ROOT, "node_modules", "katex", "dist");
+const KATEX_FONTS_DIR = path.join(KATEX_DIST_DIR, "fonts");
+
+function resolveDevKatexAsset(urlPath: string): { file: string; contentType: string } | null {
+  if (urlPath === "/vendor/katex/katex.min.css") {
+    return {
+      file: path.join(KATEX_DIST_DIR, "katex.min.css"),
+      contentType: "text/css; charset=utf-8",
+    };
+  }
+  if (!urlPath.startsWith("/vendor/katex/fonts/")) return null;
+  const relRaw = urlPath.slice("/vendor/katex/fonts/".length);
+  if (!relRaw) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(relRaw);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded.includes("\0") || decoded.includes("/") || decoded.includes("\\")) return null;
+  if (decoded.startsWith(".") || decoded.includes("..")) return null;
+  if (!decoded.toLowerCase().endsWith(".woff2")) return null;
+  const full = path.resolve(KATEX_FONTS_DIR, decoded);
+  if (!full.startsWith(KATEX_FONTS_DIR + path.sep)) return null;
+  return { file: full, contentType: "font/woff2" };
+}
+
 function resolveDevFile(urlPath: string): string | null {
   let decoded: string;
   try {
@@ -210,6 +238,19 @@ const server = serve({
           status: 200,
           headers: {
             "Content-Type": pdfAsset.contentType,
+            "Cache-Control": "no-cache",
+          },
+        });
+      }
+
+      const katexAsset = resolveDevKatexAsset(url.pathname);
+      if (katexAsset) {
+        const file = Bun.file(katexAsset.file);
+        if (!(await file.exists())) return new Response("Not found", { status: 404 });
+        return new Response(req.method === "HEAD" ? null : file, {
+          status: 200,
+          headers: {
+            "Content-Type": katexAsset.contentType,
             "Cache-Control": "no-cache",
           },
         });

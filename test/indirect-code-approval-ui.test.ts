@@ -617,7 +617,7 @@ describe("ApprovalCard SSR rendering & Arc Design System craft invariants", () =
     const searchHtml = renderApprovalCardSsr({
       approval: {
         callId: "call-search-tips",
-        tool: "search_web",
+        tool: "web_search",
         args: JSON.stringify({ query: longQuery }),
       },
     });

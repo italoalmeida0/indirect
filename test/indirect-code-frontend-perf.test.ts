@@ -93,7 +93,7 @@ beforeAll(async () => {
           build.onResolve({ filter: /^solid-js$/ }, () => ({ path: solidClientPath }));
           build.onResolve({ filter: /^solid-js\/store$/ }, () => ({ path: solidStorePath }));
           build.onResolve({ filter: /^solid-js\/web$/ }, () => ({ path: solidWebPath }));
-          build.onResolve({ filter: /^(highlight\.js|katex)/ }, (args) => ({
+          build.onResolve({ filter: /^(highlight\.js|katex|mermaid)/ }, (args) => ({
             path: args.path,
             namespace: "stub-heavy",
           }));
@@ -986,7 +986,9 @@ describe("Layer 3 — Frontend Zero-Jank, Bi-Directional History Window & Heap L
       widgetId: "w1",
       widget: { id: "w1", source: "export default () => null;" },
     });
-    expect((await pPrev)?.source).toContain("export default");
+    const resPrev = await pPrev;
+    expect(resPrev.status).toBe("ok");
+    if (resPrev.status === "ok") expect(resPrev.widget.source).toContain("export default");
 
     const pNext = fetchWidgetSource((cmd) => widgetReqs.push(cmd), "h1", "s-next", "w1");
     noteWidgetData({
@@ -995,13 +997,16 @@ describe("Layer 3 — Frontend Zero-Jank, Bi-Directional History Window & Heap L
       widgetId: "w1",
       widget: { id: "w1", source: "export default () => 'next';" },
     });
-    expect((await pNext)?.source).toContain("'next'");
+    const resNext = await pNext;
+    expect(resNext.status).toBe("ok");
+    if (resNext.status === "ok") expect(resNext.widget.source).toContain("'next'");
 
     // Switching from s-prev -> s-next invalidates s-prev while keeping s-next cached
     invalidateWidgetSources("s-prev");
     widgetReqs.length = 0;
     const cachedNext = await fetchWidgetSource((cmd) => widgetReqs.push(cmd), "h1", "s-next", "w1");
-    expect(cachedNext?.source).toContain("'next'");
+    expect(cachedNext.status).toBe("ok");
+    if (cachedNext.status === "ok") expect(cachedNext.widget.source).toContain("'next'");
     expect(widgetReqs).toHaveLength(0);
 
     // 7b. Background output buffer eviction on session switch + Review 8 MiB Blob cache + Transcript/Queue purge

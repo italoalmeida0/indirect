@@ -383,4 +383,213 @@ describe("generative-ui embedded React runtime", () => {
     expect(anchor?.namespaceURI).toBe("http://www.w3.org/2000/svg");
     root.unmount();
   });
+
+  test("imperative ref.current.textContent updates survive unchanged re-renders and cleanly reset on prop change (zero doubling)", async () => {
+    const { React, ReactDOMClient, body, flush } = bootRuntime();
+    const { createElement: h, useRef, useState } = React;
+
+    let displayRef!: { current: MockNode | null };
+    let setLaps!: (n: number) => void;
+    let setInitial!: (v: string) => void;
+
+    function Stopwatch() {
+      const ref = useRef(null);
+      displayRef = ref;
+      const [laps, _setLaps] = useState(0);
+      const [initial, _setInitial] = useState("00:00.00");
+      setLaps = _setLaps;
+      setInitial = _setInitial;
+      return h(
+        "div",
+        null,
+        h("div", { ref, id: "timer" }, initial),
+        h("span", null, `laps:${laps}`),
+      );
+    }
+
+    const root = ReactDOMClient.createRoot(body);
+    root.render(h(Stopwatch, null));
+    expect(displayRef.current?.textContent).toBe("00:00.00");
+
+    // Imperative rAF update detaches any previous TextNode and replaces with "00:01.69".
+    displayRef.current!.textContent = "00:01.69";
+    expect(displayRef.current?.textContent).toBe("00:01.69");
+
+    // Unrelated parent re-render (clicking Lap) keeps the same JSX child "00:00.00":
+    // React 18 single-text-child reconciliation preserves "00:01.69" with zero doubling.
+    setLaps(1);
+    await flush();
+    expect(displayRef.current?.textContent).toBe("00:01.69");
+    expect(displayRef.current?.childNodes).toHaveLength(1);
+
+    // Changing the JSX text prop cleanly replaces imperative textContent with zero doubling.
+    setInitial("00:00.01");
+    await flush();
+    expect(displayRef.current?.textContent).toBe("00:00.01");
+    expect(displayRef.current?.childNodes).toHaveLength(1);
+
+    // Imperative update followed by reset to "00:00.00" also produces exact single text.
+    displayRef.current!.textContent = "00:04.20";
+    setInitial("00:00.00");
+    await flush();
+    expect(displayRef.current?.textContent).toBe("00:00.00");
+    expect(displayRef.current?.childNodes).toHaveLength(1);
+
+    root.unmount();
+  });
+
+  test("transitions between single-text, element children, and empty preserve exact DOM and unmount child hooks", async () => {
+    const { React, ReactDOMClient, body, flush } = bootRuntime();
+    const { createElement: h, useState, useEffect } = React;
+
+    let setMode!: (m: "text" | "el" | "empty") => void;
+    let unmounted = 0;
+
+    function Inner() {
+      useEffect(() => () => { unmounted++; }, []);
+      return h("strong", null, "rich");
+    }
+
+    function App() {
+      const [mode, _setMode] = useState("text");
+      setMode = _setMode;
+      return h(
+        "div",
+        null,
+        mode === "text" ? "plain" : mode === "el" ? h(Inner, null) : null,
+      );
+    }
+
+    const root = ReactDOMClient.createRoot(body);
+    root.render(h(App, null));
+    expect(body.textContent).toBe("plain");
+
+    setMode("el");
+    await flush();
+    expect(body.textContent).toBe("rich");
+
+    setMode("text");
+    await flush();
+    expect(body.textContent).toBe("plain");
+    expect(unmounted).toBe(1);
+
+    setMode("empty");
+    await flush();
+    expect(body.textContent).toBe("");
+
+    setMode("text");
+    await flush();
+    expect(body.textContent).toBe("plain");
+
+    root.unmount();
+  });
+
+  test("empty ref container keeps imperatively mounted Leaflet/Three.js DOM children untouched across re-renders", async () => {
+    const { React, ReactDOMClient, document, body, flush } = bootRuntime();
+    const { createElement: h, useRef, useState } = React;
+
+    let mapRef!: { current: MockNode | null };
+    let setZoom!: (z: number) => void;
+
+    function MapWidget() {
+      const ref = useRef(null);
+      mapRef = ref;
+      const [zoom, _setZoom] = useState(12);
+      setZoom = _setZoom;
+      return h("div", null, h("div", { ref, "data-zoom": String(zoom) }), h("span", null, `z:${zoom}`));
+    }
+
+    const root = ReactDOMClient.createRoot(body);
+    root.render(h(MapWidget, null));
+    const leafletPane = document.createElement("canvas");
+    leafletPane.setAttribute("data-engine", "three.js");
+    mapRef.current!.appendChild(leafletPane);
+
+    setZoom(15);
+    await flush();
+    expect(mapRef.current?.childNodes).toEqual([leafletPane]);
+    expect(mapRef.current?.attrs["data-zoom"]).toBe("15");
+
+    root.unmount();
+  });
+
+  test("mixed text + element siblings prune stray detached text nodes on imperative textContent overwrite", async () => {
+    const { React, ReactDOMClient, body, flush } = bootRuntime();
+    const { createElement: h, useRef, useState } = React;
+
+    let boxRef!: { current: MockNode | null };
+    let setLabel!: (v: string) => void;
+
+    function Mixed() {
+      const ref = useRef(null);
+      boxRef = ref;
+      const [label, _setLabel] = useState("00:00");
+      setLabel = _setLabel;
+      return h("div", { ref }, h("span", null, "Time:"), label);
+    }
+
+    const root = ReactDOMClient.createRoot(body);
+    root.render(h(Mixed, null));
+    expect(boxRef.current?.textContent).toBe("Time:00:00");
+
+    // Imperative textContent wipes the managed span and text node, leaving a stray TextNode.
+    boxRef.current!.textContent = "00:01";
+    expect(boxRef.current?.textContent).toBe("00:01");
+
+    // Next React render must NOT keep the stray "00:01" alongside the managed nodes.
+    setLabel("00:02");
+    await flush();
+    expect(boxRef.current?.textContent).toBe("Time:00:02");
+
+    root.unmount();
+  });
+
+  test("mixed-sibling detached text node is pruned cleanly when that text sibling unmounts", async () => {
+    const { React, ReactDOMClient, document, body, flush } = bootRuntime();
+    const { createElement: h, useRef, useState } = React;
+
+    let boxRef!: { current: MockNode | null };
+    let unmanagedRef!: { current: MockNode | null };
+    let setShow!: (v: boolean) => void;
+
+    function ConditionalMixed() {
+      const ref = useRef(null);
+      const mapRef = useRef(null);
+      boxRef = ref;
+      unmanagedRef = mapRef;
+      const [show, _setShow] = useState(true);
+      setShow = _setShow;
+      return h(
+        "section",
+        null,
+        h("div", { ref }, show ? "00:00" : null, h("span", null, "badge")),
+        h("div", { ref: mapRef }),
+      );
+    }
+
+    const root = ReactDOMClient.createRoot(body);
+    root.render(h(ConditionalMixed, null));
+    expect(boxRef.current?.textContent).toBe("00:00badge");
+
+    // Mount an imperative child inside the empty unmanaged container too.
+    const imperativeEl = document.createElement("canvas");
+    const imperativeText = document.createTextNode("custom");
+    unmanagedRef.current!.appendChild(imperativeEl);
+    unmanagedRef.current!.appendChild(imperativeText);
+
+    // Imperative textContent detaches the managed "00:00" text node and leaves a stray "00:01".
+    boxRef.current!.textContent = "00:01";
+    expect(boxRef.current?.textContent).toBe("00:01");
+
+    // Unmounting the conditional text sibling must prune the stray "00:01" text node
+    // and restore only <span>badge</span>, while leaving empty unmanaged containers intact.
+    setShow(false);
+    await flush();
+    expect(boxRef.current?.textContent).toBe("badge");
+    expect(boxRef.current?.childNodes).toHaveLength(1);
+    expect(boxRef.current?.childNodes[0]?.tagName).toBe("SPAN");
+    expect(unmanagedRef.current?.childNodes).toEqual([imperativeEl, imperativeText]);
+
+    root.unmount();
+  });
 });

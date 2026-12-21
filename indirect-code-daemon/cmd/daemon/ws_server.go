@@ -61,7 +61,7 @@ type wsServer struct {
 	mcpOpSem chan struct{}
 	// swarmShotSem bounds concurrent off-lane get_swarm_screenshot reads.
 	swarmShotSem chan struct{}
-	// sessionImgSem bounds concurrent off-lane get_session_image, get_attachment, and browse_project_files reads.
+	// sessionImgSem bounds concurrent off-lane get_session_image, get_attachment, get_widget, and browse_project_files reads.
 	sessionImgSem chan struct{}
 	mediaSemOnce  sync.Once
 	// fileReadSem bounds concurrent off-lane get_session_file reads (including chunked streaming).
@@ -645,10 +645,10 @@ func (s *wsServer) dispatch(raw []byte) {
 		}
 		return
 	}
-	// Off-sessionLane read-only image & attachment hydration: reads session
-	// metadata (actor copy / disk fallback) and local/attachment files without
-	// blocking behind pushSessionLane, bounded at tuneDispatchQueue queued
-	// requests and 4 concurrent workers (Actor Invariant #3).
+	// Off-sessionLane read-only image, attachment, and widget hydration: reads
+	// session metadata (actor copy / disk fallback) and local/attachment files
+	// without blocking behind pushSessionLane, bounded at tuneDispatchQueue
+	// queued requests and 4 concurrent workers (Actor Invariant #3).
 	if base.Type == "get_session_image" {
 		var req struct {
 			RequestID string `json:"requestId"`
@@ -686,6 +686,31 @@ func (s *wsServer) dispatch(raw []byte) {
 				"sessionId":    req.SessionID,
 				"attachmentId": req.AttachmentID,
 				"error":        "Host busy",
+			}
+			if req.RequestID != "" {
+				ev["requestId"] = req.RequestID
+			}
+			s.emit(ev)
+		})
+		return
+	}
+	if base.Type == "get_widget" {
+		var req struct {
+			RequestID string `json:"requestId"`
+			SessionID string `json:"sessionId"`
+			WidgetID  string `json:"widgetId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		s.enqueueMediaRead(func() {
+			s.onGetWidget(req.RequestID, req.SessionID, req.WidgetID)
+		}, func() {
+			ev := map[string]any{
+				"type":      "widget_data",
+				"hostId":    s.host(),
+				"sessionId": req.SessionID,
+				"widgetId":  req.WidgetID,
+				"busy":      true,
+				"error":     "Host busy",
 			}
 			if req.RequestID != "" {
 				ev["requestId"] = req.RequestID
@@ -825,7 +850,11 @@ func (s *wsServer) dispatch(raw []byte) {
 		// never queue behind the very command it exists to stop (V2-006);
 		// its work is a control-lane send, which cannot block on the session.
 		s.hostLane.push(raw, s.handleRaw, func() {
-			s.emit(map[string]any{"type": "error", "hostId": s.host(), "message": "Host busy"})
+			ev := map[string]any{"type": "error", "hostId": s.host(), "requestId": base.RequestID, "message": "Host busy"}
+			if base.SessionID != "" {
+				ev["sessionId"] = base.SessionID
+			}
+			s.emit(ev)
 		})
 		return
 	}
@@ -847,7 +876,7 @@ func (s *wsServer) dispatch(raw []byte) {
 				s.emit(map[string]any{"type": "error", "hostId": s.host(), "requestId": base.RequestID, "sessionId": base.SessionID, "message": err.Error()})
 			}
 		}, func() {
-			s.emit(map[string]any{"type": "error", "hostId": s.host(), "message": "Host busy"})
+			s.emit(map[string]any{"type": "error", "hostId": s.host(), "requestId": base.RequestID, "sessionId": base.SessionID, "message": "Host busy"})
 		})
 	}
 	s.pushSessionLane(sid, raw, func() {
@@ -2493,6 +2522,17 @@ func (s *wsServer) readRecord(sessionID string) *SessionRecord {
 	}
 	res := s.sessions.route(sessionID, true)
 	if res.Error != "" {
+		if res.Error == "invalid session id" || res.Error == "session unavailable" {
+			return nil
+		}
+		if s.dataDir != "" && !sessionPurged(s.dataDir, sessionID) && !s.sessions.isDeleted(sessionID) {
+			st := newDiskStore(s.dataDir)
+			if st.v2.HasV2Session(sessionID) || st.v2.HasLegacySession(sessionID) {
+				if rec, _, err := st.loadSessionHotFused(sessionID, false); err == nil {
+					return rec
+				}
+			}
+		}
 		return nil
 	}
 	rr := make(chan any, 1)

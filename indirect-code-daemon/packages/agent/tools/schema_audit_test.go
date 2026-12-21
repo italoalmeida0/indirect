@@ -24,7 +24,7 @@ func TestToolSchemasAreValidJSON(t *testing.T) {
 		&GlobTool{},
 		&SearchTool{},
 		&InspectTool{},
-		&SearchWebTool{},
+		&WebSearchTool{},
 		&FetchURLTool{},
 		&ExecScriptTool{},
 		&FinishEntireRequestTool{},

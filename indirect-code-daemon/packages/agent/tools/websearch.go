@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,9 +24,17 @@ import (
 type WebSearchArgs struct {
 	// Query is the search query (required).
 	Query string `json:"query"`
-	// Count caps results (default 10, max 20).
-	Count int `json:"count,omitempty"`
-	// Offset paginates results.
+	// MaxResults caps results (default 10, max 20).
+	MaxResults int `json:"max_results,omitempty"`
+	// Cross-harness fallback aliases accepted only when MaxResults == 0.
+	Count      int `json:"count,omitempty"`
+	Limit      int `json:"limit,omitempty"`
+	NumResults int `json:"num_results,omitempty"`
+	// AllowedDomains restricts results to these domains (exact host or subdomain match).
+	AllowedDomains []string `json:"allowed_domains,omitempty"`
+	// BlockedDomains excludes results from these domains (exact host or subdomain match).
+	BlockedDomains []string `json:"blocked_domains,omitempty"`
+	// Offset paginates results (default 0).
 	Offset int `json:"offset,omitempty"`
 }
 
@@ -60,9 +69,9 @@ const (
 	ddgMaxResponseBytes = 2 * 1024 * 1024
 )
 
-// searchWebHosts is the canonical outbound host allow/deny surface for
-// search_web, shared between pre-tool policy evaluation and runtime execution.
-var searchWebHosts = []string{
+// webSearchHosts is the canonical outbound host allow/deny surface for
+// web_search, shared between pre-tool policy evaluation and runtime execution.
+var webSearchHosts = []string{
 	"mcp.exa.ai",
 	"html.duckduckgo.com",
 	"lite.duckduckgo.com",
@@ -87,7 +96,7 @@ var (
 	isoDatePrefixR = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
 )
 
-type SearchWebTool struct {
+type WebSearchTool struct {
 	CWD     string
 	Sandbox *Sandbox
 	// Client and Now are swappable in tests.
@@ -102,49 +111,210 @@ type SearchWebTool struct {
 	defaultClient     *http.Client
 }
 
-func (t *SearchWebTool) Name() string { return "search_web" }
+func (t *WebSearchTool) Name() string { return "web_search" }
 
-func (t *SearchWebTool) Description() string {
-	return "Web search with multi-backend resilience (Exa primary + DuckDuckGo HTML/Lite fallback). Params: `query` (required), `count` (default 10, max 20), `offset` (pagination). Returns [{title, url, snippet}]. Non-empty results cached 2m."
+func (t *WebSearchTool) Description() string {
+	return "Web search with multi-backend resilience (Exa primary + DuckDuckGo HTML/Lite fallback). Params: `query` (required), `max_results` (default 10, max 20), `allowed_domains` (only include results from these domains), `blocked_domains` (exclude results from these domains), `offset` (pagination). Returns [{title, url, snippet}]. Non-empty results cached 2m."
 }
 
-const webSearchSchema = `{"type":"object","required":["query"],"properties":{"query":{"type":"string","description":"Search query."},"count":{"type":"number","description":"Max results (default 10, max 20)."},"offset":{"type":"number","description":"Pagination offset."}}}`
+const webSearchSchema = `{"type":"object","required":["query"],"properties":{"query":{"type":"string","description":"Search query to look up on the web."},"max_results":{"type":"integer","description":"Maximum number of results to return (default 10, max 20)."},"allowed_domains":{"type":"array","items":{"type":"string"},"description":"Only include results from these domains (e.g. [\"docs.python.org\", \"github.com\"])."},"blocked_domains":{"type":"array","items":{"type":"string"},"description":"Exclude results from these domains."},"offset":{"type":"integer","description":"Pagination offset for additional results (default 0)."}}}`
 
-func (t *SearchWebTool) Schema() json.RawMessage { return json.RawMessage(webSearchSchema) }
+func (t *WebSearchTool) Schema() json.RawMessage { return json.RawMessage(webSearchSchema) }
 
-func (t *SearchWebTool) ToolConcurrencyClass(json.RawMessage) string { return "read" }
+func (t *WebSearchTool) ToolConcurrencyClass(json.RawMessage) string { return "read" }
 
-func (t *SearchWebTool) now() time.Time {
+func (t *WebSearchTool) now() time.Time {
 	if t.Now != nil {
 		return t.Now()
 	}
 	return time.Now()
 }
 
-func (t *SearchWebTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
-	var a WebSearchArgs
-	if err := unmarshalArgs(raw, &a); err != nil {
-		return core.ToolResult{}, fmt.Errorf("invalid args: %w", err)
+func resolveWebSearchMaxResults(a WebSearchArgs) int {
+	count := a.MaxResults
+	if count == 0 {
+		switch {
+		case a.Count > 0:
+			count = a.Count
+		case a.Limit > 0:
+			count = a.Limit
+		case a.NumResults > 0:
+			count = a.NumResults
+		}
 	}
-	q := strings.TrimSpace(a.Query)
-	if q == "" {
-		return core.ToolResult{}, fmt.Errorf("search_web: `query` is required")
-	}
-	count := a.Count
 	if count <= 0 {
 		count = 10
 	}
 	if count > 20 {
 		count = 20
 	}
-	if a.Offset < 0 {
-		return core.ToolResult{}, fmt.Errorf("search_web: `offset` must be >= 0")
+	return count
+}
+
+func normalizeDomainEntry(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
 	}
+	var host string
+	switch {
+	case strings.Contains(s, "://"):
+		if u, err := url.Parse(s); err == nil {
+			host = u.Hostname()
+		}
+	case strings.HasPrefix(s, "//"):
+		if u, err := url.Parse("https:" + s); err == nil {
+			host = u.Hostname()
+		}
+	default:
+		trimmed := strings.TrimLeft(s, "*.")
+		if trimmed == "" {
+			return ""
+		}
+		if u, err := url.Parse("https://" + trimmed); err == nil && u.Hostname() != "" {
+			host = u.Hostname()
+		} else {
+			host = trimmed
+			if idx := strings.IndexAny(host, "/?#"); idx >= 0 {
+				host = host[:idx]
+			}
+		}
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	host = strings.TrimLeft(host, "*.")
+	host = strings.TrimRight(host, ".")
+	if strings.HasPrefix(host, "www.") && strings.Contains(host[4:], ".") {
+		host = host[4:]
+	}
+	if host == "" || strings.ContainsAny(host, " \t\r\n/?#@") {
+		return ""
+	}
+	return host
+}
+
+func normalizeDomains(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		norm := normalizeDomainEntry(entry)
+		if norm == "" || seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		out = append(out, norm)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	return out
+}
+
+func extractResultHost(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	h := strings.ToLower(strings.TrimRight(strings.TrimSpace(u.Hostname()), "."))
+	if strings.HasPrefix(h, "www.") && strings.Contains(h[4:], ".") {
+		h = h[4:]
+	}
+	return h
+}
+
+func domainMatchesHost(host, domain string) bool {
+	if host == "" || domain == "" {
+		return false
+	}
+	return host == domain || strings.HasSuffix(host, "."+domain)
+}
+
+func filterResultsByDomains(results []webResult, allowed, blocked []string) []webResult {
+	if len(results) == 0 || (len(allowed) == 0 && len(blocked) == 0) {
+		return results
+	}
+	out := make([]webResult, 0, len(results))
+	for _, r := range results {
+		host := extractResultHost(r.URL)
+		if len(allowed) > 0 {
+			matched := false
+			for _, d := range allowed {
+				if domainMatchesHost(host, d) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		if len(blocked) > 0 {
+			denied := false
+			for _, d := range blocked {
+				if domainMatchesHost(host, d) {
+					denied = true
+					break
+				}
+			}
+			if denied {
+				continue
+			}
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func buildBackendQuery(query string, allowed []string) string {
+	if len(allowed) == 0 || len(allowed) > 3 {
+		return query
+	}
+	if strings.Contains(strings.ToLower(query), "site:") {
+		return query
+	}
+	if len(allowed) == 1 {
+		return query + " site:" + allowed[0]
+	}
+	parts := make([]string, len(allowed))
+	for i, d := range allowed {
+		parts[i] = "site:" + d
+	}
+	return query + " (" + strings.Join(parts, " OR ") + ")"
+}
+
+func webSearchCacheKey(query string, maxResults, offset int, allowed, blocked []string) string {
+	return fmt.Sprintf("%s|%d|%d|a:%s|b:%s",
+		query,
+		maxResults,
+		offset,
+		strings.Join(allowed, ","),
+		strings.Join(blocked, ","),
+	)
+}
+
+func (t *WebSearchTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
+	var a WebSearchArgs
+	if err := unmarshalArgs(raw, &a); err != nil {
+		return core.ToolResult{}, fmt.Errorf("invalid args: %w", err)
+	}
+	q := strings.TrimSpace(a.Query)
+	if q == "" {
+		return core.ToolResult{}, fmt.Errorf("web_search: `query` is required")
+	}
+	count := resolveWebSearchMaxResults(a)
+	if a.Offset < 0 {
+		return core.ToolResult{}, fmt.Errorf("web_search: `offset` must be >= 0")
+	}
+	allowed := normalizeDomains(a.AllowedDomains)
+	blocked := normalizeDomains(a.BlockedDomains)
 	if t.Sandbox != nil {
 		// Fail closed upfront if ANY explicit net deny rule matches a search host
 		// (zero outbound requests when denied).
 		rules := t.Sandbox.EffectiveRules()
-		for _, host := range searchWebHosts {
+		for _, host := range webSearchHosts {
 			if eff, r := matchNetRulesHostPort(rules, host, "443", t.Sandbox.Root); eff == "deny" {
 				return core.ToolResult{}, fmt.Errorf("permission denied: network host %q blocked by rule %q", host, r.Pattern)
 			}
@@ -154,7 +324,7 @@ func (t *SearchWebTool) Execute(ctx context.Context, raw json.RawMessage, progre
 		// allowlists (e.g. only *.duckduckgo.com or only mcp.exa.ai) still work.
 		var firstAllowErr error
 		anyAllowed := false
-		for _, host := range searchWebHosts {
+		for _, host := range webSearchHosts {
 			if err := t.Sandbox.CheckNetHost(host); err != nil {
 				if firstAllowErr == nil {
 					firstAllowErr = err
@@ -170,7 +340,7 @@ func (t *SearchWebTool) Execute(ctx context.Context, raw json.RawMessage, progre
 	}
 	// Network tools bypass the filesystem jail (they touch no local files);
 	// outbound requests use the SSRF-pinned transport (allowLoopback=false).
-	text, cached, results, engine, err := t.searchWithProgress(ctx, q, count, a.Offset, progress)
+	text, cached, results, engine, err := t.searchWithProgress(ctx, q, count, a.Offset, allowed, blocked, progress)
 	if err != nil {
 		return core.ToolResult{}, err
 	}
@@ -194,10 +364,16 @@ func (t *SearchWebTool) Execute(ctx context.Context, raw json.RawMessage, progre
 		attrs = append(attrs, core.Attr{Key: "info", Value: "no results"})
 	}
 	details := map[string]any{
-		"query":   q,
-		"count":   count,
-		"cached":  cached,
-		"results": webDetailItems(results),
+		"query":       q,
+		"max_results": count,
+		"cached":      cached,
+		"results":     webDetailItems(results),
+	}
+	if len(allowed) > 0 {
+		details["allowed_domains"] = allowed
+	}
+	if len(blocked) > 0 {
+		details["blocked_domains"] = blocked
 	}
 	if engine != "" {
 		details["engine"] = engine
@@ -209,13 +385,13 @@ func (t *SearchWebTool) Execute(ctx context.Context, raw json.RawMessage, progre
 	}, nil
 }
 
-func (t *SearchWebTool) search(ctx context.Context, query string, count, offset int) (string, bool, []webResult, error) {
-	text, cached, results, _, err := t.searchWithProgress(ctx, query, count, offset, nil)
+func (t *WebSearchTool) search(ctx context.Context, query string, count, offset int) (string, bool, []webResult, error) {
+	text, cached, results, _, err := t.searchWithProgress(ctx, query, count, offset, nil, nil, nil)
 	return text, cached, results, err
 }
 
-func (t *SearchWebTool) searchWithProgress(ctx context.Context, query string, count, offset int, progress func(string)) (string, bool, []webResult, string, error) {
-	key := fmt.Sprintf("%s|%d|%d", query, count, offset)
+func (t *WebSearchTool) searchWithProgress(ctx context.Context, query string, count, offset int, allowed, blocked []string, progress func(string)) (string, bool, []webResult, string, error) {
+	key := webSearchCacheKey(query, count, offset, allowed, blocked)
 	now := t.now()
 	webCacheMu.Lock()
 	if e, ok := webCache[key]; ok && now.Sub(e.at) < webCacheTTL {
@@ -224,7 +400,7 @@ func (t *SearchWebTool) searchWithProgress(ctx context.Context, query string, co
 	}
 	webCacheMu.Unlock()
 
-	results, engine, err := t.queryBackends(ctx, query, count, offset, progress)
+	results, engine, err := t.queryBackends(ctx, query, count, offset, allowed, blocked, progress)
 	if err != nil {
 		return "", false, nil, "", err
 	}
@@ -281,7 +457,7 @@ type searchBackend struct {
 	run  func(ctx context.Context, query string, count, offset int) ([]webResult, error)
 }
 
-func (t *SearchWebTool) queryBackends(ctx context.Context, query string, count, offset int, progress func(string)) ([]webResult, string, error) {
+func (t *WebSearchTool) queryBackends(ctx context.Context, query string, count, offset int, allowed, blocked []string, progress func(string)) ([]webResult, string, error) {
 	now := t.now()
 	exaCooling := false
 	ddgCooling := false
@@ -312,6 +488,14 @@ func (t *SearchWebTool) queryBackends(ctx context.Context, query string, count, 
 		plan = []searchBackend{exaB, ddgHTMLB, ddgLiteB}
 	}
 
+	backendQuery := buildBackendQuery(query, allowed)
+	fetchCount := count
+	if len(allowed) > 0 || len(blocked) > 0 {
+		// Request full candidate pool before post-filtering so domain filters
+		// don't prematurely starve the requested max_results.
+		fetchCount = 20
+	}
+
 	var errs []string
 	anyCleanEmpty := false
 	cleanEngine := ""
@@ -337,7 +521,7 @@ func (t *SearchWebTool) queryBackends(ctx context.Context, query string, count, 
 				progress("Retrying search via Exa…")
 			}
 		}
-		res, err := b.run(ctx, query, count, offset)
+		res, err := b.run(ctx, backendQuery, fetchCount, offset)
 		if err != nil {
 			if (b.name == "ddg-html" || b.name == "ddg-lite") &&
 				(strings.Contains(err.Error(), "bot challenge") || strings.Contains(err.Error(), "rate limited")) {
@@ -349,6 +533,7 @@ func (t *SearchWebTool) queryBackends(ctx context.Context, query string, count, 
 		if b.name == "ddg-html" || b.name == "ddg-lite" {
 			ddgSucceeded = true
 		}
+		res = filterResultsByDomains(res, allowed, blocked)
 		if len(res) > 0 {
 			if len(res) > count {
 				res = res[:count]
@@ -364,10 +549,10 @@ func (t *SearchWebTool) queryBackends(ctx context.Context, query string, count, 
 	if anyCleanEmpty {
 		return nil, cleanEngine, nil
 	}
-	return nil, "", fmt.Errorf("search_web: all search backends failed (%s)", strings.Join(errs, "; "))
+	return nil, "", fmt.Errorf("web_search: all search backends failed (%s)", strings.Join(errs, "; "))
 }
 
-func (t *SearchWebTool) checkSearchHost(host string) error {
+func (t *WebSearchTool) checkSearchHost(host string) error {
 	if t.Sandbox == nil {
 		return nil
 	}
@@ -380,7 +565,7 @@ func (t *SearchWebTool) checkSearchHost(host string) error {
 	return nil
 }
 
-func (t *SearchWebTool) httpClient() *http.Client {
+func (t *WebSearchTool) httpClient() *http.Client {
 	if t.Client != nil {
 		return t.Client
 	}
@@ -390,10 +575,10 @@ func (t *SearchWebTool) httpClient() *http.Client {
 			Transport: newPinnedHTTPTransport(15, t.Sandbox, 0, false, false),
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) >= 5 {
-					return fmt.Errorf("search_web: too many redirects")
+					return fmt.Errorf("web_search: too many redirects")
 				}
 				if req.URL == nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
-					return fmt.Errorf("search_web: redirect to unsupported scheme blocked")
+					return fmt.Errorf("web_search: redirect to unsupported scheme blocked")
 				}
 				h := req.URL.Hostname()
 				if err := guardSSRF(h); err != nil {
@@ -430,7 +615,7 @@ type exaRPCResponse struct {
 	} `json:"result"`
 }
 
-func (t *SearchWebTool) queryExa(ctx context.Context, query string, count, offset int) ([]webResult, error) {
+func (t *WebSearchTool) queryExa(ctx context.Context, query string, count, offset int) ([]webResult, error) {
 	endpoint := t.ExaEndpoint
 	if endpoint == "" {
 		endpoint = defaultExaEndpoint
@@ -524,7 +709,7 @@ func (t *SearchWebTool) queryExa(ctx context.Context, query string, count, offse
 	return results, nil
 }
 
-func (t *SearchWebTool) noteExaCooldown(d time.Duration) {
+func (t *WebSearchTool) noteExaCooldown(d time.Duration) {
 	if t.ExaEndpoint != "" {
 		return
 	}
@@ -536,7 +721,7 @@ func (t *SearchWebTool) noteExaCooldown(d time.Duration) {
 	exaMu.Unlock()
 }
 
-func (t *SearchWebTool) noteDDGCooldown(d time.Duration) {
+func (t *WebSearchTool) noteDDGCooldown(d time.Duration) {
 	if t.DDGHTMLEndpoint != "" || t.DDGLiteEndpoint != "" {
 		return
 	}
@@ -898,7 +1083,7 @@ func normalizeResultURL(raw string) string {
 
 // --- Backends 2 & 3: DuckDuckGo HTML and DuckDuckGo Lite ---
 
-func (t *SearchWebTool) queryDDGHTML(ctx context.Context, query string, count, offset int) ([]webResult, error) {
+func (t *WebSearchTool) queryDDGHTML(ctx context.Context, query string, count, offset int) ([]webResult, error) {
 	endpoint := t.DDGHTMLEndpoint
 	if endpoint == "" {
 		endpoint = defaultDDGHTMLEndpoint
@@ -926,7 +1111,7 @@ func (t *SearchWebTool) queryDDGHTML(ctx context.Context, query string, count, o
 	return results, nil
 }
 
-func (t *SearchWebTool) queryDDGLite(ctx context.Context, query string, count, offset int) ([]webResult, error) {
+func (t *WebSearchTool) queryDDGLite(ctx context.Context, query string, count, offset int) ([]webResult, error) {
 	endpoint := t.DDGLiteEndpoint
 	if endpoint == "" {
 		endpoint = defaultDDGLiteEndpoint
@@ -956,7 +1141,7 @@ func paceDDG(ctx context.Context) error {
 	return reservePaceSlot(ctx, &ddgMu, &ddgLast, ddgMinInterval)
 }
 
-func (t *SearchWebTool) postDDG(ctx context.Context, endpoint string, form url.Values, referer string) ([]byte, error) {
+func (t *WebSearchTool) postDDG(ctx context.Context, endpoint string, form url.Values, referer string) ([]byte, error) {
 	if t.DDGHTMLEndpoint == "" && t.DDGLiteEndpoint == "" {
 		if err := paceDDG(ctx); err != nil {
 			return nil, err
@@ -999,7 +1184,7 @@ func (t *SearchWebTool) postDDG(ctx context.Context, endpoint string, form url.V
 
 // getHTML issues a paced GET request (kept for direct DDG GET callers and
 // rate-limit contract tests).
-func (t *SearchWebTool) getHTML(ctx context.Context, rawURL string) ([]byte, error) {
+func (t *WebSearchTool) getHTML(ctx context.Context, rawURL string) ([]byte, error) {
 	if err := paceDDG(ctx); err != nil {
 		return nil, err
 	}

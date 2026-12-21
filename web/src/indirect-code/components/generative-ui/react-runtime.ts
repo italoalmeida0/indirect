@@ -533,6 +533,15 @@ export const REACT_RUNTIME_JS = String.raw`(function () {
 
   var TEXT_TYPE = "#text";
 
+  function singleTextChildOf(children) {
+    if (typeof children === "string" || typeof children === "number") return String(children);
+    if (Array.isArray(children) && children.length === 1) {
+      var only = children[0];
+      if (typeof only === "string" || typeof only === "number") return String(only);
+    }
+    return null;
+  }
+
   function sameType(a, b) {
     if (a === b) return true;
     if (a && b && typeof a === "object" && typeof b === "object") {
@@ -555,6 +564,24 @@ export const REACT_RUNTIME_JS = String.raw`(function () {
     var oldFibers = parentFiber.children;
     var used = {};
     var i;
+    var hasDetachedText = false;
+    if (place) {
+      // Detect any previously placed managed text node detached imperatively
+      // (e.g. ref.current.textContent = ...) BEFORE child renders/unmounts run
+      // so unmounting that text sibling still prunes stray unmanaged text nodes.
+      for (var odi = 0; odi < oldFibers.length; odi++) {
+        var odf = oldFibers[odi];
+        if (!odf || !odf.nodes) continue;
+        for (var odni = 0; odni < odf.nodes.length; odni++) {
+          var odn = odf.nodes[odni];
+          if (odn && odn.nodeType === 3 && odn.__guPlaced === domParent && odn.parentNode !== domParent) {
+            hasDetachedText = true;
+            break;
+          }
+        }
+        if (hasDetachedText) break;
+      }
+    }
 
     var list = Array.isArray(elements) ? elements : [elements];
     var newFibers = new Array(list.length);
@@ -628,6 +655,42 @@ export const REACT_RUNTIME_JS = String.raw`(function () {
     parentFiber.children = newFibers;
 
     if (place) {
+      // Belt-and-braces for mixed siblings: if imperative DOM writes (e.g.
+      // ref.current.textContent = ...) detached a previously placed managed
+      // text node, prune stray unmanaged Text nodes (never Element children
+      // like Leaflet/Three.js/D3 containers) before inserting managed nodes.
+      if (!hasDetachedText) {
+        for (var dti = 0; dti < newFibers.length; dti++) {
+          var dtf = newFibers[dti];
+          if (!dtf || !dtf.nodes) continue;
+          for (var dni = 0; dni < dtf.nodes.length; dni++) {
+            var dn = dtf.nodes[dni];
+            if (dn && dn.nodeType === 3 && dn.__guPlaced === domParent && dn.parentNode !== domParent) {
+              hasDetachedText = true;
+              break;
+            }
+          }
+          if (hasDetachedText) break;
+        }
+      }
+      if (hasDetachedText && domParent.firstChild) {
+        var ownedNodes = [];
+        for (var oi = 0; oi < newFibers.length; oi++) {
+          var ofib = newFibers[oi];
+          if (!ofib || !ofib.nodes) continue;
+          for (var oni = 0; oni < ofib.nodes.length; oni++) {
+            if (ofib.nodes[oni]) ownedNodes.push(ofib.nodes[oni]);
+          }
+        }
+        var scan = domParent.firstChild;
+        while (scan) {
+          var nextScan = scan.nextSibling;
+          if (scan.nodeType === 3 && ownedNodes.indexOf(scan) === -1) {
+            domParent.removeChild(scan);
+          }
+          scan = nextScan;
+        }
+      }
       // Placement: walk one cursor across domParent in exact tree order so
       // unchanged nodes stay put (preserving input focus and slider drags)
       // while moved/new nodes land in their exact slot.
@@ -643,6 +706,7 @@ export const REACT_RUNTIME_JS = String.raw`(function () {
           } else {
             domParent.insertBefore(node, cursor);
           }
+          if (node.nodeType === 3) node.__guPlaced = domParent;
         }
       }
     }
@@ -710,7 +774,28 @@ export const REACT_RUNTIME_JS = String.raw`(function () {
       if (isNewDom) fiber.dom = createElementForType(type, findDomParent(fiber));
       applyProps(fiber.dom, fiber.__prevProps || {}, props, isNewDom);
       fiber.__prevProps = props;
-      reconcileChildren(fiber, props.children, fiber.dom, true);
+      var nextText = singleTextChildOf(props.children);
+      var hadText = fiber.__textChild !== undefined;
+      if (nextText !== null) {
+        if (fiber.children.length > 0) {
+          for (var ci = 0; ci < fiber.children.length; ci++) unmountFiber(fiber.children[ci]);
+          fiber.children = [];
+        }
+        // Match React 18 single-text-child reconciliation: only write
+        // textContent on mount, transition, or when JSX text actually changed,
+        // so imperative ref.current.textContent updates (e.g. rAF timers) stay
+        // intact across unrelated parent re-renders with zero text doubling.
+        if (isNewDom || !hadText || fiber.__textChild !== nextText) {
+          fiber.dom.textContent = nextText;
+          fiber.__textChild = nextText;
+        }
+      } else {
+        if (hadText) {
+          fiber.dom.textContent = "";
+          delete fiber.__textChild;
+        }
+        reconcileChildren(fiber, props.children, fiber.dom, true);
+      }
       if (type === "select") {
         if (props.value !== undefined) setControlProp(fiber.dom, "value", props.value);
         else if (isNewDom && props.defaultValue !== undefined) setControlProp(fiber.dom, "value", props.defaultValue);

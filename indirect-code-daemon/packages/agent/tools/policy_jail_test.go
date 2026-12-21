@@ -324,7 +324,7 @@ func TestApprovalCopyCleanlinessAndNoBackticks(t *testing.T) {
 		{"git push", EvaluateShellCommand("git push origin main", ws, ws, "", "auto", false, nil)},
 		{"pipe to sh", EvaluateShellCommand("echo hi | sh", ws, ws, "", "auto", false, nil)},
 		{"run_code ask", EvaluateToolCall("run_code", mustJSON(t, map[string]any{"code": "1+1"}), "ask", ws, "", false, nil)},
-		{"search_web ask", EvaluateToolCall("search_web", mustJSON(t, map[string]any{"query": "go"}), "ask", ws, "", false, nil)},
+		{"web_search ask", EvaluateToolCall("web_search", mustJSON(t, map[string]any{"query": "go"}), "ask", ws, "", false, nil)},
 		{"bg_cancel ask", EvaluateToolCall("bg_cancel", mustJSON(t, map[string]any{"job_id": "1"}), "ask", ws, "", false, nil)},
 		{"outside read", EvaluateToolCall("read", mustJSON(t, map[string]any{"path": outside}), "auto", ws, "", false, nil)},
 		{"outbound fetch", EvaluateToolCall("fetch_url", mustJSON(t, map[string]any{"url": "https://example.com"}), "auto", ws, "", false, nil)},
@@ -357,9 +357,9 @@ func TestApprovalCopyCleanlinessAndNoBackticks(t *testing.T) {
 	if evSub.Meta.Reason != `Localhost subdomain "sub.localhost" is blocked for security` {
 		t.Errorf("localhost subdomain Reason = %q", evSub.Meta.Reason)
 	}
-	evSearch := EvaluateToolCall("search_web", mustJSON(t, map[string]any{"query": "go"}), "ask", ws, "", false, nil)
+	evSearch := EvaluateToolCall("web_search", mustJSON(t, map[string]any{"query": "go"}), "ask", ws, "", false, nil)
 	if evSearch.Meta.ProposedRule == nil || evSearch.Meta.ProposedRule.Label != "Allow Web search" {
-		t.Errorf("search_web ProposedRule.Label = %+v, want 'Allow Web search'", evSearch.Meta.ProposedRule)
+		t.Errorf("web_search ProposedRule.Label = %+v, want 'Allow Web search'", evSearch.Meta.ProposedRule)
 	}
 
 	sb := NewSandbox(ws)

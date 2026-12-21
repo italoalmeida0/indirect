@@ -317,7 +317,7 @@ host revokes that access; the host's files stay on the host.
 - **Workspace, web and script tools** — `read`, `write`, `edit`, `glob`,
   `search`, `inspect` (structured tree with sizes, line counts and git status),
   `bash` (embedded `unish`), `exec_script` (embedded QuickJS with `$` shell
-  helper), `fetch_url`, `search_web`, `todo`, `question`, `use_skill` and
+  helper), `fetch_url`, `web_search`, `todo`, `question`, `use_skill` and
   background job controls (`bg_check`, `bg_await`, `bg_cancel`).
 - **Native offline PDF ingestion and vision** — reading a PDF (up to 250 MiB)
   uses an embedded **PDFium WASM** engine (`wazero`) to extract Markdown,

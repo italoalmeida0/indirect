@@ -346,6 +346,14 @@ beforeAll(async () => {
             loader: "js",
           }));
 
+          build.onResolve({ filter: /^mermaid$/ }, (args) => ({
+            path: args.path,
+            namespace: "stub-mermaid",
+          }));
+          build.onLoad({ filter: /.*/, namespace: "stub-mermaid" }, () => ({
+            contents: "export default { initialize() {}, async render() { return { svg: '<svg></svg>' }; } };",
+            loader: "js",
+          }));
           build.onLoad({ filter: /\.css$/ }, () => ({ contents: "", loader: "js" }));
 
           build.onLoad({ filter: /__ssr_file_viewer_entry__\.tsx$/ }, async () => {
