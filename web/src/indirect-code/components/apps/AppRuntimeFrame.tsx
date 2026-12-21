@@ -601,18 +601,16 @@ export function AppRuntimeFrame(props: {
           </div>
         </Show>
 
-        <Show when={frameUrl()}>
-          {(url) => (
-            <iframe
-              ref={(el) => setIframeEl(el)}
-              src={url()}
-              title={props.app.name || "Personal app"}
-              sandbox="allow-scripts allow-forms allow-downloads"
-              referrerPolicy="no-referrer"
-              onLoad={() => syncAllHostState(iframeEl()?.contentWindow)}
-              class="h-full w-full flex-1 border-0 bg-background"
-            />
-          )}
+        <Show when={Boolean(frameUrl())}>
+          <iframe
+            ref={(el) => setIframeEl(el)}
+            src={frameUrl() || ""}
+            title={props.app.name || "Personal app"}
+            sandbox="allow-scripts allow-forms allow-downloads"
+            referrerPolicy="no-referrer"
+            onLoad={() => syncAllHostState(iframeEl()?.contentWindow)}
+            class="h-full w-full flex-1 border-0 bg-background"
+          />
         </Show>
       </Show>
 

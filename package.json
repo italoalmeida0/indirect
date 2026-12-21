@@ -1,6 +1,6 @@
 {
   "name": "indirect",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "LLM API gateway with a personal dashboard and a Code agent workspace.",
   "license": "MIT",
   "type": "module",

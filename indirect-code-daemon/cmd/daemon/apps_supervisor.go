@@ -1994,20 +1994,31 @@ func (s *appsSupervisor) DeleteApp(appID string) error {
 	if err := apps.ValidateAppID(appID); err != nil {
 		return err
 	}
+
+	// Read linked session ID and purge it OUTSIDE opMu so any unwinding
+	// sessionActor shutdown/OnBuilderTurnFinished cannot deadlock on opMu
+	// and open file handles inside the app dir are released before DeleteApp.
+	var linkedSessionID string
+	if rec, err := s.store.LoadApp(appID); err == nil && rec != nil {
+		linkedSessionID = strings.TrimSpace(rec.SessionID)
+	}
+	if linkedSessionID != "" && s.admin != nil {
+		_ = s.admin.purgeSession(linkedSessionID)
+	}
+
 	opMu := s.appOpMutex(appID)
 	opMu.Lock()
-	defer opMu.Unlock()
-
-	rec, loadErr := s.store.LoadApp(appID)
 	_ = s.stopAppWithStatusLocked(appID, apps.RuntimeStopped, true)
 
 	if apps.IsBuiltinAppID(appID) {
 		if err := apps.MarkBuiltinDismissed(s.store, appID); err != nil {
+			opMu.Unlock()
 			return fmt.Errorf("mark built-in app %q dismissed: %w", appID, err)
 		}
 	}
 
 	if err := s.store.DeleteApp(appID); err != nil && !os.IsNotExist(err) {
+		opMu.Unlock()
 		return err
 	}
 
@@ -2019,10 +2030,8 @@ func (s *appsSupervisor) DeleteApp(appID string) error {
 		}
 	}
 	s.mu.Unlock()
+	opMu.Unlock()
 
-	if loadErr == nil && rec != nil && rec.SessionID != "" && s.admin != nil {
-		_ = s.admin.purgeSession(rec.SessionID)
-	}
 	s.notifyApps()
 	s.notifySessions()
 	return nil

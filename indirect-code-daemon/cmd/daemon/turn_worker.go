@@ -1381,7 +1381,14 @@ func (w *turnBridge) buildSystemPromptPartsWithRules(cfg DaemonConfig, opts Sess
 	w.grantsMu.RLock()
 	grants := append([]tools.PermissionRule(nil), w.sessionGrants...)
 	w.grantsMu.RUnlock()
-	parts, snap, ruleRes := BuildSystemPromptPartsWithRules(cfg, w.sessionCWD, opts, brainDir, swarmScratchDir, w.env.rootDir, w.env.plugins, w.mcpPromptSection, grants...)
+	promptBrainDir := brainDir
+	if isAppBuilderSession(w.snap.sessionKind) {
+		// App Builder works strictly inside its own isolated app directory without
+		// bash/run_code; omit generic brainInstructions so the model is never
+		// tempted to inspect ~/.indirect-code/brain.
+		promptBrainDir = ""
+	}
+	parts, snap, ruleRes := BuildSystemPromptPartsWithRules(cfg, w.sessionCWD, opts, promptBrainDir, swarmScratchDir, w.env.rootDir, w.env.plugins, w.mcpPromptSection, grants...)
 	if isAppBuilderSession(w.snap.sessionKind) && strings.TrimSpace(w.snap.appID) != "" && w.env.appsSup != nil {
 		liveStatus, liveErr, _ := w.env.appsSup.RuntimeSnapshot(w.snap.appID)
 		if appCtx := buildAppBuilderContext(w.env.appsSup.store, w.snap.appID, liveStatus, liveErr); appCtx != "" {
@@ -1473,6 +1480,9 @@ func (w *turnBridge) newNestedAgentsTracker() *tools.NestedAgentsTracker {
 }
 
 func (w *turnBridge) liveGuardPolicies() (string, string) {
+	if w != nil && isAppBuilderSession(w.snap.sessionKind) {
+		return "deny", "deny"
+	}
 	if w != nil && w.env.cfg != nil {
 		if cfg := w.env.cfg.load(); cfg != nil {
 			return tools.NormalizeGuardPolicy(cfg.Settings.SensitiveDaemonReadPolicy),

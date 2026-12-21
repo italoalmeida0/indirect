@@ -350,7 +350,8 @@ func (s *Store) SaveState(appID string, state AppState) error {
 	return durable.Write(filepath.Join(appDir, ".meta", "state.json"), raw)
 }
 
-// DeleteApp removes an app directory completely.
+// DeleteApp removes an app directory completely, retrying briefly on transient
+// Windows handle-release races right after a child worker exits.
 func (s *Store) DeleteApp(appID string) error {
 	appDir, err := s.AppDir(appID)
 	if err != nil {
@@ -359,7 +360,16 @@ func (s *Store) DeleteApp(appID string) error {
 	if _, err := os.Stat(appDir); err != nil {
 		return err
 	}
-	return os.RemoveAll(appDir)
+	var lastErr error
+	for attempt := 0; attempt < 8; attempt++ {
+		if err := os.RemoveAll(appDir); err == nil || os.IsNotExist(err) {
+			return nil
+		} else {
+			lastErr = err
+		}
+		time.Sleep(time.Duration(attempt+1) * 40 * time.Millisecond)
+	}
+	return lastErr
 }
 
 // ResetAppData clears the app's local DB, WAL, files, and logs while keeping

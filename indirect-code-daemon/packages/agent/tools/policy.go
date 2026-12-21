@@ -933,7 +933,9 @@ func isHardBlockedDaemonSecretPathLexical(p string, extraDaemonRoots []string) b
 		return true
 	}
 	if base == "config.json" {
-		if isUnderDaemonRootLexical(p, normSlash, lower, extraDaemonRoots) {
+		// Allow app-local config.json files inside <slot>/apps/<appId>/frontend|backend|data
+		// (sibling apps remain blocked by IsSensitiveDaemonPath; daemon/slot config.json stays hard-blocked).
+		if isUnderDaemonRootLexical(p, normSlash, lower, extraDaemonRoots) && !strings.Contains(lower, "/apps/") {
 			return true
 		}
 	}
@@ -2075,7 +2077,8 @@ func EvaluateToolCallWithOptions(
 		"invoke_subagent", "send_message", "await_subagents", "manage_subagents",
 		"swarm", "post_message", "read_board", "swarm_wait", "swarm_plan",
 		"question", "todo", "session_history", "message_user",
-		"widget_list", "widget_lint", "widget_read", "widget_edit":
+		"widget_list", "widget_lint", "widget_read", "widget_edit",
+		"app_stage", "app_manifest_set", "app_backend_test", "app_frontend_lint", "app_deploy", "app_server_logs":
 		if toolRuleEff == "allow" {
 			return PolicyEvaluation{Verdict: VerdictAllow}
 		}

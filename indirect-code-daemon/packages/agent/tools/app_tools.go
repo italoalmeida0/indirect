@@ -400,11 +400,11 @@ func NewAppBackendTestTool(b AppToolBridge) *AppBackendTestTool {
 func (*AppBackendTestTool) Name() string { return "app_backend_test" }
 
 func (*AppBackendTestTool) Description() string {
-	return "Load backend/server.js in an isolated sandbox with a temporary database, verify registered RPC methods and schedules, and optionally run a JavaScript 'test' snippet with assertions against your RPC handlers."
+	return "Load backend/server.js in an isolated sandbox with a temporary database, verify registered RPC methods and schedules, and optionally run an async JavaScript 'test' snippet. Inside 'test', these helpers are pre-bound: `rpc(method, payload)` (alias `call` / `app.call`), `assert(cond, msg)`, and `app`."
 }
 
 func (*AppBackendTestTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"test":{"type":"string","description":"Optional JavaScript test snippet exercising registered RPC methods against a temporary sandbox database."}},"additionalProperties":false}`)
+	return json.RawMessage(`{"type":"object","properties":{"test":{"type":"string","description":"Optional async JavaScript test snippet. Pre-bound globals: rpc(method, payload), call(method, payload), assert(cond, msg), and app (with app.call, app.db)."}},"additionalProperties":false}`)
 }
 
 func (*AppBackendTestTool) ToolConcurrencyClass(json.RawMessage) string {
@@ -488,11 +488,11 @@ func NewAppFrontendLintTool(b AppToolBridge) *AppFrontendLintTool {
 func (*AppFrontendLintTool) Name() string { return "app_frontend_lint" }
 
 func (*AppFrontendLintTool) Description() string {
-	return "Compile, audit, and smoke-render frontend/App.tsx (and imported modules) with optional 'mock_rpc' responses and a JavaScript 'test' snippet. Reports original file/line/column diagnostics and interactive warnings."
+	return "Compile, audit, and smoke-render frontend/App.tsx (and imported modules) with optional 'mock_rpc' responses and an async JavaScript 'test' snippet. In 'test', `assert(cond, msg)` and `setInputValue(el, value)` (for controlled React inputs/textareas/selects) are pre-bound globals. Reports original file/line/column diagnostics and interactive warnings."
 }
 
 func (*AppFrontendLintTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"test":{"type":"string","description":"Optional JavaScript/TypeScript test snippet asserting on rendered UI and interactive flows."},"mock_rpc":{"type":"object","description":"Optional map of RPC method names to mock JSON return values used during smoke render and tests."}},"additionalProperties":false}`)
+	return json.RawMessage(`{"type":"object","properties":{"test":{"type":"string","description":"Optional JavaScript/TypeScript test snippet asserting on rendered UI and interactive flows. Pre-bound globals: assert(cond, msg) and setInputValue(el, value)."},"mock_rpc":{"type":"object","description":"Optional map of RPC method names to mock JSON return values used during smoke render and tests."}},"additionalProperties":false}`)
 }
 
 func (*AppFrontendLintTool) ToolConcurrencyClass(json.RawMessage) string {

@@ -366,3 +366,177 @@ export default app;
 		t.Fatalf("child --app-server did not exit cleanly after parent closed stdin pipe")
 	}
 }
+
+func TestAppsAudit_AppBuilderToolApprovalAndDeleteNoDeadlock(t *testing.T) {
+	// Place the daemon slot under a realistic ".indirect-code/slots/slot-1" path so
+	// tools.IsSensitiveDaemonPath matches the entire daemon tree just like production!
+	baseRoot := filepath.Join(t.TempDir(), ".indirect-code")
+	slotDir := filepath.Join(baseRoot, "slots", "slot-1")
+	if err := os.MkdirAll(slotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	prevSkills := swapSkillRegistry(&skillStore{})
+	skillRegistry().initFrom(slotDir)
+	t.Cleanup(func() { swapSkillRegistry(prevSkills) })
+	tools.RegisterProtectedDaemonRoot(baseRoot)
+
+	var cfg configCell
+	cfg.store(&DaemonConfig{HostID: "host-builder-test", GatewayURL: "http://127.0.0.1:1"})
+	ws := newWSActor()
+	bg := newBGSupervisor(slotDir)
+	sup := newSessionSupervisor(slotDir, &cfg, ws, bg)
+	admin := &sessionAdmin{
+		dataDir: slotDir,
+		cfg:     &cfg,
+		purge:   sup.purge,
+		emit:    func(any) {},
+	}
+	appsSup := newAppsSupervisor(baseRoot, slotDir, slotDir, &cfg, nil, nil)
+	appsSup.admin = admin
+	sup.appsSup = appsSup
+	t.Cleanup(func() {
+		appsSup.Stop()
+	})
+
+	rec, sessionID, err := appsSup.CreateApp(context.Background(), appCreateRequest{Name: "Builder Policy Test"})
+	if err != nil {
+		t.Fatalf("CreateApp: %v", err)
+	}
+	appDir, err := appsSup.store.AppDir(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	siblingDir := filepath.Join(slotDir, "apps", "other-app")
+	if err := os.MkdirAll(siblingDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a real sessionActor for the app_builder session and exercise onWorkerApprovalReq directly.
+	loadedRec, err := newDiskStore(slotDir).loadSession(sessionID)
+	if err != nil {
+		t.Fatalf("loadSession: %v", err)
+	}
+	a := &sessionActor{
+		id:              sessionID,
+		rec:             loadedRec,
+		store:           newDiskStore(slotDir),
+		supCfg:          &cfg,
+		appsSup:         appsSup,
+		jailed:          true,
+		state:           stateRunning,
+		gen:             1,
+		approvalWaiters: map[string]chan approvalOutcome{},
+	}
+
+	evalTool := func(tool string, argsJSON string) approvalOutcome {
+		reply := make(chan approvalOutcome, 1)
+		a.onWorkerApprovalReq(workerApprovalReqMsg{
+			gen:   1,
+			id:    "call-" + tool,
+			tool:  tool,
+			args:  json.RawMessage(argsJSON),
+			reply: reply,
+		})
+		select {
+		case out := <-reply:
+			return out
+		default:
+			// Prompted for human approval instead of auto-approving!
+			a.clearPending()
+			return approvalOutcome{approved: false, decision: "ask", reason: "asked human for approval"}
+		}
+	}
+
+	// 1. ALL 6 app_* tools + workspace write/edit/read/glob/config.json MUST auto-approve without skill-policy or sensitive-daemon blocks!
+	for _, tc := range []struct {
+		tool string
+		args string
+	}{
+		{"app_stage", `{"stage":"manifest","label":"Setting up app"}`},
+		{"app_manifest_set", `{"manifest":{"name":"Test"}}`},
+		{"app_backend_test", `{"test":"return true;"}`},
+		{"app_frontend_lint", `{}`},
+		{"app_deploy", `{}`},
+		{"app_server_logs", `{"tail":20}`},
+		{"write", `{"path":"frontend/App.tsx","content":"export default function App(){return null;}"}`},
+		{"write", `{"path":"frontend/config.json","content":"{}"}`},
+		{"edit", `{"path":"backend/server.js","old_string":"a","new_string":"b"}`},
+		{"read", `{"path":"frontend/App.tsx"}`},
+		{"glob", `{"pattern":"**/*"}`},
+	} {
+		out := evalTool(tc.tool, tc.args)
+		if !out.approved {
+			t.Fatalf("expected app_builder %s(%s) to be auto-approved, got decision=%q reason=%q", tc.tool, tc.args, out.decision, out.reason)
+		}
+	}
+
+	// 2. Denied tools (bash) and sensitive paths outside the app (slot config.json, parent brain dir, sibling app) MUST hard-deny (never stall on ask)!
+	if out := evalTool("bash", `{"command":"ls"}`); out.approved {
+		t.Fatalf("expected bash to be denied in app_builder")
+	}
+	slotCfgJSON, _ := json.Marshal(map[string]string{"path": filepath.Join(slotDir, "config.json")})
+	if out := evalTool("read", string(slotCfgJSON)); out.approved || out.decision != "deny" {
+		t.Fatalf("expected reading slot config.json to be hard-denied in app_builder, got approved=%v decision=%q reason=%q", out.approved, out.decision, out.reason)
+	}
+	parentBrainJSON, _ := json.Marshal(map[string]string{"path": filepath.Join(baseRoot, "brain")})
+	if out := evalTool("inspect", string(parentBrainJSON)); out.approved || out.decision != "deny" {
+		t.Fatalf("expected inspecting parent .indirect-code/brain to be hard-denied in app_builder, got approved=%v decision=%q reason=%q", out.approved, out.decision, out.reason)
+	}
+	sibWriteJSON, _ := json.Marshal(map[string]string{"path": filepath.Join(siblingDir, "pwn.js"), "content": "x"})
+	if out := evalTool("write", string(sibWriteJSON)); out.approved || out.decision != "deny" {
+		t.Fatalf("expected writing sibling app to be hard-denied in app_builder, got approved=%v decision=%q reason=%q", out.approved, out.decision, out.reason)
+	}
+
+	// 2b. Exercise real Sandbox + WriteTool/ReadTool/GlobTool/InspectTool under .indirect-code/slots/slot-1/apps/<id>!
+	sb := tools.NewSandbox(appDir)
+	sb.Lock()
+	tb := &turnBridge{
+		sessionCWD: appDir,
+		sandbox:    sb,
+		snap:       workerSnapshot{sessionKind: SessionKindAppBuilder, appID: rec.ID},
+	}
+	tb.configureHarnessSandbox()
+	sensitivePol, pipePol := tb.liveGuardPolicies()
+	sb.SetGuardPolicies(sensitivePol, pipePol)
+
+	writeTool := &tools.WriteTool{CWD: appDir, Sandbox: sb}
+	if _, err := writeTool.Execute(context.Background(), json.RawMessage(`{"path":"backend/server.js","content":"export default {};\n"}`), nil); err != nil {
+		t.Fatalf("WriteTool inside appDir failed with Sandbox: %v", err)
+	}
+	readTool := &tools.ReadTool{CWD: appDir, Sandbox: sb}
+	if _, err := readTool.Execute(context.Background(), json.RawMessage(`{"path":"backend/server.js"}`), nil); err != nil {
+		t.Fatalf("ReadTool inside appDir failed with Sandbox: %v", err)
+	}
+	inspectTool := &tools.InspectTool{CWD: appDir, Sandbox: sb}
+	if _, err := inspectTool.Execute(context.Background(), json.RawMessage(`{"path":"."}`), nil); err != nil {
+		t.Fatalf("InspectTool('.') inside appDir failed with Sandbox: %v", err)
+	}
+	globTool := &tools.GlobTool{CWD: appDir, Sandbox: sb}
+	if _, err := globTool.Execute(context.Background(), json.RawMessage(`{"pattern":"**/*"}`), nil); err != nil {
+		t.Fatalf("GlobTool inside appDir failed with Sandbox: %v", err)
+	}
+	// Sandbox must still reject writing sibling app or reading slot config.json!
+	if _, err := writeTool.Execute(context.Background(), json.RawMessage(sibWriteJSON), nil); err == nil {
+		t.Fatalf("expected Sandbox WriteTool to reject sibling app write")
+	}
+	if _, err := readTool.Execute(context.Background(), json.RawMessage(slotCfgJSON), nil); err == nil {
+		t.Fatalf("expected Sandbox ReadTool to reject slot config.json")
+	}
+
+	// 3. DeleteApp MUST NOT deadlock even when the linked sessionActor is active.
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- appsSup.DeleteApp(rec.ID)
+	}()
+	select {
+	case derr := <-doneCh:
+		if derr != nil {
+			t.Fatalf("DeleteApp failed: %v", derr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("DeleteApp deadlocked or hung >3s")
+	}
+	if _, serr := os.Stat(appDir); !os.IsNotExist(serr) {
+		t.Fatalf("expected appDir %q removed after DeleteApp", appDir)
+	}
+}

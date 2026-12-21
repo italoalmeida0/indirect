@@ -859,3 +859,33 @@ button.rc-status-pill {
   }
 }
 
+/* Keep the App Settings drawer compact and proportional across desktop and touch devices. */
+.rc-app-inspector .rc-inspector-heading {
+  padding: var(--space-3) var(--space-4) var(--space-2);
+}
+.rc-app-inspector .rc-inspector-tabs {
+  padding-inline: var(--space-4);
+}
+.rc-app-inspector .rc-inspector-body {
+  padding: var(--space-3) var(--space-4) max(var(--space-4), var(--sab, 0px));
+}
+.rc-app-inspector .ui-button-xs {
+  min-height: 28px;
+  padding-inline: 0.625rem;
+}
+.rc-app-inspector [data-confirm-phase="confirm"] {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+.rc-app-inspector .rc-inventory-row:has([data-confirm-phase="confirm"]) {
+  row-gap: var(--space-2);
+}
+@media (pointer: coarse) {
+  .rc-app-inspector .ui-button-xs {
+    min-height: 30px;
+  }
+  .rc-app-inspector .ui-tab {
+    min-height: 34px;
+  }
+}
+

@@ -1,6 +1,6 @@
 {
   "daemon": {
-    "version": "3.0.0",
+    "version": "3.0.1",
     "assets": {
       "darwin-amd64": "indirect-code-darwin-amd64",
       "darwin-arm64": "indirect-code-darwin-arm64",
@@ -12,14 +12,14 @@
       "windows-arm64": "indirect-code-windows-arm64.exe"
     },
     "sums": {
-      "indirect-code-darwin-amd64": "ffa43eea909c7328030caee798aebdbccaf9d336aec7d323056a88165f888be8",
-      "indirect-code-darwin-arm64": "d70d1d2f22de52d94cb406571bb91b67193a4a9d37b81970519ebba95dfabdcc",
+      "indirect-code-darwin-amd64": "0263e00f7d2a1c251a5561799ecbdcbffb076a9d449a146589d909bf75958659",
+      "indirect-code-darwin-arm64": "e00229b20a9f7cff5379dbf4d5e46f63b9d64571eeaea27f3c471280d17349d7",
       "indirect-code-install.ps1": "b74310511d7a8882b921fe263dc6a3837882309861b7339afe3e77b5edd4f53e",
       "indirect-code-install.sh": "6efcb4f10c6f1ae68d9b31a7f05c5b95ed1538f72a1df1296196a0c0c82b02a4",
-      "indirect-code-linux-amd64": "0dee7b6390b0739568566a561641ed2129803b0b17d97b892bf62a51e7a72d38",
-      "indirect-code-linux-arm64": "0a1bc98f60a85002b9650c0e31bcd454ca4fdb611c20bb8badddfefa2d569815",
-      "indirect-code-windows-amd64.exe": "5cfeff46fa9809c2ce7c2de98beaa4e456ce0d55512093eea9b47d6238b52dbf",
-      "indirect-code-windows-arm64.exe": "49dfe10065ea41f46537b9056c9e2220087dac209690d4fb7e3907154a5d7c37"
+      "indirect-code-linux-amd64": "18c05f69f931020c01d2faea25f5de0f29a5bf733bb315d5429816c581f99f32",
+      "indirect-code-linux-arm64": "e6cb3c7f3e7610385b19f6d76d74464ec4fecb6a4dee78773ca240edd752090a",
+      "indirect-code-windows-amd64.exe": "868b34dcfc3eba027c6a8ae047505169ddb495dd8c52a4fbd2e9ef3bdc2f3fe2",
+      "indirect-code-windows-arm64.exe": "88f3ede976414685589c9a15e7b982ad965f863f92adc546de57ef46f4138288"
     }
   }
 }

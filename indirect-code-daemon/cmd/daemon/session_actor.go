@@ -1409,22 +1409,35 @@ func applyTurnOptionsAndAccess(rec *SessionRecord, actorJailed *bool, yolo bool,
 		nextOpts := normalizedOptions(*options)
 		if isHarnessAssistantRecord(rec) {
 			nextOpts.Mode = "agentic"
+		} else if isAppBuilderRecord(rec) {
+			nextOpts.Mode = "agentic"
+			if nextOpts.Access == "full" {
+				nextOpts.Access = "auto"
+			}
 		} else if prevMode != "" {
 			nextOpts.Mode = canonicalSessionMode(prevMode)
 		}
 		rec.Options = nextOpts
-	} else if isHarnessAssistantRecord(rec) {
+	} else if isHarnessAssistantRecord(rec) || isAppBuilderRecord(rec) {
 		rec.Options.Mode = "agentic"
 	}
 	if isHarnessAssistantRecord(rec) {
 		ensureHarnessAssistantSkillLocked(rec)
 	}
+	if isAppBuilderRecord(rec) {
+		ensureAppBuilderSkillLocked(rec)
+	}
 	if !hasExplicitAccess {
-		if yolo {
+		if yolo && !isAppBuilderRecord(rec) {
 			rec.Options.Access = "full"
 		} else {
 			rec.Options.Access = effectiveSessionAccess(prevAccess, prevJailed)
+			if isAppBuilderRecord(rec) && rec.Options.Access == "full" {
+				rec.Options.Access = "auto"
+			}
 		}
+	} else if isAppBuilderRecord(rec) && rec.Options.Access == "full" {
+		rec.Options.Access = "auto"
 	}
 	jailed := rec.Options.Access == "ask" || rec.Options.Access == "auto"
 	rec.Jailed = jailed
@@ -2011,7 +2024,7 @@ func (a *sessionActor) finishTurn(ok bool) {
 		}
 	}
 	a.onGoalTurnFinished(ok, cancelReason, turnErr)
-	if isAppBuilderRecord(a.rec) && a.rec.AppID != "" && a.appsSup != nil && a.state == stateIdle {
+	if !a.closing && isAppBuilderRecord(a.rec) && a.rec.AppID != "" && a.appsSup != nil && a.state == stateIdle {
 		errMsg := turnErr
 		if !ok && errMsg == "" && a.rec.Turn != nil && a.rec.Turn.Status == "failed" {
 			errMsg = "build turn failed"
@@ -2371,7 +2384,7 @@ func (a *sessionActor) onApprovalResponse(m approvalResponseMsg) {
 				options := normalizedOptions(a.rec.Options)
 				store := skillRegistry().allWithWorkspace(a.plugins, a.rec.CWD)
 				if eff, err := skills.ResolveWithOptions(store, a.rec.Skills, options.Mode, skills.ResolveOptions{
-					AllowInternalNever: isChildSession(a.rec) || isHarnessAssistantRecord(a.rec),
+					AllowInternalNever: isChildSession(a.rec) || isHarnessAssistantRecord(a.rec) || isAppBuilderRecord(a.rec),
 				}); err == nil {
 					sp := skillsApproval(eff, a.pending.tool, a.pending.args)
 					if sp == skills.PolicyDeny {
@@ -4306,7 +4319,7 @@ func (a *sessionActor) onWorkerApprovalReq(m workerApprovalReqMsg) {
 		}
 		store := skillRegistry().allWithWorkspace(a.plugins, a.rec.CWD)
 		eff, err := skills.ResolveWithOptions(store, a.rec.Skills, options.Mode, skills.ResolveOptions{
-			AllowInternalNever: isChildSession(a.rec) || isHarnessAssistantRecord(a.rec),
+			AllowInternalNever: isChildSession(a.rec) || isHarnessAssistantRecord(a.rec) || isAppBuilderRecord(a.rec),
 		})
 		if err != nil {
 			m.reply <- syncOutcome(approvalOutcome{reason: "skill policy: " + err.Error()})
@@ -5619,6 +5632,19 @@ func (a *sessionActor) buildToolPolicyOptions(eff *skills.Effective) tools.ToolP
 			policyOpts.ExtraReadOnlyRoots = append(policyOpts.ExtraReadOnlyRoots, hro...)
 		}
 	} else {
+		// App Builder sessions are confined strictly to their own <slot>/apps/<appId>/
+		// directory, which lives under <daemonRoot>; exempt that single app directory
+		// via ExtraScratchRoots so write/edit/read/glob/search work inside the app while
+		// .meta/, manifest.json, icon.svg, sibling apps, and daemon secrets stay blocked.
+		// Force SensitiveDaemonReadPolicy="deny" so stray probes outside the app dir
+		// (e.g. parent .indirect-code/brain) fail closed immediately instead of stalling
+		// the Build Stage on a human approval card.
+		if isAppBuilderRecord(a.rec) {
+			if strings.TrimSpace(a.rec.CWD) != "" {
+				policyOpts.ExtraScratchRoots = append(policyOpts.ExtraScratchRoots, a.rec.CWD)
+			}
+			policyOpts.SensitiveDaemonReadPolicy = "deny"
+		}
 		rootDir := ""
 		if a.store != nil {
 			rootDir = a.store.rootDir()
@@ -5963,7 +5989,7 @@ func (a *sessionActor) reEvaluatePendingApprovalLocked() bool {
 	options := normalizedOptions(a.rec.Options)
 	store := skillRegistry().allWithWorkspace(a.plugins, a.rec.CWD)
 	eff, err := skills.ResolveWithOptions(store, a.rec.Skills, options.Mode, skills.ResolveOptions{
-		AllowInternalNever: isChildSession(a.rec) || isHarnessAssistantRecord(a.rec),
+		AllowInternalNever: isChildSession(a.rec) || isHarnessAssistantRecord(a.rec) || isAppBuilderRecord(a.rec),
 	})
 	if err != nil {
 		return false

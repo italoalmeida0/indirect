@@ -200,7 +200,20 @@ export async function runTestHarness(mod, runTestFn) {
     schedules: internal.listSchedules(),
   }));
   if (typeof runTestFn === "function") {
-    await runTestFn(app);
+    const rpc = (method, payload) => app.call(method, payload);
+    const assert = (cond, msg) => {
+      if (!cond) {
+        throw new Error(msg ? "Assertion failed: " + _String(msg) : "Assertion failed");
+      }
+    };
+    const out = await runTestFn(app, { rpc, call: rpc, assert });
+    if (out !== undefined) {
+      try {
+        console.log(typeof out === "string" ? out : _jsonStringify(out, null, 2));
+      } catch {
+        console.log(_String(out));
+      }
+    }
   }
   host.call("app.register", _jsonStringify({
     methods: internal.listMethods(),

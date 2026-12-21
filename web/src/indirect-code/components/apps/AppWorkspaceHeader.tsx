@@ -16,6 +16,7 @@ function headerStatusMeta(app: AppRecord): {
 } {
   if (app.pendingApproval) return { label: "Needs attention", tone: "warning" };
   if (app.phase === "building") return { label: "Building", tone: "accent", spinning: true };
+  if (app.phase === "draft") return { label: "Draft", tone: "muted" };
   switch (app.runtimeStatus) {
     case "running":
       return { label: "Running", tone: "success", beacon: true };
@@ -120,14 +121,17 @@ export function AppWorkspaceHeader(props: {
             {app()?.name || (route().appId ? "Apps" : "New app")}
           </span>
 
-          <Show when={app()}>
-            {(currentApp) => {
-              const meta = () => headerStatusMeta(currentApp());
+          <Show when={Boolean(app())}>
+            {(() => {
+              const meta = () => {
+                const cur = app();
+                return cur ? headerStatusMeta(cur) : { label: "Draft", tone: "muted" as const };
+              };
               return (
                 <button
                   type="button"
                   ref={press}
-                  onClick={() => openInspector(currentApp().pendingApproval ? "permissions" : "status")}
+                  onClick={() => openInspector(app()?.pendingApproval ? "permissions" : "status")}
                   data-rc-tip="View app status"
                   data-rc-tip-placement="bottom"
                   class="hidden sm:inline-flex shrink-0 items-center gap-1.5 rounded-pill border border-border-subtle bg-surface-subtle px-2 py-0.5 text-2xs hover:border-border-strong hover:bg-surface-muted transition-colors cursor-pointer select-none"
@@ -175,74 +179,72 @@ export function AppWorkspaceHeader(props: {
                   </span>
                 </button>
               );
-            }}
+            })()}
           </Show>
         </div>
 
-        <Show when={app()}>
-          {(currentApp) => (
-            <div class="flex shrink-0 items-center gap-1.5">
-              <SegmentedControl
-                size="sm"
-                label="App workspace view"
-                value={viewMode()}
-                onChange={switchMode}
-                options={[
-                  { value: "app" as const, label: "App" },
-                  { value: "session" as const, label: "Session" },
-                ]}
-              />
+        <Show when={Boolean(app())}>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <SegmentedControl
+              size="sm"
+              label="App workspace view"
+              value={viewMode()}
+              onChange={switchMode}
+              options={[
+                { value: "app" as const, label: "App" },
+                { value: "session" as const, label: "Session" },
+              ]}
+            />
 
-              <Show when={viewMode() === "session"}>
-                <button
-                  type="button"
-                  ref={press}
-                  onClick={props.onRequestClearConversation}
-                  data-rc-tip="Clear conversation"
-                  data-rc-tip-placement="bottom"
-                  aria-label="Clear conversation"
-                  class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-surface px-2 text-2xs font-medium text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
-                >
-                  <Iconify icon="iconoven:eraser" size={12} class="shrink-0" />
-                  <span class="hidden md:inline">Clear conversation</span>
-                </button>
-              </Show>
-
-              <Show when={viewMode() === "app" && currentApp().phase === "ready"}>
-                <button
-                  type="button"
-                  ref={press}
-                  onClick={props.onToggleFullscreen}
-                  data-rc-tip={props.fullscreen ? "Exit full screen" : "Full screen"}
-                  data-rc-tip-placement="bottom"
-                  aria-label={props.fullscreen ? "Exit full screen" : "Full screen"}
-                  class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
-                >
-                  <Iconify
-                    icon={props.fullscreen ? "iconoven:minimize" : "iconoven:maximize"}
-                    size={13}
-                  />
-                </button>
-              </Show>
-
+            <Show when={viewMode() === "session"}>
               <button
                 type="button"
                 ref={press}
-                onClick={() => openInspector()}
-                aria-expanded={route().inspectorOpen}
-                aria-label="App settings"
-                data-rc-tip="App settings"
+                onClick={props.onRequestClearConversation}
+                data-rc-tip="Clear conversation"
                 data-rc-tip-placement="bottom"
-                class={`ui-icon-button h-7 w-7 rounded-lg transition-colors ${
-                  route().inspectorOpen
-                    ? "bg-surface-muted text-fg"
-                    : "text-fg-muted hover:bg-surface-muted hover:text-fg"
-                }`}
+                aria-label="Clear conversation"
+                class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-surface px-2 text-2xs font-medium text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
               >
-                <Iconify icon="iconoven:settings" size={14} />
+                <Iconify icon="iconoven:eraser" size={12} class="shrink-0" />
+                <span class="hidden md:inline">Clear conversation</span>
               </button>
-            </div>
-          )}
+            </Show>
+
+            <Show when={viewMode() === "app" && app()?.phase === "ready"}>
+              <button
+                type="button"
+                ref={press}
+                onClick={props.onToggleFullscreen}
+                data-rc-tip={props.fullscreen ? "Exit full screen" : "Full screen"}
+                data-rc-tip-placement="bottom"
+                aria-label={props.fullscreen ? "Exit full screen" : "Full screen"}
+                class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
+              >
+                <Iconify
+                  icon={props.fullscreen ? "iconoven:minimize" : "iconoven:maximize"}
+                  size={13}
+                />
+              </button>
+            </Show>
+
+            <button
+              type="button"
+              ref={press}
+              onClick={() => openInspector()}
+              aria-expanded={route().inspectorOpen}
+              aria-label="App settings"
+              data-rc-tip="App settings"
+              data-rc-tip-placement="bottom"
+              class={`ui-icon-button h-7 w-7 rounded-lg transition-colors ${
+                route().inspectorOpen
+                  ? "bg-surface-muted text-fg"
+                  : "text-fg-muted hover:bg-surface-muted hover:text-fg"
+              }`}
+            >
+              <Iconify icon="iconoven:settings" size={14} />
+            </button>
+          </div>
         </Show>
       </div>
     </header>

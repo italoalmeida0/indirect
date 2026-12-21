@@ -475,6 +475,11 @@ export function AppWorkspaceView(props: {
   const isDraft = () => !props.app || props.app.phase === "draft";
   const isBuilding = () => Boolean(props.app && props.app.phase === "building");
   const isReady = () => Boolean(props.app && props.app.phase === "ready");
+  let lastValidApp: AppRecord | null = null;
+  const safeApp = (): AppRecord => {
+    if (props.app) lastValidApp = props.app;
+    return props.app ?? lastValidApp!;
+  };
 
   return (
     <div
@@ -738,8 +743,9 @@ export function AppWorkspaceView(props: {
       </Show>
 
       {/* 2. FOCUSED BUILD STAGE */}
-      <Show when={isBuilding() && props.app}>
-        {(currentApp) => {
+      <Show when={isBuilding()}>
+        {(() => {
+          const currentApp = safeApp;
           const currentStepIdx = () => stageOrder(currentApp().buildProgress?.stage);
           const pct = () => progressPercentFor(currentApp());
           const latestUpdate = () => humanizeBuildUpdate(currentApp());
@@ -893,12 +899,14 @@ export function AppWorkspaceView(props: {
               </div>
             </div>
           );
-        }}
+        })()}
       </Show>
 
       {/* 3. READY: FULL-BLEED RUNNING APP VIEWPORT */}
-      <Show when={isReady() && props.app}>
-        {(currentApp) => (
+      <Show when={isReady()}>
+        {(() => {
+          const currentApp = safeApp;
+          return (
           <>
             {/* Permission approval strip */}
             <Show when={currentApp().pendingApproval}>
@@ -1071,7 +1079,8 @@ export function AppWorkspaceView(props: {
               </div>
             </Show>
           </>
-        )}
+          );
+        })()}
       </Show>
     </div>
   );

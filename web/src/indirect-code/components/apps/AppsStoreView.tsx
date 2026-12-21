@@ -4,7 +4,7 @@ import { Button } from "../../../ds/components/button";
 import { Menu, MenuItem, MenuSeparator } from "../../../ds/components/menu";
 import { Tabs } from "../../../ds/components/tabs";
 import { press } from "../../../ds/motion/press";
-import { useAppsCtx, useHost, useUI } from "../../ctx";
+import { useAppsCtx, useHost, useModal, useUI } from "../../ctx";
 import type { AppCategory, AppFsAccessMode, AppRecord } from "../../types";
 import { InventorySearch } from "../plugins/Inventory";
 import { RadialSpokeSpinner } from "../LiveIndicators";
@@ -80,6 +80,7 @@ function AppLauncherTile(props: {
   onOpenSettings: (app: AppRecord) => void;
 }) {
   const apps = useAppsCtx();
+  const m = useModal();
   const ui = useUI();
 
   const [menuOpen, setMenuOpen] = createSignal(false);
@@ -217,6 +218,37 @@ function AppLauncherTile(props: {
             onSelect={() => props.onOpenSettings(props.app)}
           >
             Settings
+          </MenuItem>
+          <MenuSeparator />
+          <MenuItem
+            icon="iconoven:trash"
+            danger
+            disabled={!props.hostOnline() || busy()}
+            onSelect={() => {
+              const target = props.app;
+              void m
+                .showConfirm({
+                  title: `Delete ${target.name || "this app"}?`,
+                  message:
+                    "Permanently removes this app, its saved data, and its assistant conversation.",
+                  confirmText: "Delete",
+                  cancelText: "Cancel",
+                  danger: true,
+                })
+                .then(async (ok) => {
+                  if (!ok) return;
+                  try {
+                    await apps.deleteApp(target.id);
+                  } catch (err) {
+                    ui.toast(
+                      err instanceof Error ? err.message : "Could not delete app.",
+                      "err",
+                    );
+                  }
+                });
+            }}
+          >
+            Delete
           </MenuItem>
         </Menu>
       </div>

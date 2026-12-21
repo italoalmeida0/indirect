@@ -73,6 +73,7 @@ function formatLogTime(ts: number): string {
 function runtimeStatusLabel(app: AppRecord): { label: string; tone: "success" | "warning" | "danger" | "info" | "neutral" } {
   if (app.pendingApproval) return { label: "Needs attention", tone: "warning" };
   if (app.phase === "building") return { label: "Building", tone: "info" };
+  if (app.phase === "draft") return { label: "Draft", tone: "neutral" };
   switch (app.runtimeStatus) {
     case "running":
       return { label: "Running", tone: "success" };
@@ -186,6 +187,14 @@ export function AppInspectorDrawer(props: {
     };
 
   const app = createMemo(() => (route().appId ? apps.appById(route().appId) : null));
+  // Retain the last displayed app record while the Drawer plays its exit animation
+  // so deleting an app never causes a SolidJS "Stale read from <Show>" or empty flash.
+  const [renderedApp, setRenderedApp] = createSignal<AppRecord | null>(null);
+  createEffect(() => {
+    const cur = app();
+    if (cur) setRenderedApp(cur);
+  });
+  const displayApp = createMemo(() => app() ?? renderedApp());
   const open = createMemo(() => Boolean(ui.appsView?.() && route().inspectorOpen && app()));
   const activeTab = () => route().inspectorTab;
   const hostOnline = () => h.activeHost?.()?.status === "online" && h.wsOpen();
@@ -374,11 +383,12 @@ export function AppInspectorDrawer(props: {
       open={open()}
       onClose={closeDrawer}
       side="right"
-      label={`${app()?.name || "App"} settings`}
-      class="rc-inspector !w-full sm:!w-[34rem] lg:!w-[38rem]"
+      label={`${displayApp()?.name || "App"} settings`}
+      class="rc-inspector rc-app-inspector !w-full sm:!w-[26rem] lg:!w-[28rem]"
     >
-      <Show when={app()}>
-        {(currentApp) => {
+      <Show when={Boolean(displayApp())}>
+        {(() => {
+          const currentApp = () => displayApp()!;
           const status = () => runtimeStatusLabel(currentApp());
           const busy = () => apps.isAppBusy(currentApp().id);
           const isRunning = () =>
@@ -439,35 +449,33 @@ export function AppInspectorDrawer(props: {
                 />
               </div>
 
-              <div class={`rc-inspector-body space-y-5 ${activeTab() === "permissions" ? "!pb-0" : ""}`}>
+              <div class={`rc-inspector-body space-y-3 ${activeTab() === "permissions" ? "!pb-0" : ""}`}>
                 {/* STATUS TAB */}
-                <TabPanel id="rc-app-inspector-tabs" value="status" active={activeTab()} class="space-y-5">
-                  <div class="rounded-xl border border-border bg-surface p-4 space-y-3.5">
-                    <div class="flex items-center justify-between gap-3">
+                <TabPanel id="rc-app-inspector-tabs" value="status" active={activeTab()} class="space-y-3">
+                  <div class="rounded-lg border border-border bg-surface p-3 space-y-2.5">
+                    <div class="flex items-center justify-between gap-2.5">
                       <span class="text-xs text-fg-muted">Current state</span>
-                      <Badge dot tone={status().tone}>
+                      <Badge size="sm" dot tone={status().tone}>
                         {status().label}
                       </Badge>
                     </div>
 
-                    <Show when={currentApp().lastError}>
-                      {(err) => (
-                        <Alert
-                          tone="danger"
-                          title="App encountered an issue"
-                          action={
-                            <Button
-                              variant="secondary"
-                              size="xs"
-                              onClick={() => setTab("logs")}
-                            >
-                              View logs
-                            </Button>
-                          }
-                        >
-                          <span class="text-xs">{humanizeAppLastError(err())}</span>
-                        </Alert>
-                      )}
+                    <Show when={Boolean(currentApp().lastError)}>
+                      <Alert
+                        tone="danger"
+                        title="App encountered an issue"
+                        action={
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => setTab("logs")}
+                          >
+                            View logs
+                          </Button>
+                        }
+                      >
+                        <span class="text-xs">{humanizeAppLastError(currentApp().lastError ?? "")}</span>
+                      </Alert>
                     </Show>
 
                     <Show when={currentApp().hasBackend}>
@@ -510,11 +518,11 @@ export function AppInspectorDrawer(props: {
                   </div>
 
                   <Show when={currentApp().hasBackend}>
-                    <div class="rounded-xl border border-border bg-surface p-4 space-y-2.5">
+                    <div class="rounded-lg border border-border bg-surface p-3 space-y-2">
                       <div class="space-y-0.5">
                         <h3 class="text-xs font-medium text-fg">Startup mode</h3>
                         <p class="text-2xs text-fg-muted">
-                          Choose whether this app runs only while you use it or stays active in the background.
+                          Choose whether this app runs only while open or stays active in the background.
                         </p>
                       </div>
                       <SegmentedControl
@@ -535,7 +543,7 @@ export function AppInspectorDrawer(props: {
                           },
                           {
                             value: "always-on" as const,
-                            label: "Keep running in background",
+                            label: "Keep in background",
                             disabled: !hostOnline() || busy(),
                           },
                         ]}
@@ -544,8 +552,8 @@ export function AppInspectorDrawer(props: {
                   </Show>
 
                   <Show when={currentApp().schedules.length > 0}>
-                    <div class="rounded-xl border border-border bg-surface overflow-hidden">
-                      <div class="rc-section-strip px-4 py-2 border-b border-border-subtle flex items-center justify-between">
+                    <div class="rounded-lg border border-border bg-surface overflow-hidden">
+                      <div class="rc-section-strip px-3 py-1.5 border-b border-border-subtle flex items-center justify-between">
                         <span class="text-2xs font-medium text-fg-muted">Scheduled tasks</span>
                         <span class="text-2xs text-fg-muted tabular-nums">
                           {currentApp().schedules.length}
@@ -554,7 +562,7 @@ export function AppInspectorDrawer(props: {
                       <div class="divide-y divide-border-subtle">
                         <For each={currentApp().schedules}>
                           {(sched) => (
-                            <div class="px-4 py-2.5 flex items-center justify-between gap-3">
+                            <div class="px-3 py-2 flex items-center justify-between gap-2.5">
                               <div class="min-w-0">
                                 <p class="text-xs font-medium text-fg truncate">
                                   {sched.name || sched.description || "Scheduled task"}
@@ -573,103 +581,139 @@ export function AppInspectorDrawer(props: {
                     </div>
                   </Show>
 
-                  <div class="rounded-xl border border-border-subtle bg-surface-subtle/60 px-3.5 py-3 flex items-start gap-2.5">
-                    <Iconify icon="iconoven:shield-check" size={15} class="text-success shrink-0 mt-0.5" />
-                    <p class="text-xs text-fg-secondary leading-relaxed">
+                  <div class="rounded-lg border border-border-subtle bg-surface-subtle/60 px-3 py-2 flex items-center gap-2">
+                    <Iconify icon="iconoven:shield-check" size={14} class="text-success shrink-0" />
+                    <p class="text-2xs text-fg-secondary leading-snug">
                       Private to your account on this PC. Never shared via public links.
                     </p>
                   </div>
 
-                  <div class="rounded-xl border border-border bg-surface overflow-hidden">
-                    <div class="rc-section-strip px-4 py-2 border-b border-border-subtle">
+                  <div class="rounded-lg border border-border bg-surface overflow-hidden">
+                    <div class="rc-section-strip px-3 py-1.5 border-b border-border-subtle">
                       <span class="text-2xs font-medium text-fg-muted">App management</span>
                     </div>
                     <div class="divide-y divide-border-subtle">
-                      <div class="px-4 py-3 flex items-center justify-between gap-3">
+                      <div class="rc-inventory-row px-3 py-2.5 flex items-center justify-between gap-2.5">
                         <div class="min-w-0">
                           <p class="text-xs font-medium text-fg">Clear conversation</p>
-                          <p class="text-2xs text-fg-muted">
-                            Start a fresh assistant chat without changing your app or data.
+                          <p class="text-2xs text-fg-muted leading-snug">
+                            Fresh assistant chat; app and data stay untouched.
                           </p>
                         </div>
-                        <Button
-                          variant="secondary"
-                          size="xs"
-                          disabled={!hostOnline() || busy()}
-                          onClick={props.onRequestClearConversation}
-                        >
-                          Clear conversation
-                        </Button>
+                        <div class="rc-inventory-actions flex shrink-0 items-center">
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            disabled={!hostOnline() || busy()}
+                            onClick={props.onRequestClearConversation}
+                          >
+                            Clear
+                          </Button>
+                        </div>
                       </div>
 
                       <Show when={currentApp().hasSnapshot}>
-                        <div class="px-4 py-3 flex items-center justify-between gap-3">
+                        <div class="rc-inventory-row px-3 py-2.5 flex items-center justify-between gap-2.5">
                           <div class="min-w-0">
                             <p class="text-xs font-medium text-fg">Restore previous version</p>
-                            <p class="text-2xs text-fg-muted">
+                            <p class="text-2xs text-fg-muted leading-snug">
                               Revert to the last working version before recent edits.
                             </p>
                           </div>
-                          <InventoryConfirmButton
-                            label="Restore previous version"
-                            icon="iconoven:rotate-ccw"
-                            question="Restore previous version?"
-                            confirmLabel="Restore"
-                            disabled={!hostOnline() || busy()}
-                            onConfirm={() => apps.rollbackApp(currentApp().id)}
-                          />
+                          <div class="rc-inventory-actions flex shrink-0 items-center">
+                            <InventoryConfirmButton
+                              label="Restore"
+                              icon="iconoven:rotate-ccw"
+                              question="Restore previous version?"
+                              confirmLabel="Restore"
+                              disabled={!hostOnline() || busy()}
+                              onConfirm={async () => {
+                                try {
+                                  await apps.rollbackApp(currentApp().id);
+                                } catch (err) {
+                                  ui.toast(
+                                    err instanceof Error ? err.message : "Could not restore version.",
+                                    "err",
+                                  );
+                                  throw err;
+                                }
+                              }}
+                            />
+                          </div>
                         </div>
                       </Show>
 
-                      <div class="px-4 py-3 flex items-center justify-between gap-3">
+                      <div class="rc-inventory-row px-3 py-2.5 flex items-center justify-between gap-2.5">
                         <div class="min-w-0">
                           <p class="text-xs font-medium text-fg">Reset app data</p>
-                          <p class="text-2xs text-fg-muted">
+                          <p class="text-2xs text-fg-muted leading-snug">
                             Erase saved items and settings stored inside this app.
                           </p>
                         </div>
-                        <InventoryConfirmButton
-                          label="Reset app data"
-                          icon="iconoven:eraser"
-                          question="Erase all saved data?"
-                          confirmLabel="Reset"
-                          disabled={!hostOnline() || busy()}
-                          onConfirm={() => apps.resetAppData(currentApp().id)}
-                        />
+                        <div class="rc-inventory-actions flex shrink-0 items-center">
+                          <InventoryConfirmButton
+                            label="Reset"
+                            icon="iconoven:eraser"
+                            question="Erase saved data?"
+                            confirmLabel="Reset"
+                            disabled={!hostOnline() || busy()}
+                            onConfirm={async () => {
+                              try {
+                                await apps.resetAppData(currentApp().id);
+                              } catch (err) {
+                                ui.toast(
+                                  err instanceof Error ? err.message : "Could not reset app data.",
+                                  "err",
+                                );
+                                throw err;
+                              }
+                            }}
+                          />
+                        </div>
                       </div>
 
-                      <div class="px-4 py-3 flex items-center justify-between gap-3">
+                      <div class="rc-inventory-row px-3 py-2.5 flex items-center justify-between gap-2.5">
                         <div class="min-w-0">
                           <p class="text-xs font-medium text-fg">Delete app</p>
-                          <p class="text-2xs text-fg-muted">
-                            Permanently remove this app, its data, and its conversation.
+                          <p class="text-2xs text-fg-muted leading-snug">
+                            Remove this app, its data, and its conversation.
                           </p>
                         </div>
-                        <InventoryConfirmButton
-                          label="Delete app"
-                          icon="iconoven:trash"
-                          question={`Delete ${currentApp().name}?`}
-                          confirmLabel="Delete"
-                          disabled={!hostOnline() || busy()}
-                          onConfirm={async () => {
-                            const id = currentApp().id;
-                            await apps.deleteApp(id);
-                            ui.openAppsView?.({
-                              appId: "",
-                              viewMode: "app",
-                              inspectorOpen: false,
-                              inspectorTab: "status",
-                              draftNew: false,
-                            });
-                          }}
-                        />
+                        <div class="rc-inventory-actions flex shrink-0 items-center">
+                          <InventoryConfirmButton
+                            label="Delete"
+                            icon="iconoven:trash"
+                            question="Delete permanently?"
+                            confirmLabel="Delete"
+                            disabled={!hostOnline() || busy()}
+                            onConfirm={async () => {
+                              const id = currentApp().id;
+                              try {
+                                await apps.deleteApp(id);
+                                ui.openAppsView?.({
+                                  appId: "",
+                                  viewMode: "app",
+                                  inspectorOpen: false,
+                                  inspectorTab: "status",
+                                  draftNew: false,
+                                });
+                              } catch (err) {
+                                ui.toast(
+                                  err instanceof Error ? err.message : "Could not delete app.",
+                                  "err",
+                                );
+                                throw err;
+                              }
+                            }}
+                          />
+                        </div>
                       </div>
                     </div>
                   </div>
                 </TabPanel>
 
                 {/* PERMISSIONS TAB */}
-                <TabPanel id="rc-app-inspector-tabs" value="permissions" active={activeTab()} class="space-y-4">
+                <TabPanel id="rc-app-inspector-tabs" value="permissions" active={activeTab()} class="space-y-3">
                   <Show when={currentApp().pendingApproval}>
                     <Alert
                       tone="warning"
@@ -693,7 +737,7 @@ export function AppInspectorDrawer(props: {
                   </Show>
 
                   {/* PC Files */}
-                  <div class="rounded-xl border border-border bg-surface p-4 space-y-3">
+                  <div class="rounded-lg border border-border bg-surface p-3 space-y-2.5">
                     <div class="space-y-0.5">
                       <h3 class="text-xs font-medium text-fg">PC files</h3>
                       <p class="text-2xs text-fg-muted">
@@ -790,7 +834,7 @@ export function AppInspectorDrawer(props: {
                   </div>
 
                   {/* Internet access */}
-                  <div class="rounded-xl border border-border bg-surface p-4 space-y-3">
+                  <div class="rounded-lg border border-border bg-surface p-3 space-y-2.5">
                     <h3 class="text-xs font-medium text-fg">Internet access</h3>
 
                     <div class="flex items-center justify-between gap-3">
@@ -882,7 +926,7 @@ export function AppInspectorDrawer(props: {
                   </div>
 
                   {/* Features */}
-                  <div class="rounded-xl border border-border bg-surface p-4 space-y-3">
+                  <div class="rounded-lg border border-border bg-surface p-3 space-y-2.5">
                     <h3 class="text-xs font-medium text-fg">Features</h3>
 
                     <div class="flex items-center justify-between gap-3">
@@ -995,7 +1039,7 @@ export function AppInspectorDrawer(props: {
                     </div>
                   </div>
 
-                  <div class="sticky bottom-0 z-10 -mx-4 sm:-mx-6 px-4 sm:px-6 pt-3 pb-4 border-t border-border-subtle bg-background flex items-center justify-end gap-2">
+                  <div class="sticky bottom-0 z-10 -mx-4 px-4 pt-3 pb-4 border-t border-border-subtle bg-background flex items-center justify-end gap-2">
                     <Button
                       variant="primary"
                       size="sm"
@@ -1089,7 +1133,7 @@ export function AppInspectorDrawer(props: {
               </div>
             </div>
           );
-        }}
+        })()}
       </Show>
     </Drawer>
   );

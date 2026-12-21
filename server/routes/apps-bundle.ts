@@ -1194,6 +1194,26 @@ function appLintPageHTML(params: {
   }
 
   window.__lint_result = { errors: [], warnings: [], output: [], notes: [], done: false };
+  window.assert = function (cond, msg) {
+    if (!cond) throw new Error(msg ? "Assertion failed: " + String(msg) : "Assertion failed");
+  };
+  window.setInputValue = function (el, val) {
+    if (!el) throw new Error("setInputValue: element is null");
+    var tag = String(el.tagName || "").toUpperCase();
+    var proto = tag === "TEXTAREA"
+      ? window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype
+      : tag === "SELECT"
+        ? window.HTMLSelectElement && window.HTMLSelectElement.prototype
+        : window.HTMLInputElement && window.HTMLInputElement.prototype;
+    var desc = proto && Object.getOwnPropertyDescriptor(proto, "value");
+    if (desc && typeof desc.set === "function") {
+      desc.set.call(el, String(val == null ? "" : val));
+    } else {
+      el.value = String(val == null ? "" : val);
+    }
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  };
   window.__lint_warn = function (msg) {
     var s = String(msg || "").trim().slice(0, 600);
     if (!s) return;

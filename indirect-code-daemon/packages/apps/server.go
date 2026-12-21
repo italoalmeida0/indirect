@@ -713,7 +713,7 @@ func TestAppBackend(ctx context.Context, cfg TestBackendConfig) (TestBackendResu
 	fmt.Fprintf(&harness, "import { runTestHarness } from %s;\n", string(bootstrapSpecJSON))
 	fmt.Fprintf(&harness, "import * as appMod from %s;\n", string(entrySpec))
 	if strings.TrimSpace(cfg.TestCode) != "" {
-		harness.WriteString("await runTestHarness(appMod, async (app) => {\n")
+		harness.WriteString("await runTestHarness(appMod, async (app, { rpc, call, assert }) => {\n")
 		harness.WriteString(cfg.TestCode)
 		harness.WriteString("\n});\n")
 	} else {

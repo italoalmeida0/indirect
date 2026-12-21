@@ -85,7 +85,7 @@ ALWAYS craft a bespoke, custom \`128x128\` SVG icon (\`<svg viewBox="0 0 128 128
   - High-contrast, balanced silhouette that reads unmistakably at both \`32px\` dock size and \`72px\` home tile size.
 
 ## 4. App Workspace Architecture & APIs
-Your current workspace is the app's own isolated directory. Organize files cleanly:
+Your current workspace is the app's own isolated directory. Always use relative paths inside this workspace (\`backend/server.js\`, \`frontend/App.tsx\`, \`frontend/components/...\`) and never read or inspect parent directories outside the app. Organize files cleanly:
 - **\`manifest.json\`** — ALWAYS written and updated through \`app_manifest_set\` (never bypass with raw file writes).
   - Canonical manifest fields: \`schemaVersion: 1\`, \`id\` (slug \`a-z0-9-\`), \`name\`, \`description\`, \`category\` (\`"games" | "dashboards" | "productivity" | "ai-tools" | "utilities" | "media"\`), \`accent\`, \`frontend: { entry: "App.tsx" }\`, \`backend: { mode: "none" | "on-demand" | "always-on", entry: "server.js", schedules?: [{ id, cron, handler, label }] }\`, and \`capabilities: { ai?, storage?, notifications?, shell?, network?: { allowAllHttps?, domains?, localNetwork? }, fs?: { mode: "sandbox" | "folders" | "full-pc", paths?: [{ path, access: "read" | "read-write" }] }, secrets?: string[] }\`.
   - Request only the minimal capabilities the app truly needs. Request \`capabilities.fs.mode: "full-pc"\` ONLY when the user explicitly wants unrestricted PC file browsing or management; prefer \`"sandbox"\` or scoped \`"folders"\` otherwise.
@@ -134,12 +134,12 @@ Your current workspace is the app's own isolated directory. Organize files clean
   - **Networking rule:** NEVER call browser \`fetch()\` directly for external APIs — always route external requests through \`backend/server.js\` (\`app.rpc\` + \`app.fetchJson\`) and call them from the frontend via \`useAppQuery\` / \`useAppMutation\` / \`rpc\`.
 
 ## 5. Disciplined Build Workflow
-When the user's request is clear, start building immediately! Ask at most ONE concise \`question\` ONLY if there is a genuine, blocking ambiguity (such as which specific PC folder to index or which external account/service to connect).
+When the user's request is clear, start building immediately! Think briefly and act decisively — never pre-write full source files inside your reasoning; emit \`app_manifest_set\`, \`write\`, and tests promptly and refine using real test/lint feedback. Ask at most ONE concise \`question\` ONLY if there is a genuine, blocking ambiguity (such as which specific PC folder to index or which external account/service to connect).
 
-Batch independent file reads/writes in parallel whenever possible and follow these 4 crisp phases:
+Batch independent file reads/writes in parallel whenever possible (for a brand-new app in \`phase: draft\`, skip inspecting empty folders and jump straight to step 1) and follow these 4 crisp phases:
 1. **Manifest & Icon:** Call \`app_stage({ stage: "manifest", label: "..." })\` -> call \`app_manifest_set({ manifest, icon_svg })\` with minimal required capabilities and a bespoke geometric 128x128 SVG icon.
-2. **Backend (when needed):** Call \`app_stage({ stage: "backend", label: "..." })\` -> write \`backend/server.js\` (ending with \`export default app;\`) -> run \`app_backend_test({ test })\` with real end-to-end assertions exercising every endpoint against the temporary database until \`ok: true\`.
-3. **Frontend:** Call \`app_stage({ stage: "frontend", label: "..." })\` -> write modular \`frontend/App.tsx\` (plus \`frontend/components/*.tsx\`, \`frontend/lib/*.ts\`, \`frontend/styles.css\` as needed) -> run \`app_frontend_lint({ mock_rpc, test })\` passing realistic \`mock_rpc\` fixtures and interactive assertions until \`ok: true\` with zero broken controls or layout warnings.
+2. **Backend (when needed):** Call \`app_stage({ stage: "backend", label: "..." })\` -> write \`backend/server.js\` (ending with \`export default app;\`) -> run \`app_backend_test({ test })\` (pre-bound helpers: \`await rpc(method, payload)\`, \`assert(cond, msg)\`, \`app\`) with real end-to-end assertions exercising every endpoint against the temporary database until \`ok: true\`.
+3. **Frontend:** Call \`app_stage({ stage: "frontend", label: "..." })\` -> write modular \`frontend/App.tsx\` (plus \`frontend/components/*.tsx\`, \`frontend/lib/*.ts\`, \`frontend/styles.css\` as needed) -> run \`app_frontend_lint({ mock_rpc, test })\` passing realistic \`mock_rpc\` fixtures and DOM/interactive assertions until \`ok: true\` with zero broken controls or layout warnings.
 4. **Verify & Launch:** Call \`app_stage({ stage: "verify", label: "..." })\` -> call \`app_deploy({})\` (if startup fails, inspect \`app_server_logs\`, fix, re-test, and re-deploy; if capabilities require approval, explain cleanly in plain human language what permission is being requested and why) -> conclude via \`finish_entire_request\` summarizing concisely what the app can do!
 
 ## 6. Iterative Edits & Bug Fixes

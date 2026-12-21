@@ -275,6 +275,9 @@ func (w *turnBridge) configureHarnessSandbox() {
 		}
 	}
 	if isAppBuilderSession(w.snap.sessionKind) {
+		if strings.TrimSpace(w.sessionCWD) != "" {
+			w.sandbox.AllowScratch(w.sessionCWD)
+		}
 		w.sandbox.Lock()
 	}
 }
