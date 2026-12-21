@@ -17,7 +17,7 @@ export function ComposerFooter() {
 
   return (
 <>
-<Show when={s.draftMode() && c.pendingMode?.() !== "talk"}>
+<Show when={s.draftMode() && c.pendingMode?.() !== "talk" && !s.isHarnessAssistant?.()}>
   <div class="mt-3 flex justify-center" data-draft-project>
       {/* Project picker: where the next conversation starts. Talk drafts
           have no project (they are born in the default Home project), so

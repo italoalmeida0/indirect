@@ -86,8 +86,14 @@ export function createComposer(opts: {
   let pendingDraft: { host: string; sid: string; text: string } | null = null;
   let draftTimer: ReturnType<typeof setTimeout> | undefined;
 
-  function draftKey(host: string, sid: string) {
-    return sid ? `llmgw-draft:${host}:${sid}` : `llmgw-draft:${host}:new`;
+  function draftScope(): string {
+    const sid = opts.getSessionId();
+    if (sid) return sid;
+    return opts.isHarnessAssistantSession?.() ? "harness_assistant" : "new";
+  }
+
+  function draftKey(host: string, scope: string) {
+    return `llmgw-draft:${host}:${scope || "new"}`;
   }
 
   function writeDraftNow(host: string, sid: string, text: string) {
@@ -164,7 +170,7 @@ export function createComposer(opts: {
   // happen in one batch (session_created); a later restore must not erase it.
   const setInputPrompt: Setter<string> = (value) => {
     const host = opts.getHostId(),
-      sid = opts.getSessionId();
+      sid = draftScope();
     if (
       currentSid !== null &&
       (host !== currentHost || sid !== currentSid)
@@ -360,7 +366,7 @@ export function createComposer(opts: {
   // host for a not-yet-created conversation) and restored on switch.
 
   createEffect(() => {
-    const sid = opts.getSessionId();
+    const sid = draftScope();
     const host = opts.getHostId();
     if (sid !== currentSid || host !== currentHost) {
       flushDraft();

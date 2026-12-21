@@ -6,6 +6,7 @@ import { SubagentsCtx, SwarmCtx, useHost, useSession, useTranscriptCtx, useUI } 
 import { resolveActiveSubagents, resolveActiveSwarmWorkers } from "../../utils/activeChildren";
 import { composerIsCollapsed } from "../../utils/composerState";
 import { useVoice } from "../../voice/VoiceContext";
+import { HarnessAssistantHero } from "../HarnessAssistantHero";
 import { IndirectBrand } from "../IndirectBrand";
 import { NeuralMatrixLoader } from "../LiveIndicators";
 
@@ -147,7 +148,9 @@ export function StatusBanners() {
 <>
 <Show when={s.draftMode()}>
   <div class="mb-6">
-    <IndirectBrand />
+    <Show when={s.isHarnessAssistant?.()} fallback={<IndirectBrand />}>
+      <HarnessAssistantHero />
+    </Show>
   </div>
 </Show>
 <Show when={s.activeSessionId() && collapsed()}>

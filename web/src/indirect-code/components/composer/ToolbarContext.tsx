@@ -177,8 +177,9 @@ export function ToolbarContext() {
   const effectiveAgentMode = () => (isEditing() ? draftAgentMode() : c.agentMode());
   const isChildSession = () => Boolean(s.isChildView?.());
   const isHarnessAssistant = createMemo<boolean>(() => {
-    if (s.draftMode() || isChildSession()) return false;
+    if (isChildSession()) return false;
     if (s.isHarnessAssistant?.()) return true;
+    if (s.draftMode()) return false;
     return (
       isHarnessAssistantSession(s.activeSession?.()) ||
       effectiveSelectedSkills()[0] === "harness_assistant"

@@ -330,7 +330,11 @@ export function WorkspaceSidebar() {
         ui.closeSidebarOnMobile();
       }}
       class={`rc-nav-row text-left cursor-pointer ${
-        s.draftMode?.() && !ui.historyView?.() && !ui.pluginsView?.() && !ui.appsView?.()
+        s.draftMode?.() &&
+        !s.isHarnessAssistant?.() &&
+        !ui.historyView?.() &&
+        !ui.pluginsView?.() &&
+        !ui.appsView?.()
           ? "bg-surface-strong/70 font-medium text-fg"
           : "text-fg-secondary hover:text-fg hover:bg-surface-muted/75"
       }`}

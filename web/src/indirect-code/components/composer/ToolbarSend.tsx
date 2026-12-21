@@ -76,7 +76,10 @@ export function ToolbarSend() {
                 c.preparingAttachments() > 0 ||
                 !c.activeModel() ||
                 !hasSendableInput() ||
-                (!s.activeSessionId() && !s.activeProject())
+                (!s.activeSessionId() &&
+                  !s.activeProject() &&
+                  !s.isHarnessAssistant?.() &&
+                  c.pendingMode?.() !== "talk")
               }
               class="rc-composer-send relative h-7.5 w-7.5 shrink-0 rounded-full inline-flex items-center justify-center bg-fg text-background hover:opacity-90 active:opacity-80 disabled:bg-surface-muted disabled:text-fg-muted disabled:opacity-100 disabled:cursor-not-allowed transition-all cursor-pointer"
               data-rc-tip={sendTip()}

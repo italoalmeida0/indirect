@@ -177,7 +177,9 @@ function WorkspaceHeader() {
   const title = () => isHistory() ? "Conversation history"
     : isPlugins() ? pluginsTitle()
     : isApps() ? "Apps"
-    : session.draftMode() ? "New conversation" : session.activeSession()?.title || "Conversation";
+    : session.draftMode()
+      ? (session.isHarnessAssistant?.() ? "Harness Assistant" : "New conversation")
+      : session.activeSession()?.title || "Conversation";
   const project = () => (!isHistory() && !isPlugins() && !isApps() ? session.currentProject?.() : null);
   const running = () => !isHistory() && !isPlugins() && !isApps() && !session.draftMode() && transcript?.sessionStatus?.() === "running";
 
@@ -385,7 +387,10 @@ function WorkspaceHeader() {
                 <Show when={isApps() && ui.sidebarOpen()}>
                   <Iconify icon="iconoven:grid" size={13} class="shrink-0 text-fg-muted" />
                 </Show>
-                <span class={`min-w-0 truncate text-[12.5px] select-none ${session.draftMode() && !isHistory() && !isPlugins() && !isApps() ? "text-fg-muted" : "font-medium text-fg"}`}>
+                <Show when={!isHistory() && !isPlugins() && !isApps() && session.draftMode() && session.isHarnessAssistant?.()}>
+                  <Iconify icon="iconoven:wrench" size={13} class="shrink-0 text-accent" />
+                </Show>
+                <span class={`min-w-0 truncate text-[12.5px] select-none ${session.draftMode() && !session.isHarnessAssistant?.() && !isHistory() && !isPlugins() && !isApps() ? "text-fg-muted" : "font-medium text-fg"}`}>
                   {title()}
                 </span>
                 <Show when={headerRunning()}>
@@ -1000,6 +1005,8 @@ export default function IndirectCodePage() {
   const convert = createConvert({ send: (payload) => relaySend(payload) });
 
   const [draftMode, setDraftMode] = createSignal(true);
+  const [draftKind, setDraftKind] = createSignal<"normal" | "harness_assistant">("normal");
+  const [draftHarnessSource, setDraftHarnessSource] = createSignal<HarnessStarterSource>("settings");
   const [creatingSession, setCreatingSession] = createSignal(false);
   let creationRequestId = "";
   let pendingCreateKind: "normal" | "harness_assistant" = "normal";
@@ -1367,8 +1374,13 @@ export default function IndirectCodePage() {
     );
   });
 
+  const isHarnessDraft = createMemo<boolean>(
+    () => draftMode() && draftKind() === "harness_assistant",
+  );
+
   const isHarnessAssistant = createMemo<boolean>(() => {
-    if (draftMode() || isChildView()) return false;
+    if (isChildView()) return false;
+    if (draftMode()) return draftKind() === "harness_assistant";
     return isHarnessAssistantSession(activeSession());
   });
 
@@ -1378,6 +1390,7 @@ export default function IndirectCodePage() {
   });
 
   const harnessStarterSource = createMemo<HarnessStarterSource>(() => {
+    if (isHarnessDraft()) return draftHarnessSource();
     const sid = activeSessionId();
     const st = harnessStarterState();
     if (sid && st && st.sessionId === sid) return st.source;
@@ -1457,6 +1470,7 @@ export default function IndirectCodePage() {
    * of that same base mode. Undefined in draft, where the primary skill
    * still decides. */
   function lockedSessionMode(): "agentic" | "talk" | undefined {
+    if (isHarnessDraft()) return "agentic";
     if (draftMode() || !activeSessionId()) return undefined;
     if (isHarnessAssistant() || isAppBuilder()) return "agentic";
     return baseMode(activeSession()?.options?.mode || options.agentMode());
@@ -1539,7 +1553,7 @@ export default function IndirectCodePage() {
     isDisposed: () => relay.isDisposed(),
     getSessionId: () => activeSessionId(),
     getHostId: () => hosts.activeHostId(),
-    getProjectId: () => projects.activeProject()?.id || "",
+    getProjectId: () => currentProject()?.id || projects.activeProject()?.id || "",
     getModel: () => options.activeModel(),
     getAvailableModels: () => gatewayModels().map((m) => m.id),
     getSkills: () => {
@@ -1871,14 +1885,18 @@ export default function IndirectCodePage() {
     isSessionUnread: (s) => !isAppBuilderSession(s) && sessionAttention.isSessionUnread(s),
   });
 
-  const currentProject = createMemo(() =>
-    activeSessionId()
-      ? projectForDirectory(
-          activeSession()?.sourceCwd || activeSession()?.cwd || parentSession()?.cwd || "",
-          mirror.projects(),
-        )
-      : projects.activeProject(),
-  );
+  const currentProject = createMemo(() => {
+    if (activeSessionId()) {
+      return projectForDirectory(
+        activeSession()?.sourceCwd || activeSession()?.cwd || parentSession()?.cwd || "",
+        mirror.projects(),
+      );
+    }
+    if (isHarnessDraft()) {
+      return mirror.projects().find((p) => p.protected) ?? projects.activeProject();
+    }
+    return projects.activeProject();
+  });
 
   const projectFiles = createProjectFiles({
     send: (payload) => relay.send(payload),
@@ -2207,6 +2225,7 @@ export default function IndirectCodePage() {
       setActiveChildSession(null);
       setActiveChildParentId("");
       setLiveCreatedSession(null);
+      setDraftKind("normal");
       setDraftMode(false);
     });
     transcript.resetForSession();
@@ -2347,6 +2366,7 @@ export default function IndirectCodePage() {
     turnChanges.reset();
     transcript.beginLoad(cid);
     batch(() => {
+      setDraftKind("normal");
       setDraftMode(false);
       setLiveCreatedSession(null);
       setActiveChildParentId(parentId);
@@ -2405,6 +2425,7 @@ export default function IndirectCodePage() {
       setActiveChildParentId("");
       setLiveCreatedSession(null);
       setHarnessStarterState(null);
+      setDraftKind("normal");
       setDraftMode(true);
     });
     if (!opts?.preserveView) setMainView("chat");
@@ -2440,26 +2461,52 @@ export default function IndirectCodePage() {
   }
 
   // No session is ever a dead end: typing + Enter auto-starts a
-  // conversation inside the active project, then the text is delivered.
+  // conversation inside the active project (or Home for Harness Assistant),
+  // then the text is delivered.
   function beginConversationWith() {
     activePresence.noteActivity();
+    const harness = isHarnessDraft();
     // Talk sessions have no project: they are born in the default Home
     // project (empty cwd — the daemon falls back to the home directory).
-    const talk = options.pendingMode() === "talk";
+    const talk = !harness && options.pendingMode() === "talk";
     const proj = projects.activeProject();
-    if (!talk && !proj) {
+    if (!harness && !talk && !proj) {
       notice.toast("Create a project first", "err");
       return;
     }
-    if (!relay.wsOpen()) {
+    if (!relay.wsOpen() || !isHostOnline()) {
       notice.toast("Not connected to host yet. Wait for online status", "err");
       return;
     }
     if (creatingSession()) return;
-    pendingCreateKind = "normal";
+    pendingCreateKind = harness ? "harness_assistant" : "normal";
+    if (harness) {
+      pendingHarnessSource = draftHarnessSource();
+    }
     setCreatingSession(true);
     creationRequestId = crypto.randomUUID();
     const sessOpts = options.sessionOptions();
+    if (harness) {
+      const homeProject = mirror.projects().find((p) => p.protected);
+      const homePath = homeProject?.path || "~";
+      const harnessOpts: WireSessionOptions = {
+        effort: sessOpts.effort,
+        mode: "agentic",
+        skills: [{ name: "harness_assistant" }],
+        access: sessOpts.access,
+      };
+      relay.send({
+        type: "create_session",
+        requestId: creationRequestId,
+        cwd: homePath,
+        title: "",
+        model: options.activeModel(),
+        yolo: harnessOpts.access === "full",
+        sessionKind: "harness_assistant",
+        options: harnessOpts,
+      });
+      return;
+    }
     relay.send({
       type: "create_session",
       requestId: creationRequestId,
@@ -2471,6 +2518,8 @@ export default function IndirectCodePage() {
     });
   }
 
+  // Open a centered Harness Assistant draft without creating a session on the
+  // host until the user actually sends their first message.
   function createHarnessAssistantSession(source?: HarnessStarterSource) {
     activePresence.noteActivity();
     if (!hosts.activeHostId()) {
@@ -2494,11 +2543,20 @@ export default function IndirectCodePage() {
     }
 
     const starterSource: HarnessStarterSource = source ?? "settings";
-    pendingCreateKind = "harness_assistant";
-    pendingHarnessSource = starterSource;
-
-    const homeProject = mirror.projects().find((p) => p.protected);
-    const homePath = homeProject?.path || "~";
+    restoringSessionId = "";
+    const prevSessionId = untrack(activeSessionId);
+    if (voice.isActive()) voice.cancel();
+    else voice.clearReveal();
+    childInspector.close();
+    swarm.closePane();
+    options.resetPendingChoice();
+    options.setEffortPreviewing(false);
+    transcript.resetForSession();
+    if (prevSessionId) {
+      invalidateWidgetSources(prevSessionId);
+    }
+    turnChanges.reset();
+    setLiveSessionAttention(null);
 
     const remembered = options.getLastLocalSelection() || mirror.configDoc()?.lastSelection;
     const catalog = gatewayModels();
@@ -2515,24 +2573,45 @@ export default function IndirectCodePage() {
       options.approvalMode() === "yolo"
         ? resolveDefaultAccess(mirror.configDoc()?.settings)
         : options.accessMode();
-    const sessOpts: WireSessionOptions = {
+
+    batch(() => {
+      setActiveChildSession(null);
+      setActiveChildParentId("");
+      setLiveCreatedSession(null);
+      setHarnessStarterState(null);
+      setDraftHarnessSource(starterSource);
+      setDraftKind("harness_assistant");
+      setDraftMode(true);
+      setActiveSessionId("");
+    });
+
+    try {
+      const hid = hosts.activeHostId();
+      if (hid) {
+        restoredHostId = hid;
+        clearTimeout(restoreTimeout);
+        restoreTimeout = undefined;
+        localStorage.setItem(`llmgw-rc-session:${hid}`, "new");
+      }
+    } catch {}
+
+    composer.clearAttachments();
+    composer.setInputPrompt("");
+    if (model) options.setActiveModel(model);
+    options.applyOptions({
       effort,
       mode: "agentic",
-      skills: [{ name: "harness_assistant" }],
       access,
-    };
-
-    setCreatingSession(true);
-    creationRequestId = crypto.randomUUID();
-    relay.send({
-      type: "create_session",
-      requestId: creationRequestId,
-      cwd: homePath,
-      title: "",
-      model,
-      yolo: access === "full",
-      sessionKind: "harness_assistant",
-      options: sessOpts,
+    });
+    options.applyApprovalMode("ask");
+    options.applySessionSkills({
+      harness_assistant: { priority: 0, active: true, usable: "inherit" },
+    });
+    if (composerCollapsed()) {
+      setComposerCollapsed(false);
+    }
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLTextAreaElement>("#rc-composer")?.focus();
     });
   }
 
@@ -2819,6 +2898,7 @@ export default function IndirectCodePage() {
         options.setEffortPreviewing(false);
         setCreatingSession(false);
         if (wasHarnessCreate) {
+          const firstDraft = composer.inputPrompt();
           if (voice.isActive()) voice.cancel();
           else voice.clearReveal();
           childInspector.close();
@@ -2829,7 +2909,6 @@ export default function IndirectCodePage() {
             invalidateWidgetSources(prevSessionId);
           }
           turnChanges.reset();
-          composer.clearAttachments();
           const normalized = normalizeSession(
             {
               ...r,
@@ -2852,6 +2931,7 @@ export default function IndirectCodePage() {
             setActiveChildSession(null);
             setActiveChildParentId("");
             setLiveCreatedSession(normalized);
+            setDraftKind("normal");
             setDraftMode(false);
             setLiveSessionAttention(null);
             setActiveSessionId(r.id);
@@ -2859,8 +2939,12 @@ export default function IndirectCodePage() {
           });
           if (mainView() !== "chat") setMainView("chat");
           try {
-            if (hid) localStorage.setItem(`llmgw-rc-session:${hid}`, r.id);
+            if (hid) {
+              localStorage.setItem(`llmgw-rc-session:${hid}`, r.id);
+              localStorage.removeItem(`llmgw-draft:${hid}:harness_assistant`);
+            }
           } catch {}
+          composer.setInputPrompt(firstDraft);
           if (normalized.model) options.setActiveModel(normalized.model);
           options.applyOptions(
             normalized.options || {
@@ -2886,12 +2970,8 @@ export default function IndirectCodePage() {
           if (composerCollapsed()) {
             setComposerCollapsed(false);
           }
-          transcript.beginLoad(r.id);
-          transcript.setSessionLoaded(true);
-          transcript.fetchSession(r.id);
-          requestAnimationFrame(() => {
-            document.querySelector<HTMLTextAreaElement>("#rc-composer")?.focus();
-          });
+          // Attachments stay in the draft until upload succeeds on this new session.
+          void composer.sendPrompt();
           break;
         }
         setDraftMode(false);
@@ -3767,6 +3847,7 @@ export default function IndirectCodePage() {
         options.resetPending();
         options.resetSkillState();
         transcript.clearForkRequest(); transcript.setForking(false);
+        setDraftKind("normal");
         setDraftMode(true);
         pendingCreateKind = "normal";
         setCreatingSession(false);
@@ -3814,7 +3895,7 @@ export default function IndirectCodePage() {
     const id = projects.pendingProjectId();
     if (id && mirror.projects().some((p) => p.id === id)) untrack(() => {
       projects.setPendingProjectId("");
-      if (draftMode()) projects.setActiveProjectId(id);
+      if (draftMode() && !isHarnessDraft()) projects.setActiveProjectId(id);
       else startNewConversation(id);
     });
   });
@@ -3989,6 +4070,16 @@ export default function IndirectCodePage() {
     void settings.savedSkills();
     const selection = options.reconcileSavedSelection(saved);
     if (activeSessionId()) return;
+    if (isHarnessDraft()) {
+      untrack(() => {
+        if (!options.activeModel() && catalog.length > 0) {
+          const fallback = catalog.find((m) => m.id === selection?.model)?.id || catalog[0]?.id || "";
+          if (fallback) options.setActiveModel(fallback);
+        }
+        options.ensureSelection();
+      });
+      return;
+    }
     untrack(() => {
       options.setActiveModel(catalog.find((m) => m.id === selection?.model)?.id || catalog[0]?.id || "");
       options.applyOptions(selection);

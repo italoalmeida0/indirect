@@ -420,6 +420,54 @@ describe("Harness Assistant locked mode & useSessionOptions invariants", () => {
       disposeRoot();
     }
   });
+
+  test("useSessionOptions in Harness Assistant draft (empty sessionId) keeps local Model/Effort/Access without sending configure_session", () => {
+    const catalog = makeCatalog();
+    const sent: DaemonCommand[] = [];
+    const [sid] = createSignal("");
+    const [locked] = createSignal(true);
+
+    let disposeRoot = () => {};
+    const opts = createRoot((dispose) => {
+      disposeRoot = dispose;
+      return createSessionOptions({
+        send: (cmd) => sent.push(cmd),
+        getSessionId: sid,
+        getSkill: (name) => catalog[name],
+        getSkillCatalog: () => catalog,
+        isSkillsLoaded: () => true,
+        listBaseSkills: () => effectiveBaseSkills(catalog, "agentic").map((s) => s.name),
+        getAllBaseSkills: () => new Set(Object.keys(catalog)),
+        getLockedMode: () => "agentic",
+        getDefaultAccess: () => "auto",
+        isHarnessAssistantSession: locked,
+      });
+    });
+
+    try {
+      opts.applySessionSkills({
+        harness_assistant: { priority: 0, active: true, usable: "inherit" },
+      });
+      opts.setActiveModel("claude-sonnet");
+      opts.setEffort("high");
+      opts.setAccessMode("ask");
+      opts.configureSession();
+
+      // Must NEVER send configure_session with empty sessionId (which would overwrite host lastSelection)
+      expect(sent.filter((c) => c.type === "configure_session")).toHaveLength(0);
+      expect(opts.getLastLocalSelection()).toBeUndefined();
+      // Local draft options still reflect the user's choices for when create_session fires on first send
+      expect(opts.activeModel()).toBe("claude-sonnet");
+      expect(opts.sessionOptions()).toEqual({
+        effort: "high",
+        mode: "agentic",
+        skills: [{ name: "harness_assistant" }],
+        access: "ask",
+      });
+    } finally {
+      disposeRoot();
+    }
+  });
 });
 
 describe("Contextual starter chips catalog & IconOven icon validation", () => {
@@ -526,6 +574,13 @@ interface HarnessSsrBundle {
     hasMessages?: boolean;
     sessionLoaded?: boolean;
   }) => string;
+  renderStatusBannersDraftSsr: (opts: {
+    harness: boolean;
+    source?: HarnessStarterSource;
+  }) => string;
+  renderComposerFooterDraftSsr: (opts: {
+    harness: boolean;
+  }) => string;
 }
 
 describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarContext, Hero)", () => {
@@ -553,6 +608,8 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
                 import { PluginsView } from "./components/plugins/PluginsView";
                 import { SettingsModal } from "./modals/SettingsModal";
                 import { ToolbarContext } from "./components/composer/ToolbarContext";
+                import { StatusBanners } from "./components/composer/StatusBanners";
+                import { ComposerFooter } from "./components/composer/ComposerFooter";
                 import { HarnessAssistantHero } from "./components/HarnessAssistantHero";
                 import { TranscriptView } from "./components/TranscriptView";
 
@@ -603,6 +660,10 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
                     matchQuery: () => true,
                     matchedByCwd: () => false,
                     sortedSessions: (x) => x,
+                    projectMenuOpen: () => false,
+                    setProjectMenuOpen: () => {},
+                    pickProject: () => {},
+                    openNewProjectModal: () => {},
                     ...overrides.session,
                   };
                   const transcript = {
@@ -625,6 +686,8 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
                     loadOlder: () => {},
                     turnActivity: () => null,
                     turnClock: () => 0,
+                    turnHint: () => "",
+                    turnLabel: () => "",
                     todos: () => [],
                     todosOpen: () => false,
                     pendingApproval: () => null,
@@ -676,6 +739,7 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
                     addContextOpen: () => false,
                     setAddContextOpen: () => {},
                     configureSession: () => {},
+                    activeContext: () => ({ percent: 0, label: "0%", tokensLabel: "0" }),
                     mentions: { begin: () => {}, open: () => false },
                     ...overrides.composer,
                   };
@@ -771,6 +835,11 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
                   };
                   const ui = {
                     isMobile: () => Boolean(overrides.mobile),
+                    composerCollapsed: () => false,
+                    toggleComposerCollapsed: () => {},
+                    usageOpen: () => false,
+                    setUsageOpen: () => {},
+                    closeMenus: () => {},
                     historyView: () => false,
                     setHistoryView: () => {},
                     pluginsView: () => Boolean(overrides.pluginsView),
@@ -933,6 +1002,33 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
                     </RemoteCodeProvider>
                   ));
                 }
+
+                export function renderStatusBannersDraftSsr(opts) {
+                  const p = baseProvider({
+                    harness: opts.harness,
+                    source: opts.source ?? "settings",
+                    draftMode: true,
+                    activeSession: null,
+                  });
+                  return renderToString(() => (
+                    <RemoteCodeProvider {...p}>
+                      <StatusBanners />
+                    </RemoteCodeProvider>
+                  ));
+                }
+
+                export function renderComposerFooterDraftSsr(opts) {
+                  const p = baseProvider({
+                    harness: opts.harness,
+                    draftMode: true,
+                    activeSession: null,
+                  });
+                  return renderToString(() => (
+                    <RemoteCodeProvider {...p}>
+                      <ComposerFooter />
+                    </RemoteCodeProvider>
+                  ));
+                }
               `;
               const transformed = await transformAsync(entryCode, {
                 filename: virtualEntryPath,
@@ -1078,6 +1174,32 @@ describe("Harness Assistant SSR rendering (PluginsView, SettingsModal, ToolbarCo
     expect(normalHtml).toContain("rc-mode-trigger-pill");
     expect(normalHtml).toContain(">Build<");
     expect(normalHtml).not.toContain("Harness Assistant");
+
+    // In Harness Assistant draft mode (before first message), the mode pill stays locked too
+    const draftLockedHtml = ssr.renderToolbarContextSsr({ harness: true, mobile: false, draftMode: true });
+    expect(draftLockedHtml).toContain('data-mode-locked="harness_assistant"');
+    expect(draftLockedHtml).not.toContain("rc-mode-trigger-pill");
+    expect(draftLockedHtml).toContain('data-access-mode="auto"');
+
+    const draftNormalHtml = ssr.renderToolbarContextSsr({ harness: false, mobile: false, draftMode: true });
+    expect(draftNormalHtml).not.toContain('data-mode-locked="harness_assistant"');
+    expect(draftNormalHtml).toContain("rc-mode-trigger-pill");
+  });
+
+  test("StatusBanners and ComposerFooter adapt cleanly for Harness Assistant draft mode", () => {
+    const harnessDraftBanner = ssr.renderStatusBannersDraftSsr({ harness: true, source: "mcps" });
+    expect(harnessDraftBanner).toContain("data-harness-assistant-hero");
+    expect(harnessDraftBanner).toContain('data-harness-starter-source="mcps"');
+    expect(harnessDraftBanner).toContain("Install &amp; test an MCP server");
+
+    const normalDraftBanner = ssr.renderStatusBannersDraftSsr({ harness: false });
+    expect(normalDraftBanner).not.toContain("data-harness-assistant-hero");
+
+    const harnessDraftFooter = ssr.renderComposerFooterDraftSsr({ harness: true });
+    expect(harnessDraftFooter).not.toContain("data-draft-project");
+
+    const normalDraftFooter = ssr.renderComposerFooterDraftSsr({ harness: false });
+    expect(normalDraftFooter).toContain("data-draft-project");
   });
 
   test("HarnessAssistantHero and empty TranscriptView render contextual starter chips per source and hide once messages exist", () => {
@@ -1255,33 +1377,134 @@ describe("Harness Assistant wiring & click behavior contracts", () => {
     expect(settingsSrc).toContain('session?.createHarnessAssistantSession?.("settings")');
   });
 
-  test("IndirectCodePage creates harness_assistant sessions cleanly without copying draft or auto-sending", () => {
+  test("IndirectCodePage opens Harness Assistant in lazy draft mode and creates the session only on first send", () => {
     const pageSrc = readWeb("web/src/indirect-code/IndirectCodePage.tsx");
     expect(pageSrc).toContain("function createHarnessAssistantSession(source?: HarnessStarterSource)");
     expect(pageSrc).toContain('sessionKind: "harness_assistant"');
     expect(pageSrc).toContain("setHarnessStarterState({ sessionId: r.id, source: starterSrc })");
     expect(pageSrc).toContain("isHarnessAssistantSession: () => isHarnessAssistant()");
     expect(pageSrc).toContain('document.querySelector<HTMLTextAreaElement>("#rc-composer")?.focus()');
-    // Harness branch breaks before the normal draft sendPrompt() continuation
+
+    // createHarnessAssistantSession opens draft mode locally and NEVER sends create_session eagerly
+    const openFnSlice = pageSrc.slice(
+      pageSrc.indexOf("function createHarnessAssistantSession(source?: HarnessStarterSource)"),
+      pageSrc.indexOf("async function deleteSession("),
+    );
+    expect(openFnSlice).toContain('setDraftKind("harness_assistant")');
+    expect(openFnSlice).toContain("setDraftMode(true)");
+    expect(openFnSlice).toContain('composer.setInputPrompt("")');
+    expect(openFnSlice).not.toContain('type: "create_session"');
+
+    // beginConversationWith lazily sends create_session with sessionKind: "harness_assistant" when sending in harness draft
+    const beginFnSlice = pageSrc.slice(
+      pageSrc.indexOf("function beginConversationWith()"),
+      pageSrc.indexOf("function createHarnessAssistantSession("),
+    );
+    expect(beginFnSlice).toContain("const harness = isHarnessDraft();");
+    expect(beginFnSlice).toContain('sessionKind: "harness_assistant"');
+
+    // session_created preserves firstDraft & attachments and delivers sendPrompt()
     const createdSlice = pageSrc.slice(
       pageSrc.indexOf('case "session_created":'),
       pageSrc.indexOf('case "project_created":'),
     );
     const harnessBranch = createdSlice.slice(
       createdSlice.indexOf("if (wasHarnessCreate)"),
-      createdSlice.indexOf("const firstDraft = composer.inputPrompt();"),
+      createdSlice.indexOf("setDraftMode(false);\n        setLiveSessionAttention(null);\n        const firstDraft = composer.inputPrompt();"),
     );
-    expect(harnessBranch).toContain("if (composerCollapsed())");
-    expect(harnessBranch).toContain("setComposerCollapsed(false)");
-    expect(harnessBranch).toContain("transcript.setSessionLoaded(true)");
+    expect(harnessBranch).toContain("const firstDraft = composer.inputPrompt();");
+    expect(harnessBranch).toContain('setDraftKind("normal")');
+    expect(harnessBranch).toContain("composer.setInputPrompt(firstDraft)");
+    expect(harnessBranch).toContain("void composer.sendPrompt();");
+    expect(harnessBranch).not.toContain("composer.clearAttachments()");
     expect(harnessBranch).toContain("break;");
-    expect(harnessBranch).not.toContain("sendPrompt()");
 
     const forkedSlice = pageSrc.slice(
       pageSrc.indexOf('case "session_forked":'),
       pageSrc.indexOf('case "session_created":'),
     );
     expect(forkedSlice).toContain("setLiveCreatedSession(normalizeSession(msg.session, hosts.activeHostId()))");
+  });
+
+  test("useComposer isolates Harness Assistant draft text from normal new-conversation drafts", async () => {
+    const storage = new Map<string, string>();
+    const prevStorage = (globalThis as any).localStorage;
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => storage.set(k, v),
+      removeItem: (k: string) => storage.delete(k),
+    };
+    let disposeRoot = () => {};
+    try {
+      const [isHarness, setIsHarness] = createSignal(false);
+      await new Promise<void>((resolve, reject) => {
+        createRoot((dispose) => {
+          disposeRoot = dispose;
+          try {
+            const composer = createComposer({
+              send: () => {},
+              isOpen: () => true,
+              isDisposed: () => false,
+              getSessionId: () => "",
+              getHostId: () => "h1",
+              getProjectId: () => "home",
+              getModel: () => "gpt-5",
+              getOptions: () => ({
+                effort: "medium",
+                mode: "agentic",
+                skills: [{ name: isHarness() ? "harness_assistant" : "build" }],
+                access: "auto",
+              }),
+              isSessionRunning: () => false,
+              isWorkspaceBlocked: () => false,
+              checkWorkspace: () => {},
+              isHostOnline: () => true,
+              isHarnessAssistantSession: isHarness,
+              toast: () => {},
+              t: {
+                transcriptScroll: { pin: () => {} },
+                fetchSession: () => {},
+              } as any,
+              o: {
+                configureSession: () => {},
+                setActiveModel: () => {},
+                setEffort: () => {},
+                setModeMenuOpen: () => {},
+              },
+              onClearConversation: () => {},
+              onBeginConversation: () => {},
+              isCreatingSession: () => false,
+            });
+
+            // Normal draft text goes to :new
+            composer.setInputPrompt("refactor normal project");
+            expect(composer.inputPrompt()).toBe("refactor normal project");
+
+            // Switching to Harness Assistant draft flushes :new and isolates :harness_assistant
+            setIsHarness(true);
+            composer.setInputPrompt("");
+            expect(storage.get("llmgw-draft:h1:new")).toBe("refactor normal project");
+            expect(composer.inputPrompt()).toBe("");
+
+            composer.setInputPrompt("inspect my plugins");
+            expect(composer.inputPrompt()).toBe("inspect my plugins");
+
+            // Leaving back to normal draft flushes :harness_assistant and reads :new via draftScope()
+            setIsHarness(false);
+            composer.setInputPrompt((prev) => prev);
+            expect(composer.inputPrompt()).toBe("refactor normal project");
+            expect(storage.get("llmgw-draft:h1:harness_assistant")).toBe("inspect my plugins");
+            resolve();
+          } catch (err) {
+            reject(err);
+          }
+        });
+      });
+    } finally {
+      disposeRoot();
+      if (prevStorage === undefined) delete (globalThis as any).localStorage;
+      else (globalThis as any).localStorage = prevStorage;
+    }
   });
 
   test("ToolbarContext blocks base skill and add-on edits while isHarnessAssistant() or isAppBuilder() is true", () => {

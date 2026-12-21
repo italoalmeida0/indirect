@@ -409,7 +409,7 @@ export function PluginDetailDrawer(props: { hostOnline: () => boolean }) {
     ui.setPluginsView(false);
     const inActiveSession = !s.draftMode() && Boolean(s.activeSessionId());
     if (!inActiveSession) {
-      if (!s.draftMode()) s.startNewConversation();
+      if (!s.draftMode() || s.isHarnessAssistant?.()) s.startNewConversation();
     } else if (c.inputPrompt().trim().length > 0) {
       s.startNewConversation();
     }

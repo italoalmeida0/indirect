@@ -590,6 +590,9 @@ export function createSessionOptions(opts: {
     } else {
       pendingLiveChoice = undefined;
       pendingMirrorChoice = undefined;
+      if (isChild || isLockedSpecial) {
+        return;
+      }
     }
     opts.send({
       type: "configure_session",
