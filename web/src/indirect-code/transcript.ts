@@ -1799,11 +1799,19 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       };
     }
     case "widget_edit": {
+      const { cleanRes } = unwrapToolSummaryInput(res, details);
       const id = resolveWidgetId(args, details) || "widget";
       const edits = Array.isArray(args.edits) ? args.edits : [];
-      const fromResult = diffStat(String(details?.display ?? details?.diff ?? res));
+      const isWidgetLintText =
+        /^lint skipped\b|^LINT (?:OK(?:\s*—\s*INTERACTIVE WARNINGS)?|FAILED):|^\[(?:compile|audit|render|test|lint|note)\]\s+/im.test(
+          cleanRes.trim(),
+        );
+      const fromResult = diffStat(String(details?.display ?? details?.diff ?? (isWidgetLintText ? "" : cleanRes)));
       const st = fromResult.add > 0 || fromResult.del > 0 ? fromResult : editsLineStat(edits);
-      const lintFailed = details?.lint_ok === false || (details?.lint?.ok === false && !details?.lint?.skipped) || /LINT FAILED:/i.test(res);
+      const lintFailed =
+        details?.lint_ok === false ||
+        (details?.lint?.ok === false && !details?.lint?.skipped) ||
+        /LINT FAILED:/i.test(cleanRes);
       return {
         icon: lintFailed ? "iconoven:shield-alert" : "iconoven:file-diff",
         verb: u.result ? "Edited widget" : "Editing widget",
@@ -1845,7 +1853,7 @@ export function toolSummary(u: ToolUnit): ToolSummary {
       const dur = typeof lint?.durationMs === "number"
         ? lint.durationMs
         : (() => {
-            const m = /LINT OK:.*\((\d+)ms\)/i.exec(res);
+            const m = /LINT OK(?:\s*—\s*INTERACTIVE WARNINGS)?:.*\((\d+)ms\)/i.exec(res);
             return m ? Number(m[1]) : null;
           })();
       return {

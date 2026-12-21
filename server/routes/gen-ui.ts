@@ -15,6 +15,7 @@ import {
   type WidgetDocParams,
 } from "../../web/src/indirect-code/components/generative-ui/widget-doc";
 import { compileJsxModule } from "../../web/src/indirect-code/components/generative-ui/jsx-compile";
+import { buildKitModule } from "../../web/src/indirect-code/components/generative-ui/kit";
 import { GEN_UI_LIB_FILES, LIB_MODULE_FILES, readVendorFile } from "./gen-ui-libs";
 import { createHash } from "crypto";
 
@@ -145,6 +146,13 @@ function requestOrigin(req: Request, server?: { requestIP(req: Request): { addre
 }
 
 /* ---------------- vendored library modules ---------------- */
+
+const REACT_SHIM_SOURCE = buildReactShimModule();
+const KIT_MODULE_SOURCE = buildKitModule();
+const REACT_SHIM_VERSION = createHash("sha256").update(REACT_SHIM_SOURCE).digest("hex").slice(0, 8);
+const KIT_MODULE_VERSION = createHash("sha256").update(KIT_MODULE_SOURCE).digest("hex").slice(0, 8);
+const REACT_SHIM_URL = `/api/indirect-code/gen-ui/lib/react-shim.js?v=${REACT_SHIM_VERSION}`;
+const KIT_MODULE_URL = `/api/indirect-code/gen-ui/lib/kit.js?v=${KIT_MODULE_VERSION}`;
 
 function libContentType(_file: string): string {
   return "text/javascript; charset=utf-8";
@@ -415,7 +423,8 @@ export async function handleGenUiRoute(
       return json({ success: true, id: existing.id, url: `/api/indirect-code/gen-ui/widgets/${existing.id}` }, { req });
     }
     const importMap = buildJsxImportMap({
-      react: "/api/indirect-code/gen-ui/lib/react-shim.js",
+      react: REACT_SHIM_URL,
+      kit: KIT_MODULE_URL,
       libs: Object.fromEntries(
         Object.entries(GEN_UI_LIB_FILES).map(([name, file]) => [
           name,
@@ -470,7 +479,10 @@ export async function handleGenUiRoute(
   if (libMatch && req.method === "GET") {
     const file = libMatch[1];
     if (file === "react-shim.js") {
-      return new Response(buildReactShimModule(), { headers: moduleHeaders("text/javascript; charset=utf-8") });
+      return new Response(REACT_SHIM_SOURCE, { headers: moduleHeaders("text/javascript; charset=utf-8") });
+    }
+    if (file === "kit.js") {
+      return new Response(KIT_MODULE_SOURCE, { headers: moduleHeaders("text/javascript; charset=utf-8") });
     }
     if (!LIB_MODULE_FILES.has(file)) return err(404, "unknown lib", req);
     const source = readVendorFile(file);

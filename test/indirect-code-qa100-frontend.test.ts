@@ -718,10 +718,10 @@ describe("QA100 TarnavMarkdown fixes (KaTeX CSS, bare placeholders, digit-start 
 });
 
 describe("QA100 SPA layout, table wrapping, session restore & foreign error isolation", () => {
-  test("ScrollOverlays aligns floating Jump to latest pill to bottom-right (justify-end)", () => {
+  test("ScrollOverlays centers floating Jump to latest pill cleanly above the composer (justify-center)", () => {
     const src = readFileSync(path.join(ROOT, "web/src/indirect-code/components/composer/ScrollOverlays.tsx"), "utf8");
-    expect(src).toContain("flex justify-end pointer-events-none");
-    expect(src).not.toContain("flex justify-center pointer-events-none");
+    expect(src).toContain("flex justify-center pointer-events-none");
+    expect(src).not.toContain("flex justify-end pointer-events-none");
   });
 
   test("scrollable markdown tables keep natural word wrapping so narrow mobile viewports scroll horizontally cleanly", () => {

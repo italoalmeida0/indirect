@@ -31,17 +31,27 @@ const ContinueNudgeText = "<system-warn>Automated system notice (not from the us
 // empty responses are never told to work silently through workspace tools.
 const TalkContinueNudgeText = "<system-warn>Automated system notice (not from the user): Your previous response produced no visible reply. Answer the user directly now, or call a tool only if strictly needed.</system-warn>"
 
-// DefaultTalkThinkingHandoffAfter is the mid-stream pure-thinking wall-clock
-// threshold in Talk mode after which the loop harvests the model's reasoning
-// notes and triggers an immediate execution step with thinking disabled so
-// fast-chat turns (even at effort=max) deliver high-craft results quickly
-// instead of spiraling into 6-7 minute max_tokens exhaustion.
+// Talk-mode thinking handoff thresholds. When a Talk step streams pure
+// reasoning past the phase-aware budget without producing any visible output or
+// tool call, the loop harvests the reasoning notes, hands off immediately with
+// thinking disabled ("" — 9k tail-weighted design notes on Handoff #1; 4k
+// final-attempt notes on Handoff #2), and restores the user's configured
+// reasoning effort on the next step.
+//
+// Phase budgets:
+//   - Fast chat / routing:  18s /  3,500 chars
+//   - Widget authoring:     28s / 10,000 chars (after loading a Gen-UI skill)
+//   - Lint/warning repair:  14s /  3,500 chars (after LINT FAILED or interactive warnings)
 const (
-	DefaultTalkThinkingHandoffAfter    = 18 * time.Second
-	DefaultTalkThinkingHandoffMinChars = 3500
-	maxThinkingHandoffNotesChars       = 5000
-	maxThinkingHandoffFinalNotesChars  = 2500
-	maxThinkingHandoffsPerStep         = 2
+	DefaultTalkThinkingHandoffAfter          = 18 * time.Second
+	DefaultTalkThinkingHandoffMinChars       = 3500
+	DefaultTalkWidgetThinkingHandoffAfter    = 28 * time.Second
+	DefaultTalkWidgetThinkingHandoffMinChars = 10000
+	DefaultTalkRepairThinkingHandoffAfter    = 14 * time.Second
+	DefaultTalkRepairThinkingHandoffMinChars = 3500
+	maxThinkingHandoffNotesChars             = 9000
+	maxThinkingHandoffFinalNotesChars        = 4000
+	maxThinkingHandoffsPerStep               = 2
 )
 
 // ErrThinkingHandoffExhausted is returned when a model keeps streaming
@@ -195,7 +205,7 @@ type stepOverrides struct {
 func forcedOffHandoffAfter(base time.Duration) time.Duration {
 	half := base / 2
 	if base >= DefaultTalkThinkingHandoffAfter {
-		return max(8*time.Second, half)
+		return min(12*time.Second, max(8*time.Second, half))
 	}
 	if half < 10*time.Millisecond && base >= 10*time.Millisecond {
 		return 10 * time.Millisecond
@@ -207,17 +217,16 @@ func forcedOffHandoffAfter(base time.Duration) time.Duration {
 }
 
 func hardSafetyHandoffAfter(base time.Duration) time.Duration {
-	doubled := base * 2
 	if base >= DefaultTalkThinkingHandoffAfter {
-		return max(30*time.Second, doubled)
+		return min(36*time.Second, max(30*time.Second, base))
 	}
-	return doubled
+	return base * 2
 }
 
 func hardSafetyHandoffMinChars(minChars int) int {
 	quad := minChars * 4
 	if minChars >= DefaultTalkThinkingHandoffMinChars {
-		return max(16000, quad)
+		return min(24000, max(16000, quad))
 	}
 	return max(1, quad)
 }
@@ -276,9 +285,13 @@ func compactThinkingNotes(raw string, maxChars int) string {
 	if maxChars <= len(sep) {
 		return truncateUTF8Prefix(s, maxChars)
 	}
+	// Tail-weighted compaction (25% head + 75% tail) so finalized design
+	// invariants at the end of thinking survive intact.
 	budget := maxChars - len(sep)
-	head := truncateUTF8Prefix(s, budget/2)
-	tail := truncateUTF8Suffix(s, budget-budget/2)
+	headBudget := budget / 4
+	tailBudget := budget - headBudget
+	head := truncateUTF8Prefix(s, headBudget)
+	tail := truncateUTF8Suffix(s, tailBudget)
 	return head + sep + tail
 }
 
@@ -304,69 +317,304 @@ func truncateUTF8Suffix(s string, maxBytes int) string {
 	return s[i:]
 }
 
-func lastToolPassedWidgetLint(msgs []provider.Message) bool {
-	toolIdx := -1
+type toolCallInfo struct {
+	name string
+	args json.RawMessage
+}
+
+type toolBatchEntry struct {
+	callName string
+	callArgs json.RawMessage
+	result   provider.ToolResultBlock
+}
+
+// isRealUserTurnMessage reports whether m is a genuine user-authored turn
+// boundary rather than a purely synthetic <system-*> loop nudge. Daemon turns
+// frequently prepend <system-reminder>...</system-reminder> blocks (date
+// rollover, active todos, running background tasks) ahead of real user text,
+// so we strip all leading system wrapper tags before checking for real content.
+func isRealUserTurnMessage(m provider.Message) bool {
+	if m.Role != provider.RoleUser {
+		return false
+	}
+	if m.Meta["turn_prompt"] == "true" {
+		return true
+	}
+	for _, c := range m.Content {
+		if _, ok := c.(provider.TextBlock); !ok {
+			return true
+		}
+	}
+	text := strings.TrimSpace(extractText(m))
+	for {
+		stripped := false
+		for _, tag := range []string{"<system-reminder>", "<system_prompt>", "<system-warn>"} {
+			closeTag := "</" + tag[1:]
+			if strings.HasPrefix(text, tag) {
+				if endIdx := strings.Index(text, closeTag); endIdx != -1 {
+					text = strings.TrimSpace(text[endIdx+len(closeTag):])
+					stripped = true
+				}
+			}
+		}
+		if !stripped {
+			break
+		}
+	}
+	return text != "" && !strings.HasPrefix(text, "<system-")
+}
+
+func currentTurnStartIdx(msgs []provider.Message) int {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if isRealUserTurnMessage(msgs[i]) {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// latestToolBatchInCurrentTurn returns the most recent completed tool-result
+// batch at the tail of msgs (within the current turn, ignoring trailing
+// <system-*> nudges), along with the index of its triggering assistant message.
+func latestToolBatchInCurrentTurn(msgs []provider.Message) ([]toolBatchEntry, int) {
+	end := -1
 	for i := len(msgs) - 1; i >= 0; i-- {
 		m := msgs[i]
 		if m.Role == provider.RoleTool {
-			toolIdx = i
+			end = i
 			break
 		}
 		if m.Role == provider.RoleAssistant && strings.TrimSpace(extractText(m)) != "" {
-			return false
+			return nil, -1
 		}
-		if m.Role == provider.RoleUser && !strings.HasPrefix(strings.TrimSpace(extractText(m)), "<system-") {
-			return false
+		if isRealUserTurnMessage(m) {
+			return nil, -1
 		}
 	}
-	if toolIdx < 0 {
-		return false
+	if end < 0 {
+		return nil, -1
 	}
-	// Resolve call IDs from the preceding assistant message so non-widget tools
-	// containing "LINT OK:" in file/web text cannot false-trigger the guard.
-	callNames := map[string]string{}
-	for j := toolIdx - 1; j >= 0; j-- {
+	start := end
+	for start > 0 && msgs[start-1].Role == provider.RoleTool {
+		start--
+	}
+	assistantIdx := -1
+	calls := map[string]toolCallInfo{}
+	for j := start - 1; j >= 0; j-- {
 		if msgs[j].Role == provider.RoleAssistant {
+			assistantIdx = j
 			for _, c := range msgs[j].Content {
 				if tc, ok := c.(provider.ToolCallBlock); ok {
-					callNames[tc.ID] = tc.Name
+					calls[tc.ID] = toolCallInfo{name: tc.Name, args: tc.Arguments}
 				}
 			}
 			break
 		}
+		if isRealUserTurnMessage(msgs[j]) {
+			break
+		}
+	}
+	var entries []toolBatchEntry
+	for i := start; i <= end; i++ {
+		for _, c := range msgs[i].Content {
+			if tr, ok := c.(provider.ToolResultBlock); ok {
+				info := calls[tr.CallID]
+				entries = append(entries, toolBatchEntry{
+					callName: info.name,
+					callArgs: info.args,
+					result:   tr,
+				})
+			}
+		}
+	}
+	return entries, assistantIdx
+}
+
+func isWidgetLintToolName(name string) bool {
+	return name == "widget_set" || name == "widget_edit" || name == "widget_lint"
+}
+
+func hasWidgetLintWarnings(text string) bool {
+	return strings.Contains(text, "INTERACTIVE WARNINGS")
+}
+
+func hasPriorWidgetLintOrEditInTurn(msgs []provider.Message, beforeIdx int) bool {
+	if beforeIdx <= 0 {
+		return false
+	}
+	if beforeIdx > len(msgs) {
+		beforeIdx = len(msgs)
+	}
+	turnStart := currentTurnStartIdx(msgs)
+	widgetCallIDs := map[string]bool{}
+	for i := turnStart; i < beforeIdx; i++ {
+		m := msgs[i]
+		switch m.Role {
+		case provider.RoleAssistant:
+			for _, c := range m.Content {
+				if tc, ok := c.(provider.ToolCallBlock); ok && isWidgetLintToolName(tc.Name) {
+					widgetCallIDs[tc.ID] = true
+				}
+			}
+		case provider.RoleTool:
+			for _, c := range m.Content {
+				tr, ok := c.(provider.ToolResultBlock)
+				if !ok || tr.IsError || !widgetCallIDs[tr.CallID] {
+					continue
+				}
+				hasLintOK := false
+				hasLintFailed := false
+				for _, inner := range tr.Content {
+					tb, ok := inner.(provider.TextBlock)
+					if !ok {
+						continue
+					}
+					if strings.Contains(tb.Text, "LINT FAILED") {
+						hasLintFailed = true
+					}
+					if strings.Contains(tb.Text, "LINT OK") {
+						hasLintOK = true
+					}
+				}
+				if hasLintOK && !hasLintFailed {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isWidgetWorkSkillName(name string) bool {
+	s := strings.ToLower(strings.TrimSpace(name))
+	if strings.HasPrefix(s, "genui_") || strings.HasPrefix(s, "generative_ui") {
+		return true
+	}
+	switch s {
+	case "mnemonist", "graphology", "talisman", "obliterator", "pandemonium":
+		return true
+	}
+	return false
+}
+
+func extractSkillNameFromEntry(e toolBatchEntry) string {
+	if len(e.callArgs) > 0 {
+		var parsed struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(e.callArgs, &parsed); err == nil && strings.TrimSpace(parsed.Name) != "" {
+			return parsed.Name
+		}
+	}
+	if m, ok := e.result.Details.(map[string]any); ok {
+		if s, _ := m["skill"].(string); strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func lastToolPassedWidgetLint(msgs []provider.Message) bool {
+	entries, assistantIdx := latestToolBatchInCurrentTurn(msgs)
+	if len(entries) == 0 {
+		return false
 	}
 	sawLintOK := false
-	for _, c := range msgs[toolIdx].Content {
-		tr, ok := c.(provider.ToolResultBlock)
-		if !ok {
-			continue
-		}
-		if tr.IsError {
+	sawWarnings := false
+	for _, e := range entries {
+		if e.result.IsError {
 			return false
 		}
-		name := callNames[tr.CallID]
-		isWidgetLintTool := name == "widget_set" || name == "widget_edit" || name == "widget_lint"
-		for _, inner := range tr.Content {
+		isWidgetLintTool := isWidgetLintToolName(e.callName)
+		for _, inner := range e.result.Content {
 			tb, ok := inner.(provider.TextBlock)
 			if !ok {
 				continue
 			}
-			if strings.Contains(tb.Text, "LINT FAILED:") {
+			if strings.Contains(tb.Text, "LINT FAILED") {
 				return false
 			}
-			if isWidgetLintTool && strings.Contains(tb.Text, "LINT OK:") {
+			if isWidgetLintTool && strings.Contains(tb.Text, "LINT OK") {
 				sawLintOK = true
+				if hasWidgetLintWarnings(tb.Text) {
+					sawWarnings = true
+				}
 			}
 		}
 	}
-	return sawLintOK
+	if !sawLintOK {
+		return false
+	}
+	if !sawWarnings {
+		return true
+	}
+	// Interactive warnings were reported on an otherwise passing lint.
+	// Allow at most ONE repair pass in this turn: lock immediately once a prior
+	// widget lint/set/edit already ran earlier in this turn so no polish loops
+	// can ever happen.
+	return hasPriorWidgetLintOrEditInTurn(msgs, assistantIdx)
+}
+
+func lastToolIsWidgetRepairStep(msgs []provider.Message) bool {
+	if lastToolPassedWidgetLint(msgs) {
+		return false
+	}
+	entries, _ := latestToolBatchInCurrentTurn(msgs)
+	if len(entries) == 0 {
+		return false
+	}
+	for _, e := range entries {
+		if e.callName == "widget_read" && !e.result.IsError {
+			return true
+		}
+		isWidgetLint := isWidgetLintToolName(e.callName)
+		if isWidgetLint && e.result.IsError {
+			return true
+		}
+		for _, inner := range e.result.Content {
+			tb, ok := inner.(provider.TextBlock)
+			if !ok {
+				continue
+			}
+			if isWidgetLint && (strings.Contains(tb.Text, "LINT FAILED") || hasWidgetLintWarnings(tb.Text)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func lastToolIsWidgetWorkStep(msgs []provider.Message) bool {
+	// Once a widget passed clean lint (or exhausted its 1 repair pass), the
+	// next step is a fast final-reply step rather than widget authoring.
+	if lastToolPassedWidgetLint(msgs) {
+		return false
+	}
+	entries, _ := latestToolBatchInCurrentTurn(msgs)
+	if len(entries) == 0 {
+		return false
+	}
+	for _, e := range entries {
+		if e.callName == "use_skill" && !e.result.IsError {
+			if isWidgetWorkSkillName(extractSkillNameFromEntry(e)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func buildPostWidgetLintReplyReminder() string {
 	return "<system-reminder>\n" +
 		"Your widget ALREADY compiled and passed live render LINT OK in the previous step.\n" +
 		"Stop reasoning and DO NOT call widget_set, widget_edit, widget_read, or widget_lint again in this turn.\n" +
-		"Reply immediately to the user with the generative_ui fence (widget_id:, placeholder:, and optional state:) at the very top of your reply, followed by a concise controls/summary note.\n" +
+		"Reply immediately to the user starting on line 1 with a triple-backtick fenced block (BOTH opening ```generative_ui and closing ``` are REQUIRED so the widget mounts live):\n" +
+		"```generative_ui\n" +
+		"widget_id: <your_widget_id>\n" +
+		"placeholder: <3-8 word label>\n" +
+		"state: <optional JSON object>\n" +
+		"```\n" +
+		"Follow the fence with a concise controls/summary note.\n" +
 		"</system-reminder>"
 }
 
@@ -378,15 +626,15 @@ func buildThinkingHandoffReminder(notes string, talkMode bool, completionTool st
 	}
 	if talkMode && justPassedWidgetLint {
 		b.WriteString("Your widget ALREADY compiled and passed live render LINT OK in the previous step. Stop reasoning and DO NOT call widget_set, widget_edit, widget_read, or widget_lint again in this turn.\n")
-		b.WriteString("Reply directly to the user RIGHT NOW with the generative_ui fence at the top of your reply and a concise controls/summary note.\n")
+		b.WriteString("Reply directly to the user RIGHT NOW starting on line 1 with a triple-backtick fenced block (BOTH opening ```generative_ui and closing ``` are REQUIRED):\n```generative_ui\nwidget_id: <your_widget_id>\nplaceholder: <3-8 word label>\nstate: <optional JSON object>\n```\nFollowed by a concise controls/summary note.\n")
 	} else if talkMode {
 		if attempt < maxThinkingHandoffsPerStep {
 			b.WriteString("You have finished upfront planning for this step (key design notes preserved below). Stop reasoning and execute your concrete next action IMMEDIATELY:\n")
 		}
 		b.WriteString("- If you still need a domain craft subskill, call use_skill right now.\n")
-		b.WriteString("- If calling widget_set, ship ONE clean, complete, high-craft widget (~180-380 lines for tools/visualizers/dashboards, ~240-440 lines for 3D/RPG games; zero bloated boilerplate).\n")
-		b.WriteString("- Resolve CSS variables via getComputedStyle(document.documentElement) before passing colors to Canvas 2D or Chart.js, and use `import type` for TypeScript-only types like CSSProperties.\n")
-		b.WriteString("- Once a widget passes LINT OK, do NOT call widget_set or widget_edit again — reply immediately to the user with the generative_ui fence at the top.\n")
+		b.WriteString("- If calling widget_set, ship ONE clean, complete, high-craft widget (~180-380 lines for tools/visualizers/dashboards, ~240-440 lines for 3D/RPG games; zero bloated boilerplate). Prefer built-in helpers from \"indirect/kit\".\n")
+		b.WriteString("- Resolve CSS variables via cssVar/getComputedStyle before passing colors to Canvas 2D or Chart.js, and use `import type` for TypeScript-only types like CSSProperties.\n")
+		b.WriteString("- Once a widget passes clean LINT OK, do NOT call widget_set or widget_edit again — reply immediately to the user with the generative_ui fence at the top. If lint reports INTERACTIVE WARNINGS, fix them in ONE targeted widget_edit call, then reply.\n")
 		b.WriteString("- Otherwise call the next tool (widget_edit, web_search, fetch_url) or write your final answer directly to the user.\n")
 	} else if completionTool != "" {
 		if attempt < maxThinkingHandoffsPerStep {
@@ -2141,6 +2389,12 @@ func (a *Agent) thinkingHandoffThresholdLocked() time.Duration {
 		return a.ThinkingHandoffAfter
 	}
 	if a.TalkMode {
+		if lastToolIsWidgetRepairStep(a.messages) {
+			return DefaultTalkRepairThinkingHandoffAfter
+		}
+		if lastToolIsWidgetWorkStep(a.messages) {
+			return DefaultTalkWidgetThinkingHandoffAfter
+		}
 		return DefaultTalkThinkingHandoffAfter
 	}
 	return 0
@@ -2149,6 +2403,14 @@ func (a *Agent) thinkingHandoffThresholdLocked() time.Duration {
 func (a *Agent) thinkingHandoffMinCharsLocked() int {
 	if a.ThinkingHandoffMinChars > 0 {
 		return a.ThinkingHandoffMinChars
+	}
+	if a.TalkMode {
+		if lastToolIsWidgetRepairStep(a.messages) {
+			return DefaultTalkRepairThinkingHandoffMinChars
+		}
+		if lastToolIsWidgetWorkStep(a.messages) {
+			return DefaultTalkWidgetThinkingHandoffMinChars
+		}
 	}
 	return DefaultTalkThinkingHandoffMinChars
 }
@@ -2328,7 +2590,7 @@ streamLoop:
 				if ov.handoffAttempt >= maxThinkingHandoffsPerStep {
 					hardAfter := hardSafetyHandoffAfter(handoffAfter)
 					hardMinChars := hardSafetyHandoffMinChars(handoffMinChars)
-					hardCeilingChars := max(24000, handoffMinChars*6)
+					hardCeilingChars := max(24000, min(48000, handoffMinChars*6))
 					if (elapsed >= hardAfter && rLen >= hardMinChars) || rLen >= hardCeilingChars {
 						exhaustedErr = fmt.Errorf("%w (streamed %d reasoning chars over %s)", ErrThinkingHandoffExhausted, rLen, elapsed.Round(time.Second))
 						cancelReq()
@@ -2340,8 +2602,8 @@ streamLoop:
 					}
 				} else if ov.forceReasoning && ov.reasoningValue == "" {
 					after := forcedOffHandoffAfter(handoffAfter)
-					minChars := max(1, handoffMinChars/2)
-					maxForcedOffChars := max(8000, handoffMinChars*2)
+					minChars := min(DefaultTalkThinkingHandoffMinChars/2, max(1, handoffMinChars/2))
+					maxForcedOffChars := max(8000, min(12000, handoffMinChars*2))
 					if (elapsed >= after && rLen >= minChars) || rLen >= maxForcedOffChars {
 						handoffErr = &thinkingHandoffError{
 							Reasoning: reasoningBuf.String(),

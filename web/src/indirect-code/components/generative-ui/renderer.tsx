@@ -340,6 +340,7 @@ export function GenerativeUiWidget(props: {
           clearFrameLoadGraceTimer();
           setFinalEl(null);
           setFrameReady(false);
+          frameMountedAt = 0;
           hasFrameInteracted = false;
           lastFrameInteractionAt = 0;
         }
@@ -356,6 +357,7 @@ export function GenerativeUiWidget(props: {
       // any in-flight AI stream owned by the dying frame immediately.
       clearFrameLoadGraceTimer();
       aiController.abort();
+      frameMountedAt = finalUrl() ? Date.now() : 0;
       hasFrameInteracted = false;
       lastFrameInteractionAt = 0;
       setFrameReady(false);
@@ -502,8 +504,8 @@ export function GenerativeUiWidget(props: {
     void finalize();
   };
 
-  /** Dedupe key for publish: identical theme+state+source never re-POSTs. */
-  const widgetKey = () => `${theme()}\u0000${stateJSON()}\u0000${source()}`;
+  /** Dedupe key for publish: identical state+source never re-POSTs (theme/accent update live via postGuTheme). */
+  const widgetKey = () => `${stateJSON()}\u0000${source()}`;
 
   // ---- final widget ----
   const publisher = createWidgetPublishController({
@@ -516,7 +518,7 @@ export function GenerativeUiWidget(props: {
         method: "POST",
         headers: { "content-type": "application/json", ...authHeaders() },
         body: JSON.stringify({
-          theme: theme(),
+          theme: untrack(theme),
           accent: untrack(accent),
           jsx: source(),
           stateJSON: stateJSON(),
@@ -568,8 +570,8 @@ export function GenerativeUiWidget(props: {
 
   createEffect(
     on(
-      () => [source(), stateJSON(), theme(), streaming(), republishSeq(), fetchingSource()] as const,
-      ([src, , , stillStreaming, , stillFetching]) => {
+      () => [source(), stateJSON(), streaming(), republishSeq(), fetchingSource()] as const,
+      ([src, , stillStreaming, , stillFetching]) => {
         if (stillStreaming || stillFetching) return;
         if (!src) {
           publisher.invalidate();
@@ -912,10 +914,7 @@ export function GenerativeUiWidget(props: {
           title="Interactive widget"
           src={finalUrl()}
           onLoad={() => {
-            aiController.abort();
-            frameMountedAt = Date.now();
-            lastFrameInteractionAt = 0;
-            hasFrameInteracted = false;
+            if (frameMountedAt === 0) frameMountedAt = Date.now();
             syncFrameAppearance();
             armFrameLoadGraceTimer();
           }}
@@ -936,7 +935,7 @@ export function GenerativeUiWidget(props: {
           class={
             isExpanded
               ? "block min-h-0 w-full flex-1 border-0 bg-surface"
-              : "block w-full border-0 bg-surface transition-[height] duration-200 ease-out motion-reduce:transition-none"
+              : "block w-full border-0 bg-surface"
           }
           style={
             isExpanded

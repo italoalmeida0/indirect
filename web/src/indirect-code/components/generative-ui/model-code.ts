@@ -62,6 +62,7 @@
 import { parse, tokenizer, type Node } from "acorn";
 import * as walk from "acorn-walk";
 import MagicString from "magic-string";
+import { KIT_EXPORTS, KIT_MODULE_SPECIFIER } from "./kit";
 
 // Loose ESTree shapes: acorn's Node union covers standard syntax, but the
 // audit inspects arbitrary node fields generically.
@@ -221,6 +222,7 @@ function memberLinkSequence(
 const GLOBAL_ROOTS = new Set([
   "window", "document", "globalThis", "self", "top", "parent", "frames",
   "location", "navigator", "history", "Object",
+  "React", "ReactDOM", "ReactDOMClient",
 ]);
 /** Window-family globals: `window.self.top` only spells the same window. */
 const WINDOW_ROOTS = new Set(["window", "globalThis", "self", "top", "parent", "frames"]);
@@ -236,6 +238,7 @@ const WINDOW_ROOTS = new Set(["window", "globalThis", "self", "top", "parent", "
 const BARE_GLOBAL_ROOTS = new Set([
   "window", "globalThis", "self", "top", "parent", "frames",
   "document", "location", "history", "navigator", "Object",
+  "React", "ReactDOM", "ReactDOMClient",
 ]);
 
 /** An unshadowed global-object root: GLOBAL_ROOTS or the `Reflect` namespace. */
@@ -279,13 +282,13 @@ const FORBIDDEN_IDENTIFIERS = new Set(["Reflect", ...FORBIDDEN_IDENT_CALLS]);
 /** Member call tails that are forbidden on any receiver. */
 const FORBIDDEN_ANY_RECEIVER_CALLS = new Set([
   "insertAdjacentHTML",
-  // Network primitives — bare `fetch(` is in FORBIDDEN_IDENT_CALLS, but the
-  // same calls through a receiver (`window.fetch`, `globalThis.fetch`) must
-  // not slip past the audit either.
-  "fetch", "XMLHttpRequest", "WebSocket", "EventSource",
-  // Dynamic code and beacon exfiltration through any receiver
-  // (`dv.eval`, `navigator.sendBeacon` behind an alias).
-  "eval", "Function", "sendBeacon",
+  // Network, dynamic-eval & beacon primitives: calls like `x.fetch(...)` /
+  // `x.eval(...)` are blocked on ANY receiver so aliased/walk-back windows can
+  // never invoke them, while non-call property READS (`move.eval.toFixed(2)`,
+  // `a.eval - b.eval`, `metrics.fetch`) stay allowed on plain data objects.
+  "fetch", "eval",
+  "XMLHttpRequest", "WebSocket", "EventSource",
+  "Function", "sendBeacon",
 ]);
 /**
  * Prototype-chain escape hatches: `f.constructor("code")()` rebuilds
@@ -294,22 +297,23 @@ const FORBIDDEN_ANY_RECEIVER_CALLS = new Set([
  * any receiver (reads included). Widgets never need them.
  *
  * `ownerDocument` / `defaultView` walk any node (or `document.body`) back to
- * the real document/window, `insertAdjacentHTML` / `sendBeacon` are an HTML
- * sink and an exfiltration channel even when PLUCKED as values
- * (`const f = el.insertAdjacentHTML`), and every network / dynamic-code /
- * reflection primitive is named here too: an ALIAS keeps the object but
- * loses the global root (`const w = document.body[k]; w.fetch(...)`), so
- * the property NAME is the last evidence the audit has. None has a
- * legitimate widget use, so the read itself is forbidden at any chain
- * depth.
+ * the real document/window, `insertAdjacentHTML` / `sendBeacon` / `fetch` /
+ * `eval` are network/sink/code-execution capabilities even when PLUCKED as
+ * values (`const f = w.fetch; f(...)`, `w.eval.call(...)`), and constructors
+ * / namespaces like `XMLHttpRequest` / `WebSocket` / `Function` / `Reflect`
+ * are forbidden on any receiver. Only a strictly non-callable, non-computed
+ * `.eval` read in a primitive consumer position (e.g. `move.eval.toFixed(2)`,
+ * `a.eval - b.eval`) is exempted on non-global, non-DOM, non-tainted receivers
+ * (see `isSafePrimitiveEvalRead`).
  */
 const FORBIDDEN_MEMBER_PROPS = new Set([
   "constructor", "__proto__", "prototype",
   "ownerDocument", "defaultView",
   "insertAdjacentHTML", "sendBeacon",
-  "fetch", "XMLHttpRequest", "WebSocket", "EventSource",
+  "fetch", "eval",
+  "XMLHttpRequest", "WebSocket", "EventSource",
   "Worker", "SharedWorker", "BroadcastChannel",
-  "eval", "Function", "Reflect",
+  "Function", "Reflect",
 ]);
 /**
  * Reflection primitives that rebuild the same escapes. They are forbidden
@@ -406,6 +410,7 @@ const PROTECTED_PATTERN_KEYS = new Set([
   "indexedDB", "caches", "cookieStore", "cookie", "domain",
   "innerHTML", "outerHTML", "insertAdjacentHTML", "srcdoc",
   "write", "writeln", "setAttribute", "sendBeacon", "assign", "Object",
+  "Math", "Number", "String", "parseFloat", "parseInt",
 ]);
 
 /**
@@ -424,6 +429,7 @@ const RESOLVABLE_SPECIFIERS = new Set([
   "react/jsx-dev-runtime",
   "react-dom",
   "react-dom/client",
+  "indirect/kit",
   "d3",
   "gsap",
   "chart",
@@ -470,9 +476,12 @@ export const REACT_SHIM_EXPORTS = new Set([
   "Component",
   "PureComponent",
   "Fragment",
+  "Suspense",
+  "StrictMode",
   "createElement",
   "cloneElement",
   "createContext",
+  "createRef",
   "isValidElement",
   "forwardRef",
   "memo",
@@ -480,6 +489,7 @@ export const REACT_SHIM_EXPORTS = new Set([
   "useReducer",
   "useEffect",
   "useLayoutEffect",
+  "useInsertionEffect",
   "useMemo",
   "useCallback",
   "useRef",
@@ -499,6 +509,7 @@ export const REACT_SHIM_EXPORTS = new Set([
   "render",
   "unmountComponentAtNode",
   "createPortal",
+  "flushSync",
 ]);
 
 /** URL literals allowed for module specifiers: the one vetted lib CDN. */
@@ -511,13 +522,315 @@ function isJavascriptUrl(v: AnyNode | null | undefined): boolean {
   return value !== null && /^\s*javascript:/i.test(value);
 }
 
-/** True when any static link of a member chain names a prototype escape. */
-function hasForbiddenMemberProp(node: AnyNode | null | undefined): boolean {
+const SAFE_EVAL_BINARY_OPS = new Set([
+  "+", "-", "*", "/", "%", "**",
+  "<", "<=", ">", ">=",
+  "==", "!=", "===", "!==",
+  "&", "|", "^", "<<", ">>", ">>>",
+]);
+const SAFE_EVAL_UNARY_OPS = new Set(["+", "-", "!", "typeof", "~"]);
+const SAFE_EVAL_FORMAT_METHODS = new Set([
+  "toFixed",
+  "toPrecision",
+  "toExponential",
+  "toLocaleString",
+  "toString",
+]);
+
+/** True when `memNode` (or an enclosing member/destructuring chain) is a write/delete target. */
+function isMemberChainWriteTarget(memNode: AnyNode, ancestors: AnyNode[]): boolean {
+  let idx = ancestors.lastIndexOf(memNode);
+  if (idx < 0) return true;
+  while (idx > 0) {
+    const cur = ancestors[idx];
+    const parent = ancestors[idx - 1];
+    if (
+      (parent.type === "MemberExpression" && parent.object === cur) ||
+      (parent.type === "ChainExpression" && parent.expression === cur) ||
+      (parent.type === "AssignmentPattern" && parent.left === cur) ||
+      parent.type === "ArrayPattern" ||
+      parent.type === "ObjectPattern" ||
+      (parent.type === "Property" && parent.value === cur && idx >= 2 && ancestors[idx - 2]?.type === "ObjectPattern") ||
+      (parent.type === "RestElement" && parent.argument === cur)
+    ) {
+      idx--;
+      continue;
+    }
+    if (parent.type === "AssignmentExpression" && parent.left === cur) return true;
+    if (parent.type === "UpdateExpression" && parent.argument === cur) return true;
+    if (parent.type === "UnaryExpression" && parent.operator === "delete" && parent.argument === cur) return true;
+    if ((parent.type === "ForInStatement" || parent.type === "ForOfStatement") && parent.left === cur) return true;
+    break;
+  }
+  return false;
+}
+
+/** True when `name` resolves to a default import from one of the React shim modules. */
+function isReactShimDefaultImport(name: string | null | undefined, ancestors?: AnyNode[]): boolean {
+  if (!name || !ancestors || ancestors.length === 0) return false;
+  const program = ancestors[0];
+  if (!program || program.type !== "Program") return false;
+  if (bindingScopeFor(name, ancestors) !== program) return false;
+  for (const stmt of program.body || []) {
+    if (stmt.type !== "ImportDeclaration") continue;
+    if (!REACT_SHIM_SPECIFIERS.has(String(stmt.source?.value ?? ""))) continue;
+    for (const spec of stmt.specifiers || []) {
+      if (
+        (spec.type === "ImportDefaultSpecifier" ||
+          (spec.type === "ImportSpecifier" && moduleExportName(spec.imported) === "default")) &&
+        spec.local?.name === name
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * True when an expression reading `.eval` is consumed ONLY in a strictly
+ * non-callable primitive context (un-hijackable JS syntax/operators: arithmetic,
+ * comparison, unary ops, untagged template interpolation, safe formatting
+ * methods `.toFixed`/`.toPrecision`/`.toExponential`/`.toLocaleString`/
+ * `.toString`, boolean tests, conditional/logical branches whose own parent is
+ * safe, or a single non-reassigned non-exported `const` binding whose every
+ * reference is safe). Global functions (`Math.*`, `Number.*`, `parseInt`,
+ * `React.createElement`) are intentionally excluded so mutable globals or
+ * element objects (`el.props.children`) can never receive or invoke `w.eval`.
+ */
+function isSafePrimitiveEvalConsumer(exprNode: AnyNode, ancestors: AnyNode[], depth = 0): boolean {
+  if (depth > 8) return false;
+  const enc = enclosingOf(exprNode, ancestors);
+  if (!enc) return false;
+  const { holder, top, parent } = enc;
+  const holderIdx = ancestors.lastIndexOf(holder);
+  if (holderIdx < 0) return false;
+  const holderAncestors = ancestors.slice(0, holderIdx + 1);
+
+  if (
+    holder.type === "BinaryExpression" &&
+    SAFE_EVAL_BINARY_OPS.has(holder.operator) &&
+    (holder.left === top || holder.right === top)
+  ) {
+    return true;
+  }
+
+  if (
+    holder.type === "UnaryExpression" &&
+    SAFE_EVAL_UNARY_OPS.has(holder.operator) &&
+    holder.argument === top
+  ) {
+    return true;
+  }
+
+  if (
+    holder.type === "TemplateLiteral" &&
+    parent?.type !== "TaggedTemplateExpression" &&
+    (holder.expressions || []).includes(top)
+  ) {
+    return true;
+  }
+
+  if (
+    (holder.type === "IfStatement" ||
+      holder.type === "WhileStatement" ||
+      holder.type === "DoWhileStatement" ||
+      holder.type === "ForStatement" ||
+      holder.type === "ConditionalExpression") &&
+    holder.test === top
+  ) {
+    return true;
+  }
+
+  if (holder.type === "LogicalExpression" && holder.operator === "&&" && holder.left === top) {
+    return true;
+  }
+
+  if (
+    (holder.type === "ConditionalExpression" && (holder.consequent === top || holder.alternate === top)) ||
+    (holder.type === "LogicalExpression" && (holder.left === top || holder.right === top))
+  ) {
+    return isSafePrimitiveEvalConsumer(holder, holderAncestors, depth + 1);
+  }
+
+  if (holder.type === "MemberExpression" && holder.object === top && !holder.computed) {
+    const method = propName(holder.property, false);
+    if (method && SAFE_EVAL_FORMAT_METHODS.has(method)) {
+      const callEnc = enclosingOf(holder, holderAncestors);
+      if (callEnc && callEnc.holder.type === "CallExpression" && callEnc.holder.callee === callEnc.top) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (
+    holder.type === "VariableDeclarator" &&
+    holder.init === top &&
+    holder.id?.type === "Identifier" &&
+    parent?.type === "VariableDeclaration" &&
+    parent.kind === "const"
+  ) {
+    const declIdx = holderIdx - 1;
+    const declParent = declIdx > 0 ? ancestors[declIdx - 1] : null;
+    if (declParent?.type === "ExportNamedDeclaration") return false;
+
+    const bindingName: string = holder.id.name;
+    const scope = bindingScopeOf(holderAncestors, false);
+    if (!scope) return false;
+    const scopeIdx = holderAncestors.lastIndexOf(scope);
+    if (scopeIdx < 0) return false;
+    const enclosingNode = scopeIdx > 0 ? holderAncestors[scopeIdx - 1] : null;
+    const varScope: AnyNode | null = VAR_SCOPE_TYPES.has(scope.type)
+      ? scope
+      : scope.type === "BlockStatement" &&
+          enclosingNode &&
+          VAR_SCOPE_TYPES.has(enclosingNode.type) &&
+          enclosingNode.body === scope
+        ? enclosingNode
+        : null;
+    if (varScope && Array.isArray(varScope.params)) {
+      const paramNames = new Set<string>();
+      for (const p of varScope.params) addBindingNames(p, paramNames);
+      if (paramNames.has(bindingName)) return false;
+    }
+    const walkRoot = varScope ?? scope;
+    const walkOuter =
+      varScope && varScope !== scope ? holderAncestors.slice(0, scopeIdx - 1) : holderAncestors.slice(0, scopeIdx);
+    const matchesTargetScope = (s: AnyNode | null): boolean =>
+      s !== null && (s === scope || (varScope !== null && s === varScope));
+
+    let safe = true;
+    try {
+      walk.ancestor(walkRoot, {
+        VariableDeclarator(n: AnyNode, innerAnc: AnyNode[]) {
+          if (!safe || n === holder) return;
+          const full = [...walkOuter, ...innerAnc];
+          const bound = new Set<string>();
+          addBindingNames(n.id, bound);
+          if (!bound.has(bindingName)) return;
+          const dScope = bindingScopeOf(full, isInVarDeclaration(full));
+          if (matchesTargetScope(dScope)) safe = false;
+        },
+        FunctionDeclaration(n: AnyNode, innerAnc: AnyNode[]) {
+          if (!safe || n.id?.name !== bindingName) return;
+          const pScope = innerAnc.length >= 2 ? innerAnc[innerAnc.length - 2] : null;
+          if (
+            pScope === scope ||
+            (pScope?.type === "ExportNamedDeclaration" && innerAnc[innerAnc.length - 3] === scope)
+          ) {
+            safe = false;
+          }
+        },
+        ClassDeclaration(n: AnyNode, innerAnc: AnyNode[]) {
+          if (!safe || n.id?.name !== bindingName) return;
+          const pScope = innerAnc.length >= 2 ? innerAnc[innerAnc.length - 2] : null;
+          if (
+            pScope === scope ||
+            (pScope?.type === "ExportNamedDeclaration" && innerAnc[innerAnc.length - 3] === scope)
+          ) {
+            safe = false;
+          }
+        },
+        ExportNamedDeclaration(n: AnyNode, innerAnc: AnyNode[]) {
+          if (!safe || n.source || !Array.isArray(n.specifiers)) return;
+          const full = [...walkOuter, ...innerAnc];
+          for (const spec of n.specifiers) {
+            if (spec.local?.name === bindingName && matchesTargetScope(bindingScopeFor(bindingName, full))) {
+              safe = false;
+            }
+          }
+        },
+        AssignmentExpression(n: AnyNode, innerAnc: AnyNode[]) {
+          if (!safe) return;
+          const full = [...walkOuter, ...innerAnc];
+          const bound = new Set<string>();
+          addBindingNames(n.left, bound);
+          if (bound.has(bindingName) && matchesTargetScope(bindingScopeFor(bindingName, full))) safe = false;
+        },
+        UpdateExpression(n: AnyNode, innerAnc: AnyNode[]) {
+          if (!safe) return;
+          if (n.argument?.type === "Identifier" && n.argument.name === bindingName) {
+            const full = [...walkOuter, ...innerAnc];
+            if (matchesTargetScope(bindingScopeFor(bindingName, full))) safe = false;
+          }
+        },
+        ForInStatement(n: AnyNode, innerAnc: AnyNode[]) {
+          if (!safe || !n.left || n.left.type === "VariableDeclaration") return;
+          const full = [...walkOuter, ...innerAnc];
+          const bound = new Set<string>();
+          addBindingNames(n.left, bound);
+          if (bound.has(bindingName) && matchesTargetScope(bindingScopeFor(bindingName, full))) safe = false;
+        },
+        ForOfStatement(n: AnyNode, innerAnc: AnyNode[]) {
+          if (!safe || !n.left || n.left.type === "VariableDeclaration") return;
+          const full = [...walkOuter, ...innerAnc];
+          const bound = new Set<string>();
+          addBindingNames(n.left, bound);
+          if (bound.has(bindingName) && matchesTargetScope(bindingScopeFor(bindingName, full))) safe = false;
+        },
+        Identifier(id: AnyNode, innerAnc: AnyNode[]) {
+          if (!safe || id.name !== bindingName) return;
+          const full = [...walkOuter, ...innerAnc];
+          if (!isIdentifierReference(id, full)) return;
+          if (!matchesTargetScope(bindingScopeFor(bindingName, full))) return;
+          if (!isSafePrimitiveEvalConsumer(id, full, depth + 1)) safe = false;
+        },
+      });
+    } catch {
+      return false;
+    }
+    return safe;
+  }
+
+  return false;
+}
+
+/** True when `node` is a strictly non-callable, non-computed `.eval` read on a safe non-global/non-DOM receiver. */
+function isSafePrimitiveEvalRead(
+  node: AnyNode,
+  ancestors: AnyNode[],
+  domBindings?: Map<string, Set<AnyNode>>,
+): boolean {
+  if (!node || node.type !== "MemberExpression" || node.computed) return false;
+  if (propName(node.property, false) !== "eval") return false;
+  const root = rootIdentifier(node);
+  if (isUnboundGlobalRoot(root, ancestors) || isReactShimDefaultImport(root, ancestors)) return false;
+  if (isUnboundDocumentRef(node.object, ancestors) || isDomNodeExpr(node.object, ancestors, domBindings)) return false;
+  if (isMemberChainWriteTarget(node, ancestors)) return false;
+  return isSafePrimitiveEvalConsumer(node, ancestors, 0);
+}
+
+/** True when any static link of a member chain names a forbidden capability or prototype escape. */
+function hasForbiddenMemberProp(
+  node: AnyNode | null | undefined,
+  ancestors?: AnyNode[],
+  domBindings?: Map<string, Set<AnyNode>>,
+  allowSafeEval = false,
+): boolean {
   let cur: AnyNode = node;
+  const extraAnc: AnyNode[] = [];
   while (cur && cur.type === "MemberExpression") {
     const p = propName(cur.property, cur.computed);
-    if (p && FORBIDDEN_MEMBER_PROPS.has(p)) return true;
+    if (p && FORBIDDEN_MEMBER_PROPS.has(p)) {
+      if (
+        allowSafeEval &&
+        p === "eval" &&
+        !cur.computed &&
+        ancestors &&
+        isSafePrimitiveEvalRead(cur, extraAnc.length ? [...ancestors, ...extraAnc] : ancestors, domBindings)
+      ) {
+        // Safe non-callable primitive `.eval` read (e.g. `move.eval.toFixed(2)`).
+      } else {
+        return true;
+      }
+    }
     cur = cur.object;
+    while (cur && cur.type === "ChainExpression") {
+      extraAnc.push(cur);
+      cur = cur.expression;
+    }
+    if (cur) extraAnc.push(cur);
   }
   return false;
 }
@@ -527,11 +840,14 @@ function isForbiddenMemberWrite(node: AnyNode, right?: AnyNode, ancestors?: AnyN
   const last = propName(node.property, node.computed);
   if (last === "innerHTML" || last === "outerHTML") return true;
   if (last === "location") return true; // navigation sink: frame.location = ...
+  if (last === "React" || last === "ReactDOM" || last === "ReactDOMClient") return true;
   if (last && URL_ATTRS.has(last) && isJavascriptUrl(right)) return true; // a.href = "javascript:..."
-  // Any write through an UNSHADOWED global root is pollution: window.React =
-  // 1, document.title = ..., globalThis.x = ... Reads are untouched, and a
-  // local binding of the same name (`function f(window)`) is not a global.
-  if (isUnboundGlobalRoot(rootIdentifier(node), ancestors)) return true;
+  // Any write through an UNSHADOWED global root (or imported React default
+  // binding) is pollution: window.React = 1, React.useCallback = ...,
+  // document.title = ..., globalThis.x = ... Reads are untouched, and a local
+  // binding of the same name (`function f(window)`) is not a global.
+  const root = rootIdentifier(node);
+  if (isUnboundGlobalRoot(root, ancestors) || isReactShimDefaultImport(root, ancestors)) return true;
   return hasForbiddenMemberProp(node);
 }
 
@@ -597,6 +913,836 @@ function isInOperatorProbe(node: AnyNode, ancestors?: AnyNode[]): boolean {
 }
 
 /**
+ * True when the expression is the RHS of `instanceof` (`x instanceof Object`).
+ * `instanceof` yields only a boolean and never hands over the constructor.
+ */
+function isInstanceofRhs(node: AnyNode, ancestors?: AnyNode[]): boolean {
+  const enc = enclosingOf(node, ancestors);
+  return (
+    !!enc &&
+    enc.holder.type === "BinaryExpression" &&
+    enc.holder.operator === "instanceof" &&
+    enc.holder.right === enc.top
+  );
+}
+
+const EQUALITY_OPS = new Set(["===", "!==", "==", "!="]);
+const READONLY_EQUALITY_GLOBALS = new Set(["window", "document"]);
+
+/**
+ * True when the expression is an operand of an equality comparison
+ * (`e.target === document`, `target === window`). Equality yields only a
+ * boolean and never aliases or mutates the global object.
+ */
+function isEqualityOperand(node: AnyNode, ancestors?: AnyNode[]): boolean {
+  const enc = enclosingOf(node, ancestors);
+  return (
+    !!enc &&
+    enc.holder.type === "BinaryExpression" &&
+    EQUALITY_OPS.has(enc.holder.operator) &&
+    (enc.holder.left === enc.top || enc.holder.right === enc.top)
+  );
+}
+
+/**
+ * DOM node properties and methods whose return value is a live DOM node or
+ * DOM collection (e.g. `document.body`, `document.createElement("div")`).
+ * Opaque dynamic computed reads (`el[dynamicKey]`) on expressions or local
+ * bindings derived from these can spell `ownerDocument`/`defaultView` and walk
+ * back to `window`, so they are blocked just like direct global lookups.
+ */
+const DOM_NODE_PROPS = new Set([
+  "body", "documentElement", "head", "activeElement", "scrollingElement",
+  "fullscreenElement", "pointerLockElement", "currentScript", "rootElement",
+  "firstChild", "lastChild", "firstElementChild", "lastElementChild",
+  "parentNode", "parentElement", "nextSibling", "previousSibling",
+  "nextElementSibling", "previousElementSibling", "offsetParent",
+  "shadowRoot", "contentDocument", "contentWindow", "frameElement",
+  "children", "childNodes", "forms", "images", "links", "scripts", "all",
+]);
+
+const DOM_NODE_METHODS = new Set([
+  "createElement", "createElementNS", "createTextNode", "createDocumentFragment",
+  "createComment", "createProcessingInstruction", "createAttribute", "createRange",
+  "createTreeWalker", "createNodeIterator",
+  "querySelector", "querySelectorAll",
+  "getElementById", "getElementsByClassName", "getElementsByTagName",
+  "getElementsByTagNameNS", "getElementsByName",
+  "elementFromPoint", "elementsFromPoint",
+  "importNode", "adoptNode", "cloneNode", "closest",
+  "appendChild", "insertBefore", "replaceChild", "removeChild", "getRootNode",
+]);
+
+/** True when a MemberExpression has a non-numeric dynamic computed property (`obj[k]`). */
+function isNonNumericDynamicProp(node: AnyNode | null | undefined): boolean {
+  if (!node || node.type !== "MemberExpression" || !node.computed) return false;
+  if (propName(node.property, node.computed) !== null) return false;
+  if (node.property?.type === "Literal" && typeof node.property.value === "number") return false;
+  return true;
+}
+
+/** True when `node` refers directly to unbound `document` or `window.document`. */
+function isUnboundDocumentRef(node: AnyNode | null | undefined, ancestors?: AnyNode[]): boolean {
+  const cur = unwrapValue(node);
+  if (!cur) return false;
+  if (cur.type === "Identifier") {
+    return cur.name === "document" && !isLocallyBound("document", ancestors);
+  }
+  if (cur.type === "MemberExpression") {
+    const root = rootIdentifier(cur);
+    if (!root || !WINDOW_ROOTS.has(root) || isLocallyBound(root, ancestors)) return false;
+    const props = memberProps(cur);
+    if (!props || props.length === 0) return false;
+    const { first, rest } = globalHead(root, props);
+    return first === "document" && rest.length === 0;
+  }
+  return false;
+}
+
+/** True when `node` evaluates to a DOM node / collection derived from `document`/`window`. */
+function isDomNodeExpr(
+  node: AnyNode | null | undefined,
+  ancestors: AnyNode[] | undefined,
+  domBindings: Map<string, Set<AnyNode>> | undefined,
+): boolean {
+  const cur = unwrapValue(node);
+  if (!cur) return false;
+  if (cur.type === "ConditionalExpression") {
+    return (
+      isDomNodeExpr(cur.consequent, ancestors, domBindings) ||
+      isDomNodeExpr(cur.alternate, ancestors, domBindings)
+    );
+  }
+  if (cur.type === "LogicalExpression") {
+    return (
+      isDomNodeExpr(cur.left, ancestors, domBindings) ||
+      isDomNodeExpr(cur.right, ancestors, domBindings)
+    );
+  }
+  if (cur.type === "Identifier") {
+    if (!domBindings) return false;
+    const scopes = domBindings.get(cur.name);
+    if (!scopes) return false;
+    const scope = bindingScopeFor(cur.name, ancestors);
+    return !!scope && scopes.has(scope);
+  }
+  if (cur.type === "MemberExpression") {
+    if (isUnboundDocumentRef(cur.object, ancestors)) {
+      const p = propName(cur.property, cur.computed);
+      return !!p && DOM_NODE_PROPS.has(p);
+    }
+    const root = rootIdentifier(cur);
+    if (root && WINDOW_ROOTS.has(root) && !isLocallyBound(root, ancestors)) {
+      const props = memberProps(cur);
+      if (props && props.length > 0) {
+        const { first, rest } = globalHead(root, props);
+        if (first === "frameElement" && rest.length === 0) return true;
+        if (first === "document" && rest.length > 0 && DOM_NODE_PROPS.has(rest[0])) {
+          return rest.every((r) => DOM_NODE_PROPS.has(r));
+        }
+      }
+    }
+    if (isDomNodeExpr(cur.object, ancestors, domBindings)) {
+      if (cur.computed) {
+        // Numeric index into a DOM collection (`els[0]`) or dynamic lookup on a DOM node.
+        return (
+          (cur.property?.type === "Literal" && typeof cur.property.value === "number") ||
+          isNonNumericDynamicProp(cur)
+        );
+      }
+      const p = propName(cur.property, cur.computed);
+      return !!p && DOM_NODE_PROPS.has(p);
+    }
+    return false;
+  }
+  if (cur.type === "CallExpression") {
+    const callee = unwrapValue(cur.callee);
+    if (callee?.type === "MemberExpression") {
+      const method = propName(callee.property, callee.computed);
+      if (
+        method &&
+        DOM_NODE_METHODS.has(method) &&
+        (isUnboundDocumentRef(callee.object, ancestors) || isDomNodeExpr(callee.object, ancestors, domBindings))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return false;
+}
+
+/** Collect lexical `(scope, name)` bindings initialized/assigned from DOM node expressions. */
+function collectDomBindings(ast: Node): Map<string, Set<AnyNode>> {
+  const domBindings = new Map<string, Set<AnyNode>>();
+  const addDom = (name: string, scope: AnyNode | null): boolean => {
+    if (!scope) return false;
+    let scopes = domBindings.get(name);
+    if (!scopes) {
+      scopes = new Set();
+      domBindings.set(name, scopes);
+    }
+    if (scopes.has(scope)) return false;
+    scopes.add(scope);
+    return true;
+  };
+  for (let pass = 0; pass < 4; pass++) {
+    let changed = false;
+    walk.ancestor(ast, {
+      VariableDeclarator(node: AnyNode, ancestors: AnyNode[]) {
+        if (node.id?.type !== "Identifier" || !node.init) return;
+        if (isDomNodeExpr(node.init, ancestors, domBindings)) {
+          const scope = bindingScopeOf(ancestors, isInVarDeclaration(ancestors));
+          if (addDom(node.id.name, scope)) changed = true;
+        }
+      },
+      AssignmentExpression(node: AnyNode, ancestors: AnyNode[]) {
+        if (node.left?.type !== "Identifier" || !node.right) return;
+        if (isDomNodeExpr(node.right, ancestors, domBindings)) {
+          const scope = bindingScopeFor(node.left.name, ancestors);
+          if (addDom(node.left.name, scope)) changed = true;
+        }
+      },
+    });
+    if (!changed) break;
+  }
+  return domBindings;
+}
+
+/** True when `node` is an opaque non-numeric dynamic read on a DOM-derived expression. */
+function isDynamicDomMember(
+  node: AnyNode | null | undefined,
+  ancestors?: AnyNode[],
+  domBindings?: Map<string, Set<AnyNode>>,
+): boolean {
+  if (!node || node.type !== "MemberExpression") return false;
+  if (!isNonNumericDynamicProp(node)) return false;
+  return isDomNodeExpr(node.object, ancestors, domBindings);
+}
+
+/**
+ * Verify across `program` that every alias in `bindings` (plus any
+ * `window.<checkWindowProp>` chain) is never mutated (member assignment,
+ * `delete`, update, loop target), never passed to `Object.assign` /
+ * `Object.defineProperty` / any function, and never bare-aliased
+ * (`const r = React` / `const r = R`).
+ */
+function isBindingUntamperedInProgram(
+  program: AnyNode,
+  bindings: Array<{ name: string; expectedScope: AnyNode | null }>,
+  checkWindowProp?: string,
+  allowDirectCall = false,
+): boolean {
+  if (!program || program.type !== "Program") return false;
+  const byName = new Map<string, Set<AnyNode | null>>();
+  for (const b of bindings) {
+    let set = byName.get(b.name);
+    if (!set) {
+      set = new Set();
+      byName.set(b.name, set);
+    }
+    set.add(b.expectedScope);
+  }
+  let untampered = true;
+  try {
+    walk.ancestor(program, {
+      Identifier(id: AnyNode, ancestors: AnyNode[]) {
+        if (!untampered) return;
+        const scopes = byName.get(id.name);
+        if (!scopes) return;
+        const resolvedScope = bindingScopeFor(id.name, ancestors);
+        if (!scopes.has(resolvedScope)) return;
+
+        // Direct assignment/update/loop write to the identifier itself.
+        const parent = parentOf(ancestors);
+        if (
+          parent &&
+          ((parent.type === "AssignmentExpression" && parent.left === id) ||
+            (parent.type === "UpdateExpression" && parent.argument === id) ||
+            ((parent.type === "ForInStatement" || parent.type === "ForOfStatement") && parent.left === id))
+        ) {
+          untampered = false;
+          return;
+        }
+        if (!isIdentifierReference(id, ancestors)) return;
+
+        const enc = enclosingOf(id, ancestors);
+        if (!enc) {
+          untampered = false;
+          return;
+        }
+        if (enc.holder.type === "MemberExpression" && enc.holder.object === enc.top) {
+          if (isMemberChainWriteTarget(enc.holder, ancestors)) untampered = false;
+          return;
+        }
+        if (
+          allowDirectCall &&
+          (enc.holder.type === "CallExpression" || enc.holder.type === "NewExpression") &&
+          enc.holder.callee === enc.top
+        ) {
+          return;
+        }
+        if (
+          isTypeofOperand(id, ancestors) ||
+          isInOperatorProbe(id, ancestors) ||
+          isInstanceofRhs(id, ancestors) ||
+          isPatternSourcePosition(id, ancestors)
+        ) {
+          return;
+        }
+        // Bare alias (`const r = React`, `const r = R`) or argument (`Object.assign(React, ...)`, `fn(R)`).
+        untampered = false;
+      },
+      MemberExpression(mem: AnyNode, ancestors: AnyNode[]) {
+        if (!untampered || !checkWindowProp) return;
+        if (propName(mem.property, mem.computed) !== checkWindowProp) return;
+        // Any write targeting `*.React` (even through an aliased/walk-back window `w.React = ...`)
+        // marks the global binding as tampered.
+        if (isMemberChainWriteTarget(mem, ancestors)) {
+          untampered = false;
+          return;
+        }
+        const root = rootIdentifier(mem);
+        if (!root || !WINDOW_ROOTS.has(root) || isLocallyBound(root, ancestors)) return;
+        if (isMemberObject(mem, ancestors)) return;
+        if (
+          isTypeofOperand(mem, ancestors) ||
+          isInOperatorProbe(mem, ancestors) ||
+          isInstanceofRhs(mem, ancestors) ||
+          isPatternSourcePosition(mem, ancestors)
+        ) {
+          return;
+        }
+        untampered = false;
+      },
+    });
+  } catch {
+    return false;
+  }
+  return untampered;
+}
+
+/**
+ * Verify that `React` (global and any default import from `"react"` / shim)
+ * is never mutated, passed to `Object.assign`/`Object.defineProperty`, or
+ * bare-aliased anywhere in `program`.
+ */
+function isReactBindingUntampered(program: AnyNode): boolean {
+  if (!program || program.type !== "Program") return false;
+  const bindings: Array<{ name: string; expectedScope: AnyNode | null }> = [
+    { name: "React", expectedScope: null },
+  ];
+  for (const stmt of program.body || []) {
+    if (stmt.type !== "ImportDeclaration") continue;
+    if (!REACT_SHIM_SPECIFIERS.has(String(stmt.source?.value ?? ""))) continue;
+    for (const spec of stmt.specifiers || []) {
+      if (
+        (spec.type === "ImportDefaultSpecifier" ||
+          (spec.type === "ImportSpecifier" && moduleExportName(spec.imported) === "default")) &&
+        spec.local?.name
+      ) {
+        bindings.push({ name: spec.local.name, expectedScope: program });
+      }
+    }
+  }
+  return isBindingUntamperedInProgram(program, bindings, "React", false);
+}
+
+/**
+ * True when `callee` is a genuine React member (`useCallback`, `createElement`):
+ *   - directly named-imported from `"react"` (unshadowed in `scopeAncestors`),
+ *   - accessed on an `ImportNamespaceSpecifier` (`import * as React from "react"`,
+ *     immutable in ESM), OR
+ *   - accessed on unshadowed global `React` or an `ImportDefaultSpecifier` from
+ *     `"react"` whose binding is verified untampered across `program`.
+ */
+function isGenuineReactMember(
+  callee: AnyNode | null | undefined,
+  memberName: string,
+  scopeAncestors: AnyNode[],
+): boolean {
+  if (!callee || scopeAncestors.length === 0) return false;
+  const program = scopeAncestors[0];
+  if (!program || program.type !== "Program") return false;
+  const programBody: AnyNode[] = program.body || [];
+
+  if (callee.type === "Identifier") {
+    if (bindingScopeFor(callee.name, scopeAncestors) !== program) return false;
+    for (const stmt of programBody) {
+      if (stmt.type !== "ImportDeclaration" || String(stmt.source?.value ?? "") !== "react") continue;
+      for (const spec of stmt.specifiers || []) {
+        if (
+          spec.type === "ImportSpecifier" &&
+          moduleExportName(spec.imported) === memberName &&
+          spec.local?.name === callee.name
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  if (
+    callee.type === "MemberExpression" &&
+    !callee.computed &&
+    callee.object?.type === "Identifier" &&
+    propName(callee.property, callee.computed) === memberName
+  ) {
+    const objName: string = callee.object.name;
+    if (objName === "React" && !isLocallyBound("React", scopeAncestors)) {
+      return isReactBindingUntampered(program);
+    }
+    if (bindingScopeFor(objName, scopeAncestors) !== program) return false;
+    for (const stmt of programBody) {
+      if (stmt.type !== "ImportDeclaration" || String(stmt.source?.value ?? "") !== "react") continue;
+      for (const spec of stmt.specifiers || []) {
+        if (spec.type === "ImportNamespaceSpecifier" && spec.local?.name === objName) {
+          return true;
+        }
+        if (
+          (spec.type === "ImportDefaultSpecifier" ||
+            (spec.type === "ImportSpecifier" && moduleExportName(spec.imported) === "default")) &&
+          spec.local?.name === objName
+        ) {
+          return isReactBindingUntampered(program);
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * True when `callee` is a genuine React `useCallback` reference.
+ */
+function isGenuineReactUseCallback(callee: AnyNode | null | undefined, scopeAncestors: AnyNode[]): boolean {
+  return isGenuineReactMember(callee, "useCallback", scopeAncestors);
+}
+
+/**
+ * Locate the local function AST node declared by `name` in the enclosing
+ * scopes (`function fn(...) {}`, `const fn = (...) => ...`, or
+ * `const fn = useCallback((...) => ..., [...])`). Returns null unless `name` is
+ * a single, never-reassigned `const` or `FunctionDeclaration` binding.
+ */
+function findLocalFunctionNode(name: string, ancestors?: AnyNode[]): AnyNode | null {
+  if (!ancestors) return null;
+  const unwrapCallback = (init: AnyNode | null | undefined, scopeAncestors: AnyNode[]): AnyNode | null => {
+    if (!init) return null;
+    if (init.type === "FunctionExpression" || init.type === "ArrowFunctionExpression") return init;
+    if (init.type === "CallExpression" && isGenuineReactUseCallback(init.callee, scopeAncestors)) {
+      const arg0 = init.arguments?.[0];
+      if (arg0 && (arg0.type === "FunctionExpression" || arg0.type === "ArrowFunctionExpression")) return arg0;
+    }
+    return null;
+  };
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const scope = ancestors[i];
+    if (!SCOPE_TYPES.has(scope.type) || !scopeNames(scope).has(name)) continue;
+    const enclosingNode = i > 0 ? ancestors[i - 1] : null;
+    const varScope: AnyNode | null = VAR_SCOPE_TYPES.has(scope.type)
+      ? scope
+      : scope.type === "BlockStatement" &&
+          enclosingNode &&
+          VAR_SCOPE_TYPES.has(enclosingNode.type) &&
+          enclosingNode.body === scope
+        ? enclosingNode
+        : null;
+    if (varScope && Array.isArray(varScope.params)) {
+      const paramNames = new Set<string>();
+      for (const p of varScope.params) addBindingNames(p, paramNames);
+      if (paramNames.has(name)) return null;
+    }
+    const scopeAncestors = ancestors.slice(0, i + 1);
+    const walkRoot = varScope ?? scope;
+    const walkOuterAncestors =
+      varScope && varScope !== scope ? ancestors.slice(0, i - 1) : ancestors.slice(0, i);
+    const matchesTargetScope = (s: AnyNode | null): boolean =>
+      s !== null && (s === scope || (varScope !== null && s === varScope));
+    const stmts: AnyNode[] =
+      scope.type === "SwitchStatement"
+        ? (scope.cases || []).flatMap((c: AnyNode) => c.consequent || [])
+        : Array.isArray(scope.body)
+          ? scope.body
+          : scope.body?.type === "BlockStatement"
+            ? scope.body.body || []
+            : [];
+
+    let candidate: AnyNode | null = null;
+    let candidateDecl: AnyNode | null = null;
+    let declCount = 0;
+    let disqualified = false;
+
+    const inspectStmt = (stmt: AnyNode) => {
+      if (!stmt || disqualified) return;
+      if (stmt.type === "ExportNamedDeclaration" && stmt.declaration) {
+        inspectStmt(stmt.declaration);
+        return;
+      }
+      if (stmt.type === "ExportDefaultDeclaration" && stmt.declaration) {
+        inspectStmt(stmt.declaration);
+        return;
+      }
+      if (stmt.type === "FunctionDeclaration" && stmt.id?.name === name) {
+        declCount++;
+        candidate = stmt;
+        candidateDecl = stmt;
+        return;
+      }
+      if (stmt.type === "VariableDeclaration") {
+        for (const decl of stmt.declarations || []) {
+          const bound = new Set<string>();
+          addBindingNames(decl.id, bound);
+          if (!bound.has(name)) continue;
+          declCount++;
+          if (stmt.kind !== "const" || decl.id?.type !== "Identifier") {
+            disqualified = true;
+            return;
+          }
+          const fn = unwrapCallback(decl.init, scopeAncestors);
+          if (!fn) {
+            disqualified = true;
+            return;
+          }
+          candidate = fn;
+          candidateDecl = decl;
+        }
+        return;
+      }
+      if (stmt.type === "ClassDeclaration" && stmt.id?.name === name) {
+        disqualified = true;
+        return;
+      }
+      if (stmt.type === "ImportDeclaration") {
+        for (const spec of stmt.specifiers || []) {
+          if (spec.local?.name === name) {
+            disqualified = true;
+            return;
+          }
+        }
+      }
+    };
+
+    for (const stmt of stmts) inspectStmt(stmt);
+    if (disqualified || declCount !== 1 || !candidate) return null;
+
+    // Verify zero reassignments/updates and zero duplicate hoisted var/function
+    // declarations targeting `name` in `scope` (or its enclosing `varScope`).
+    let mutatedOrDuplicated = false;
+    try {
+      walk.ancestor(walkRoot, {
+        AssignmentExpression(node: AnyNode, innerAnc: AnyNode[]) {
+          if (mutatedOrDuplicated) return;
+          const full = [...walkOuterAncestors, ...innerAnc];
+          const bound = new Set<string>();
+          addBindingNames(node.left, bound);
+          if (bound.has(name) && matchesTargetScope(bindingScopeFor(name, full))) mutatedOrDuplicated = true;
+        },
+        UpdateExpression(node: AnyNode, innerAnc: AnyNode[]) {
+          if (mutatedOrDuplicated) return;
+          if (node.argument?.type === "Identifier" && node.argument.name === name) {
+            const full = [...walkOuterAncestors, ...innerAnc];
+            if (matchesTargetScope(bindingScopeFor(name, full))) mutatedOrDuplicated = true;
+          }
+        },
+        ForInStatement(node: AnyNode, innerAnc: AnyNode[]) {
+          if (mutatedOrDuplicated || !node.left || node.left.type === "VariableDeclaration") return;
+          const full = [...walkOuterAncestors, ...innerAnc];
+          const bound = new Set<string>();
+          addBindingNames(node.left, bound);
+          if (bound.has(name) && matchesTargetScope(bindingScopeFor(name, full))) mutatedOrDuplicated = true;
+        },
+        ForOfStatement(node: AnyNode, innerAnc: AnyNode[]) {
+          if (mutatedOrDuplicated || !node.left || node.left.type === "VariableDeclaration") return;
+          const full = [...walkOuterAncestors, ...innerAnc];
+          const bound = new Set<string>();
+          addBindingNames(node.left, bound);
+          if (bound.has(name) && matchesTargetScope(bindingScopeFor(name, full))) mutatedOrDuplicated = true;
+        },
+        VariableDeclarator(node: AnyNode, innerAnc: AnyNode[]) {
+          if (mutatedOrDuplicated || node === candidateDecl) return;
+          const full = [...walkOuterAncestors, ...innerAnc];
+          const bound = new Set<string>();
+          addBindingNames(node.id, bound);
+          if (!bound.has(name)) return;
+          const declScope = bindingScopeOf(full, isInVarDeclaration(full));
+          if (matchesTargetScope(declScope)) mutatedOrDuplicated = true;
+        },
+        FunctionDeclaration(node: AnyNode, innerAnc: AnyNode[]) {
+          if (mutatedOrDuplicated || node === candidateDecl || node.id?.name !== name) return;
+          // Another FunctionDeclaration of `name` directly in `scope`.
+          const parentScope = innerAnc.length >= 2 ? innerAnc[innerAnc.length - 2] : null;
+          if (parentScope === scope || (parentScope?.type === "ExportNamedDeclaration" && innerAnc[innerAnc.length - 3] === scope)) {
+            mutatedOrDuplicated = true;
+          }
+        },
+      });
+    } catch {
+      return null;
+    }
+    return mutatedOrDuplicated ? null : candidate;
+  }
+  return null;
+}
+
+const HELPER_GLOBAL_PARAM_FORBIDDEN_PROPS = new Set([
+  ...FORBIDDEN_MEMBER_PROPS,
+  ...FORBIDDEN_WINDOW_PROPS,
+  ...FORBIDDEN_DOCUMENT_PROPS,
+  ...PROTECTED_PATTERN_KEYS,
+  ...BARE_GLOBAL_ROOTS,
+]);
+
+/** Safe read-only / listener methods allowed on a `window`/`document` helper param. */
+const HELPER_SAFE_GLOBAL_METHODS = new Set([
+  "addEventListener",
+  "removeEventListener",
+  "hasFocus",
+]);
+
+/** Safe primitive viewport / scroll / metrics / status reads on a helper param. */
+const HELPER_SAFE_PRIMITIVE_PROPS = new Set([
+  "innerWidth", "innerHeight", "outerWidth", "outerHeight",
+  "scrollX", "scrollY", "pageXOffset", "pageYOffset",
+  "screenX", "screenY", "screenLeft", "screenTop",
+  "devicePixelRatio", "isSecureContext", "closed", "name", "length",
+  "clientWidth", "clientHeight", "clientTop", "clientLeft",
+  "scrollWidth", "scrollHeight", "scrollTop", "scrollLeft",
+  "offsetWidth", "offsetHeight", "offsetTop", "offsetLeft",
+  "hidden", "visibilityState", "readyState", "title", "compatMode", "dir",
+  "fullscreenEnabled", "pictureInPictureEnabled",
+]);
+
+/** Container sub-properties whose safe primitive metrics may be read (never returned as objects). */
+const HELPER_SAFE_METRIC_HOLDERS = new Set(["documentElement", "body", "scrollingElement"]);
+
+/** True when a parameter pattern tree contains any `AssignmentPattern` default initializer. */
+function patternHasAssignmentDefault(node: AnyNode | null | undefined): boolean {
+  if (!node) return false;
+  switch (node.type) {
+    case "AssignmentPattern":
+      return true;
+    case "ObjectPattern":
+      return (node.properties || []).some((p: AnyNode) =>
+        p.type === "RestElement"
+          ? patternHasAssignmentDefault(p.argument)
+          : patternHasAssignmentDefault(p.value),
+      );
+    case "ArrayPattern":
+      return (node.elements || []).some((el: AnyNode) => patternHasAssignmentDefault(el));
+    case "RestElement":
+      return patternHasAssignmentDefault(node.argument);
+    default:
+      return false;
+  }
+}
+
+/**
+ * Verify that parameter `argIndex` of a local helper function `fnNode` is used
+ * strictly as a read-only DOM/window target (e.g. `addEventListener`,
+ * `removeEventListener`, safe primitive viewport/scroll/metrics reads,
+ * equality/typeof/truthiness checks) — never mutated, never used for computed
+ * or forbidden member chains, never returning sub-objects like `d.body` /
+ * `d.defaultView`, and never aliased/returned/passed out.
+ */
+function isHelperParamReadOnlySafe(fnNode: AnyNode, argIndex: number): boolean {
+  const params: AnyNode[] = fnNode.params || [];
+  // Reject any helper whose parameters contain default initializers (which can
+  // capture or leak earlier parameters like `(w, _ = (s = w)) => w.innerWidth`).
+  if (params.some((p) => patternHasAssignmentDefault(p))) return false;
+  const rawParam = params[argIndex];
+  if (!rawParam || rawParam.type !== "Identifier") return false;
+  // Also ensure no RestElement precedes `argIndex`.
+  for (let i = 0; i < argIndex; i++) {
+    if (params[i]?.type === "RestElement") return false;
+  }
+  const paramName: string = rawParam.name;
+  let safe = true;
+
+  const isChainWriteTarget = (memNode: AnyNode, innerAncestors: AnyNode[]): boolean => {
+    let idx = innerAncestors.lastIndexOf(memNode);
+    if (idx < 0) return true;
+    while (idx > 0) {
+      const parent = innerAncestors[idx - 1];
+      if (parent.type === "MemberExpression" && parent.object === innerAncestors[idx]) {
+        idx--;
+        continue;
+      }
+      if (parent.type === "ChainExpression" && parent.expression === innerAncestors[idx]) {
+        idx--;
+        continue;
+      }
+      if (parent.type === "AssignmentExpression" && parent.left === innerAncestors[idx]) return true;
+      if (parent.type === "UpdateExpression" && parent.argument === innerAncestors[idx]) return true;
+      if (parent.type === "UnaryExpression" && parent.operator === "delete" && parent.argument === innerAncestors[idx]) {
+        return true;
+      }
+      if ((parent.type === "ForInStatement" || parent.type === "ForOfStatement") && parent.left === innerAncestors[idx]) {
+        return true;
+      }
+      break;
+    }
+    return false;
+  };
+
+  const inspectIdentifier = (id: AnyNode, subAncestors: AnyNode[]) => {
+    if (!safe) return;
+    const fullAncestors = [fnNode, ...subAncestors];
+    if (id.name === "arguments" && isIdentifierReference(id, fullAncestors) && !isLocallyBound("arguments", fullAncestors)) {
+      safe = false;
+      return;
+    }
+    if (id.name !== paramName) return;
+    // Shadowed by an inner declaration inside the helper body?
+    if (bindingScopeFor(paramName, fullAncestors) !== fnNode) return;
+    const parent = parentOf(fullAncestors);
+    // Any write to the parameter itself is unsafe.
+    if (
+      parent &&
+      ((parent.type === "AssignmentExpression" && parent.left === id) ||
+        (parent.type === "UpdateExpression" && parent.argument === id) ||
+        ((parent.type === "ForInStatement" || parent.type === "ForOfStatement") && parent.left === id))
+    ) {
+      safe = false;
+      return;
+    }
+    if (!isIdentifierReference(id, fullAncestors)) return;
+    if (
+      isEqualityOperand(id, fullAncestors) ||
+      isTypeofOperand(id, fullAncestors) ||
+      isInOperatorProbe(id, fullAncestors)
+    ) {
+      return;
+    }
+    const enc = enclosingOf(id, fullAncestors);
+    if (!enc) {
+      safe = false;
+      return;
+    }
+    // Boolean test positions (`if (!target)`, `if (target)`, `target ? ... : ...`, `target && target.foo()`).
+    if (enc.holder.type === "UnaryExpression" && enc.holder.operator === "!" && enc.holder.argument === enc.top) {
+      return;
+    }
+    if (
+      (enc.holder.type === "IfStatement" ||
+        enc.holder.type === "ConditionalExpression" ||
+        enc.holder.type === "WhileStatement") &&
+      enc.holder.test === enc.top
+    ) {
+      return;
+    }
+    if (
+      enc.holder.type === "LogicalExpression" &&
+      enc.holder.operator === "&&" &&
+      enc.holder.left === enc.top
+    ) {
+      return;
+    }
+    if (enc.holder.type === "MemberExpression" && enc.holder.object === enc.top) {
+      // Walk up the ENTIRE MemberExpression chain rooted at `paramName`:
+      // reject any computed/dynamic property link anywhere in the chain and
+      // only allow safe read-only leaf accesses or direct listener calls.
+      const chainProps: string[] = [];
+      let idx = fullAncestors.lastIndexOf(enc.holder);
+      if (idx < 0) {
+        safe = false;
+        return;
+      }
+      for (;;) {
+        const cur = fullAncestors[idx];
+        if (cur.type === "MemberExpression") {
+          if (cur.computed) {
+            safe = false;
+            return;
+          }
+          const prop = propName(cur.property, false);
+          if (!prop || HELPER_GLOBAL_PARAM_FORBIDDEN_PROPS.has(prop)) {
+            safe = false;
+            return;
+          }
+          chainProps.push(prop);
+        }
+        if (idx <= 0) break;
+        const up = fullAncestors[idx - 1];
+        if (up.type === "MemberExpression" && up.object === cur) {
+          idx--;
+          continue;
+        }
+        if (up.type === "ChainExpression" && up.expression === cur) {
+          idx--;
+          continue;
+        }
+        break;
+      }
+      const outerTop = fullAncestors[idx];
+      if (isChainWriteTarget(enc.holder, fullAncestors)) {
+        safe = false;
+        return;
+      }
+      const useParent = idx > 0 ? fullAncestors[idx - 1] : null;
+      const isDirectCall =
+        !!useParent && useParent.type === "CallExpression" && useParent.callee === outerTop;
+      const isAnyCallLike =
+        !!useParent &&
+        ((useParent.type === "CallExpression" && useParent.callee === outerTop) ||
+          (useParent.type === "NewExpression" && useParent.callee === outerTop) ||
+          (useParent.type === "TaggedTemplateExpression" && useParent.tag === outerTop));
+
+      if (chainProps.length === 1) {
+        const leaf = chainProps[0];
+        if (HELPER_SAFE_GLOBAL_METHODS.has(leaf) && isDirectCall) return;
+        if (HELPER_SAFE_PRIMITIVE_PROPS.has(leaf) && !isAnyCallLike) return;
+      } else if (
+        chainProps.length === 2 &&
+        HELPER_SAFE_METRIC_HOLDERS.has(chainProps[0]) &&
+        HELPER_SAFE_PRIMITIVE_PROPS.has(chainProps[1]) &&
+        !isAnyCallLike
+      ) {
+        return;
+      }
+      safe = false;
+      return;
+    }
+    // Any other bare use (returning, aliasing, passing to another call, destructuring) is unsafe.
+    safe = false;
+  };
+
+  try {
+    for (const p of params) {
+      if (p.type !== "Identifier") {
+        walk.ancestor(p, { Identifier: inspectIdentifier });
+        if (!safe) return false;
+      }
+    }
+    walk.ancestor(fnNode.body, { Identifier: inspectIdentifier });
+  } catch {
+    return false;
+  }
+  return safe;
+}
+
+/**
+ * True when `node` (`window` or `document`) is passed as a direct argument to
+ * a safe local helper function defined in this module (e.g. an event-listener
+ * helper `listen(window, "keydown", onKey)`).
+ */
+function isSafeLocalHelperArg(node: AnyNode, ancestors?: AnyNode[]): boolean {
+  const enc = enclosingOf(node, ancestors);
+  if (!enc || enc.holder.type !== "CallExpression") return false;
+  const call = enc.holder;
+  if (call.callee?.type !== "Identifier") return false;
+  const args: AnyNode[] = call.arguments || [];
+  // Spread arguments can shift runtime parameter positions past the audited slot.
+  if (args.some((a) => a?.type === "SpreadElement")) return false;
+  const argIdx = args.indexOf(enc.top);
+  if (argIdx < 0) return false;
+  const fnNode = findLocalFunctionNode(call.callee.name, ancestors);
+  if (!fnNode) return false;
+  return isHelperParamReadOnlySafe(fnNode, argIdx);
+}
+
+/**
  * `Object.<method>` / `window.Object.<method>` rules. `assign` is audited
  * with its first argument at the call site (a direct call is not a read);
  * every reflection helper is a capability the read would hand over.
@@ -653,8 +1799,17 @@ function isGlobalObjectAlias(node: AnyNode, ancestors?: AnyNode[]): boolean {
   const props = memberProps(node);
   if (!props || props.length === 0) return false;
   if (!props.every((prop) => BARE_GLOBAL_ROOTS.has(prop))) return false;
-  // `typeof window.document` / `"ontouchstart" in window.document` ask for a primitive, not the object.
+  const tail = props[props.length - 1];
+  // `typeof window.document` / `"ontouchstart" in window.document` / `x instanceof window.Object`
+  // / `e.target === window.document` ask for a primitive, not an alias.
   if (isTypeofOperand(node, ancestors) || isInOperatorProbe(node, ancestors)) return false;
+  if (tail === "Object" && isInstanceofRhs(node, ancestors)) return false;
+  if (
+    READONLY_EQUALITY_GLOBALS.has(tail) &&
+    (isEqualityOperand(node, ancestors) || isSafeLocalHelperArg(node, ancestors))
+  ) {
+    return false;
+  }
   return !isMemberObject(node, ancestors) && !isPatternSourcePosition(node, ancestors);
 }
 
@@ -836,6 +1991,7 @@ function isProtectedReceiver(node: AnyNode | null | undefined, ancestors?: AnyNo
   if (target.type === "Identifier") {
     return (
       isUnboundGlobalRoot(target.name, ancestors) ||
+      isReactShimDefaultImport(target.name, ancestors) ||
       (FORBIDDEN_IDENTIFIERS.has(target.name) && !isLocallyBound(target.name, ancestors))
     );
   }
@@ -879,13 +2035,79 @@ const SCOPE_TYPES = new Set([
   "ClassDeclaration", "ClassExpression",
 ]);
 
-/** Declarations a scope node contributes to its own lexical scope. */
+/** Node types that host hoisted `var` declarations (ECMA-262 var scopes). */
+const VAR_SCOPE_TYPES = new Set([
+  "Program", "StaticBlock",
+  "FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression",
+]);
+
+/**
+ * Recursively collect every hoisted `var` declaration inside `node` without
+ * descending into nested var-scopes (functions, arrows, static blocks) or
+ * classes. Ensures `if (c) { var x = 1; } x = 2;` sees `x` as locally bound.
+ */
+function collectVarDeclarations(node: AnyNode | null | undefined, out: Set<string>): void {
+  if (!node) return;
+  switch (node.type) {
+    case "VariableDeclaration":
+      if (node.kind === "var") {
+        for (const decl of node.declarations || []) addBindingNames(decl.id, out);
+      }
+      return;
+    case "Program":
+    case "BlockStatement":
+    case "StaticBlock":
+      for (const stmt of node.body || []) collectVarDeclarations(stmt, out);
+      return;
+    case "IfStatement":
+      collectVarDeclarations(node.consequent, out);
+      collectVarDeclarations(node.alternate, out);
+      return;
+    case "SwitchStatement":
+      for (const c of node.cases || []) {
+        for (const stmt of c.consequent || []) collectVarDeclarations(stmt, out);
+      }
+      return;
+    case "ForStatement":
+      collectVarDeclarations(node.init, out);
+      collectVarDeclarations(node.body, out);
+      return;
+    case "ForInStatement":
+    case "ForOfStatement":
+      collectVarDeclarations(node.left, out);
+      collectVarDeclarations(node.body, out);
+      return;
+    case "WhileStatement":
+    case "DoWhileStatement":
+    case "WithStatement":
+    case "LabeledStatement":
+      collectVarDeclarations(node.body, out);
+      return;
+    case "TryStatement":
+      collectVarDeclarations(node.block, out);
+      if (node.handler) collectVarDeclarations(node.handler.body, out);
+      collectVarDeclarations(node.finalizer, out);
+      return;
+    case "ExportNamedDeclaration":
+      collectVarDeclarations(node.declaration, out);
+      return;
+    // Never cross into nested functions, arrows, static blocks, or classes.
+    default:
+      return;
+  }
+}
+
+/** Declarations a scope node contributes to its own lexical/var scope. */
 function scopeDeclarations(scope: AnyNode): Set<string> {
   const out = new Set<string>();
+  const isVarScope = VAR_SCOPE_TYPES.has(scope.type);
   const statement = (stmt: AnyNode) => {
     if (!stmt) return;
     switch (stmt.type) {
       case "VariableDeclaration":
+        // `var` declarations hoist to the nearest enclosing VAR_SCOPE_TYPES
+        // node (collected via collectVarDeclarations below), never just a block.
+        if (stmt.kind === "var" && !isVarScope) return;
         for (const decl of stmt.declarations || []) addBindingNames(decl.id, out);
         return;
       case "FunctionDeclaration":
@@ -909,8 +2131,11 @@ function scopeDeclarations(scope: AnyNode): Set<string> {
   };
   switch (scope.type) {
     case "Program":
-    case "BlockStatement":
     case "StaticBlock":
+      for (const stmt of scope.body || []) statement(stmt);
+      collectVarDeclarations(scope, out);
+      break;
+    case "BlockStatement":
       for (const stmt of scope.body || []) statement(stmt);
       break;
     case "SwitchStatement":
@@ -921,15 +2146,16 @@ function scopeDeclarations(scope: AnyNode): Set<string> {
     case "ArrowFunctionExpression":
       if (scope.id) addBindingNames(scope.id, out);
       for (const param of scope.params || []) addBindingNames(param, out);
+      if (scope.body?.type === "BlockStatement") collectVarDeclarations(scope.body, out);
       break;
     case "ForStatement":
-      if (scope.init && scope.init.type === "VariableDeclaration") {
+      if (scope.init && scope.init.type === "VariableDeclaration" && scope.init.kind !== "var") {
         for (const decl of scope.init.declarations || []) addBindingNames(decl.id, out);
       }
       break;
     case "ForInStatement":
     case "ForOfStatement":
-      if (scope.left && scope.left.type === "VariableDeclaration") {
+      if (scope.left && scope.left.type === "VariableDeclaration" && scope.left.kind !== "var") {
         for (const decl of scope.left.declarations || []) addBindingNames(decl.id, out);
       }
       break;
@@ -986,12 +2212,180 @@ function bindingScopeFor(name: string, ancestors?: AnyNode[]): AnyNode | null {
  * inside a nested function that redeclares the name (`function g(fetch)`)
  * resolves to that function's scope instead and is not cut.
  */
-function bindingScopeOf(ancestors?: AnyNode[]): AnyNode | null {
+function bindingScopeOf(ancestors?: AnyNode[], hoistVar = false): AnyNode | null {
   if (!ancestors) return null;
+  const targets = hoistVar ? VAR_SCOPE_TYPES : SCOPE_TYPES;
   for (let i = ancestors.length - 1; i >= 0; i--) {
-    if (SCOPE_TYPES.has(ancestors[i].type)) return ancestors[i];
+    if (targets.has(ancestors[i].type)) return ancestors[i];
   }
   return null;
+}
+
+/** True when the innermost enclosing VariableDeclaration for a pattern uses `var`. */
+function isInVarDeclaration(ancestors?: AnyNode[]): boolean {
+  if (!ancestors) return false;
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const t = ancestors[i].type;
+    if (t === "VariableDeclaration") return ancestors[i].kind === "var";
+    if (SCOPE_TYPES.has(t) && t !== "ForStatement" && t !== "ForInStatement" && t !== "ForOfStatement") {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * Guaranteed static leading prefix of a string expression (literal, template
+ * head, `+` concatenation, or `.concat(...)`), or empty string if unknown.
+ */
+function staticStringPrefix(node: AnyNode | null | undefined): string {
+  if (!node) return "";
+  switch (node.type) {
+    case "ParenthesizedExpression":
+    case "ChainExpression":
+      return staticStringPrefix(node.expression);
+    case "Literal":
+      return typeof node.value === "string" ? node.value : "";
+    case "TemplateLiteral":
+      return node.quasis?.[0]?.value?.cooked ?? node.quasis?.[0]?.value?.raw ?? "";
+    case "BinaryExpression": {
+      if (node.operator !== "+") return "";
+      const fullLeft = staticStringValue(node.left);
+      if (fullLeft !== null) return fullLeft + staticStringPrefix(node.right);
+      return staticStringPrefix(node.left);
+    }
+    case "CallExpression": {
+      if (
+        node.callee?.type === "MemberExpression" &&
+        propName(node.callee.property, node.callee.computed) === "concat"
+      ) {
+        const fullObj = staticStringValue(node.callee.object);
+        if (fullObj !== null && node.arguments?.length) {
+          return fullObj + staticStringPrefix(node.arguments[0]);
+        }
+        return staticStringPrefix(node.callee.object);
+      }
+      return "";
+    }
+    default:
+      return "";
+  }
+}
+
+/**
+ * True when an `el.setAttribute(nameArg, valueArg)` call is safe:
+ *   - static string name not starting with `on`, not `srcdoc`, and not a
+ *     URL attribute with a `javascript:` value; OR
+ *   - dynamic name visibly prefixed with `data-` or `aria-` (string concat,
+ *     template literal, or `.concat()`).
+ */
+function isSafeSetAttributeCall(nameArg: AnyNode | null | undefined, valueArg: AnyNode | null | undefined): boolean {
+  if (!nameArg) return false;
+  let cur: AnyNode = nameArg;
+  while (cur && (cur.type === "ParenthesizedExpression" || cur.type === "ChainExpression")) {
+    cur = cur.expression;
+  }
+  if (!cur) return false;
+  if (cur.type === "ConditionalExpression") {
+    return isSafeSetAttributeCall(cur.consequent, valueArg) && isSafeSetAttributeCall(cur.alternate, valueArg);
+  }
+  const staticName = staticStringValue(cur);
+  if (staticName !== null) {
+    const n = staticName.trim().toLowerCase();
+    if (!n) return false;
+    if (n.startsWith("on") || n === "srcdoc") return false;
+    if (URL_ATTRS.has(n) && isJavascriptUrl(valueArg)) return false;
+    return true;
+  }
+  const prefix = staticStringPrefix(cur).toLowerCase();
+  return prefix.startsWith("data-") || prefix.startsWith("aria-");
+}
+
+/**
+ * Resolve a simple local string-literal binding (e.g. `const k = "constructor"`)
+ * in enclosing scopes so computed destructuring `const { [k]: c } = obj` still
+ * catches literal/concatenated escape keys while leaving genuine runtime keys
+ * like `const { [id]: _, ...rest } = prev` untouched.
+ */
+function resolveStaticStringExpr(node: AnyNode | null | undefined, ancestors?: AnyNode[], depth = 0): string | null {
+  if (!node || depth > 3) return null;
+  const direct = staticStringValue(node);
+  if (direct !== null) return direct;
+  if (node.type === "ParenthesizedExpression" || node.type === "ChainExpression") {
+    return resolveStaticStringExpr(node.expression, ancestors, depth + 1);
+  }
+  if (node.type === "BinaryExpression" && node.operator === "+") {
+    const l = resolveStaticStringExpr(node.left, ancestors, depth + 1);
+    const r = resolveStaticStringExpr(node.right, ancestors, depth + 1);
+    return l !== null && r !== null ? l + r : null;
+  }
+  if (node.type === "Identifier" && ancestors) {
+    const name: string = node.name;
+    for (let i = ancestors.length - 1; i >= 0; i--) {
+      const scope = ancestors[i];
+      if (!SCOPE_TYPES.has(scope.type) || !scopeNames(scope).has(name)) continue;
+      const stmts: AnyNode[] =
+        scope.type === "SwitchStatement"
+          ? (scope.cases || []).flatMap((c: AnyNode) => c.consequent || [])
+          : Array.isArray(scope.body)
+            ? scope.body
+            : scope.body?.type === "BlockStatement"
+              ? scope.body.body || []
+              : [];
+      for (const stmt of stmts) {
+        const target = stmt?.type === "ExportNamedDeclaration" ? stmt.declaration : stmt;
+        if (target?.type !== "VariableDeclaration") continue;
+        for (const decl of target.declarations || []) {
+          if (decl.id?.type === "Identifier" && decl.id.name === name && decl.init) {
+            return resolveStaticStringExpr(decl.init, ancestors.slice(0, i + 1), depth + 1);
+          }
+        }
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+/** True when a destructuring source directly evaluates to a function or class. */
+function isFunctionOrClassSource(node: AnyNode | null | undefined, ancestors?: AnyNode[]): boolean {
+  const expr = unwrapValue(node);
+  if (!expr) return false;
+  if (
+    expr.type === "FunctionExpression" ||
+    expr.type === "ArrowFunctionExpression" ||
+    expr.type === "ClassExpression"
+  ) {
+    return true;
+  }
+  if (expr.type === "Identifier") {
+    if (findLocalFunctionNode(expr.name, ancestors)) return true;
+    // Also check local ClassDeclaration / `const C = class {}`.
+    if (ancestors) {
+      for (let i = ancestors.length - 1; i >= 0; i--) {
+        const scope = ancestors[i];
+        if (!SCOPE_TYPES.has(scope.type) || !scopeNames(scope).has(expr.name)) continue;
+        const stmts: AnyNode[] = Array.isArray(scope.body)
+          ? scope.body
+          : scope.body?.type === "BlockStatement"
+            ? scope.body.body || []
+            : [];
+        for (const stmt of stmts) {
+          const target = stmt?.type === "ExportNamedDeclaration" ? stmt.declaration : stmt;
+          if (target?.type === "ClassDeclaration" && target.id?.name === expr.name) return true;
+          if (target?.type === "VariableDeclaration") {
+            for (const decl of target.declarations || []) {
+              if (decl.id?.type === "Identifier" && decl.id.name === expr.name && decl.init?.type === "ClassExpression") {
+                return true;
+              }
+            }
+          }
+        }
+        return false;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -1118,7 +2512,11 @@ const NO_PATTERN_SOURCE: PatternSourceInfo = { protected: false, reflect: false,
  * global object itself counts (`window[k]`, `document[k]`), not an index
  * into a DOM collection reached from it (`document.body.children[k]`).
  */
-function patternSourceInfo(node: AnyNode | null | undefined, ancestors?: AnyNode[]): PatternSourceInfo {
+function patternSourceInfo(
+  node: AnyNode | null | undefined,
+  ancestors?: AnyNode[],
+  domBindings?: Map<string, Set<AnyNode>>,
+): PatternSourceInfo {
   const expr = unwrapValue(node);
   if (!expr) return NO_PATTERN_SOURCE;
   if (expr.type === "Identifier") {
@@ -1128,6 +2526,9 @@ function patternSourceInfo(node: AnyNode | null | undefined, ancestors?: AnyNode
     return NO_PATTERN_SOURCE;
   }
   if (expr.type !== "MemberExpression") return NO_PATTERN_SOURCE;
+  if (isDynamicDomMember(expr, ancestors, domBindings)) {
+    return { protected: true, reflect: false, dynamic: true };
+  }
   const root = rootIdentifier(expr);
   if (!root || !PROTECTED_PATTERN_ROOTS.has(root) || isLocallyBound(root, ancestors)) return NO_PATTERN_SOURCE;
   const props = memberProps(expr);
@@ -1289,40 +2690,39 @@ function isForbiddenCallTarget(
   callee: AnyNode | null | undefined,
   args: AnyNode[] | undefined,
   ancestors?: AnyNode[],
+  domBindings?: Map<string, Set<AnyNode>>,
 ): boolean {
-  if (!callee) return false;
+  const target = unwrapValue(callee);
+  if (!target) return false;
   // A locally declared `fetch`/`eval`/`open` is the widget's own binding,
   // not the global capability (`function f(fetch) { fetch(); }`).
-  if (callee.type === "Identifier") {
-    return FORBIDDEN_IDENT_CALLS.has(callee.name) && !isLocallyBound(callee.name, ancestors);
+  if (target.type === "Identifier") {
+    return FORBIDDEN_IDENT_CALLS.has(target.name) && !isLocallyBound(target.name, ancestors);
   }
-  if (callee.type !== "MemberExpression") return false;
-  // `window[k](...)` / `document[k](...)`: the callee name is dynamic, so
-  // the chain can reach any capability and the whole call must go.
-  if (isDynamicProtectedGlobalChain(callee, ancestors)) return true;
-  const tail = propName(callee.property, callee.computed);
+  if (target.type !== "MemberExpression") return false;
+  // `window[k](...)` / `document[k](...)` / `domEl[k](...)`: the callee name
+  // is dynamic on a global or DOM-derived receiver, so the whole call must go.
+  if (isDynamicProtectedGlobalChain(target, ancestors) || isDynamicDomMember(target, ancestors, domBindings)) return true;
+  const tail = propName(target.property, target.computed);
   // Object.assign(window, ...) / Object.assign(Fn.prototype, ...) pollutes
   // a protected receiver — a global/prototype write without `a.b =`.
   // `window.Object.assign` (any window prefix) spells the same call.
-  if (tail === "assign" && objectMethodOf(rootIdentifier(callee), memberProps(callee), ancestors) === "assign") {
+  if (tail === "assign" && objectMethodOf(rootIdentifier(target), memberProps(target), ancestors) === "assign") {
     return isProtectedReceiver(args?.[0], ancestors);
   }
   // Every capability chain (window.fetch, document.write, history.pushState,
   // location.assign, navigator.sendBeacon, Object.defineProperty, ...) is
   // audited by isForbiddenGlobalMember; a dynamic link cannot be named, so
   // only the universal tail rules remain for it.
-  if (isForbiddenGlobalMember(callee, ancestors)) return true;
+  if (isForbiddenGlobalMember(target, ancestors)) return true;
   if (tail) {
     if (FORBIDDEN_ANY_RECEIVER_CALLS.has(tail)) return true;
     if (FORBIDDEN_MEMBER_PROPS.has(tail)) return true;
     if (tail === "setAttribute") {
       // el.setAttribute("onclick", ...) and el.setAttribute(unknown, ...)
-      // are injection sinks; a literal non-on* name is a plain attribute.
-      const name: AnyNode = args?.[0];
-      if (!name || name.type !== "Literal") return true;
-      const n = String(name.value).toLowerCase();
-      if (n.startsWith("on")) return true;
-      if (URL_ATTRS.has(n) && isJavascriptUrl(args?.[1])) return true;
+      // are injection sinks; safe literal names and `data-*`/`aria-*` dynamic
+      // prefixes are plain attributes.
+      if (!isSafeSetAttributeCall(args?.[0], args?.[1])) return true;
     }
   }
   return false;
@@ -1332,7 +2732,11 @@ function isForbiddenCallTarget(
  * The audit: true when this node exercises a forbidden capability.
  * Matched by node shape, so string literals and comments are never affected.
  */
-function isForbiddenExpression(node: AnyNode, ancestors?: AnyNode[]): boolean {
+function isForbiddenExpression(
+  node: AnyNode,
+  ancestors?: AnyNode[],
+  domBindings?: Map<string, Set<AnyNode>>,
+): boolean {
   if (node.type === "Identifier") {
     if (!isIdentifierReference(node, ancestors)) return false;
     // Locals shadow globals: `const top = 10` / `function f(window)` is not
@@ -1345,7 +2749,17 @@ function isForbiddenExpression(node: AnyNode, ancestors?: AnyNode[]): boolean {
     if (FORBIDDEN_IDENTIFIERS.has(node.name)) return true;
     // `const w = window` aliases the global object; `window.innerWidth`
     // keeps the capability behind an auditable member chain, `typeof window`
-    // probes for a type string, and `"ontouchstart" in window` probes a boolean.
+    // probes for a type string, `"ontouchstart" in window` probes a boolean,
+    // `x instanceof Object` checks constructor ancestry, and read-only
+    // equality / safe local helper calls (`e.target === document`,
+    // `listen(window, "keydown", fn)`) never leak or mutate the global.
+    if (node.name === "Object" && isInstanceofRhs(node, ancestors)) return false;
+    if (
+      READONLY_EQUALITY_GLOBALS.has(node.name) &&
+      (isEqualityOperand(node, ancestors) || isSafeLocalHelperArg(node, ancestors))
+    ) {
+      return false;
+    }
     return (
       BARE_GLOBAL_ROOTS.has(node.name) &&
       !isMemberObject(node, ancestors) &&
@@ -1363,13 +2777,13 @@ function isForbiddenExpression(node: AnyNode, ancestors?: AnyNode[]): boolean {
   }
 
   if (node.type === "CallExpression" || node.type === "NewExpression") {
-    return isForbiddenCallTarget(node.callee, node.arguments, ancestors);
+    return isForbiddenCallTarget(node.callee, node.arguments, ancestors, domBindings);
   }
 
   // `` fetch`https://evil.example` `` / `` window.eval`alert(1)` `` run the
   // tag exactly like a call: the same callee checks apply.
   if (node.type === "TaggedTemplateExpression") {
-    return isForbiddenCallTarget(node.tag, [], ancestors);
+    return isForbiddenCallTarget(node.tag, [], ancestors, domBindings);
   }
 
   if (node.type === "AssignmentExpression") {
@@ -1397,11 +2811,12 @@ function isForbiddenExpression(node: AnyNode, ancestors?: AnyNode[]): boolean {
   // including a reference plucked out for a later indirect call.
   if (node.type === "MemberExpression") {
     return (
-      hasForbiddenMemberProp(node) ||
+      hasForbiddenMemberProp(node, ancestors, domBindings, true) ||
       isForbiddenGlobalMember(node, ancestors) ||
       isForbiddenObjectMemberRead(node, ancestors) ||
       isGlobalObjectAlias(node, ancestors) ||
-      isDynamicGlobalMember(node, ancestors)
+      isDynamicGlobalMember(node, ancestors) ||
+      (!isPatternSourcePosition(node, ancestors) && isDynamicDomMember(node, ancestors, domBindings))
     );
   }
 
@@ -1480,7 +2895,7 @@ function describeForbidden(node: AnyNode): string {
       return "`open` call (use `window.indirectUi.openLink(url)` instead)";
     }
     if (name === "setAttribute") {
-      return "`setAttribute` with dynamic or unsafe attribute name (use JSX props or a literal non-on* attribute name)";
+      return "`setAttribute` with dynamic or unsafe attribute name (use JSX props, a literal non-on* attribute name, or a `data-*`/`aria-*` prefix)";
     }
     return `\`${name || node.type}\` call (forbidden capability)`;
   }
@@ -1683,12 +3098,87 @@ function replacementFor(node: AnyNode, ancestors?: AnyNode[]): string {
  * is also the compatibility gate — a node type acorn-walk cannot traverse
  * throws here and fails closed, never in prod.
  */
+/**
+ * Collect every `(scope, name)` binding referenced (read, compound-assigned,
+ * updated, or re-exported) anywhere in `ast`. Used by `ObjectPattern` to allow
+ * opaque computed keys ONLY for pure key-omission discards (`const { [id]: _,
+ * ...rest } = prev`) where `_` is never referenced in its binding scope.
+ */
+function collectReferencedBindingsByScope(ast: Node): Map<AnyNode, Set<string>> {
+  const refs = new Map<AnyNode, Set<string>>();
+  const mark = (scope: AnyNode | null, name: string) => {
+    if (!scope) return;
+    let set = refs.get(scope);
+    if (!set) {
+      set = new Set();
+      refs.set(scope, set);
+    }
+    set.add(name);
+  };
+  walk.ancestor(ast, {
+    Identifier(node: AnyNode, ancestors: AnyNode[]) {
+      if (!isIdentifierReference(node, ancestors)) return;
+      mark(bindingScopeFor(node.name, ancestors), node.name);
+    },
+    ExportNamedDeclaration(node: AnyNode, ancestors: AnyNode[]) {
+      if (node.source || !Array.isArray(node.specifiers)) return;
+      for (const spec of node.specifiers) {
+        const localName: string | undefined = spec.local?.name;
+        if (localName) mark(bindingScopeFor(localName, ancestors), localName);
+      }
+    },
+    AssignmentExpression(node: AnyNode, ancestors: AnyNode[]) {
+      if (node.operator === "=") return;
+      const names = new Set<string>();
+      addBindingNames(node.left, names);
+      for (const name of names) mark(bindingScopeFor(name, ancestors), name);
+    },
+    UpdateExpression(node: AnyNode, ancestors: AnyNode[]) {
+      if (node.argument?.type === "Identifier") {
+        mark(bindingScopeFor(node.argument.name, ancestors), node.argument.name);
+      }
+    },
+  });
+  return refs;
+}
+
+/** True when an `ObjectPattern` belongs directly to an `export const/let/var` declaration. */
+function isDirectExportedPattern(ancestors: AnyNode[]): boolean {
+  for (let i = ancestors.length - 2; i >= 0; i--) {
+    const t = ancestors[i].type;
+    if (t === "ExportNamedDeclaration") return true;
+    if (
+      t === "BlockStatement" ||
+      t === "FunctionDeclaration" ||
+      t === "FunctionExpression" ||
+      t === "ArrowFunctionExpression" ||
+      t === "ClassDeclaration" ||
+      t === "ClassExpression" ||
+      t === "ForStatement" ||
+      t === "ForInStatement" ||
+      t === "ForOfStatement" ||
+      t === "CatchClause"
+    ) {
+      return false;
+    }
+  }
+  return false;
+}
+
 function audit(ast: Node, source: string): Verdict {
   const forbidden: AnyNode[] = [];
   const forbiddenProps: AnyNode[] = [];
   const insertions: number[] = [];
   const entries: Array<{ node: AnyNode; finding: AuditFinding }> = [];
   const recorded = new Set<AnyNode>();
+  const domBindings = collectDomBindings(ast);
+  let referencedByScope: Map<AnyNode, Set<string>> | null = null;
+  const isBindingUnusedInScope = (name: string, ancestors: AnyNode[]): boolean => {
+    const scope = bindingScopeFor(name, ancestors);
+    if (!scope) return false;
+    if (!referencedByScope) referencedByScope = collectReferencedBindingsByScope(ast);
+    return !referencedByScope.get(scope)?.has(name);
+  };
   /**
    * Bindings removed by the pattern audit, keyed by scope: their later reads
    * must go too, but only inside the scope that actually owned the removed
@@ -1714,7 +3204,7 @@ function audit(ast: Node, source: string): Verdict {
   const stripBindings = (pattern: AnyNode, ancestors: AnyNode[]) => {
     const names = new Set<string>();
     addBindingNames(pattern, names);
-    const scope = bindingScopeOf(ancestors);
+    const scope = bindingScopeOf(ancestors, isInVarDeclaration(ancestors));
     if (!scope) return;
     for (const name of names) {
       let scopes = strippedBindings.get(name);
@@ -1757,7 +3247,7 @@ function audit(ast: Node, source: string): Verdict {
   };
   walk.ancestor(ast, {
     Expression(node: AnyNode, ancestors: AnyNode[]) {
-      if (isForbiddenExpression(node, ancestors)) flag(node, ancestors);
+      if (isForbiddenExpression(node, ancestors, domBindings)) flag(node, ancestors);
     },
     Property(node: AnyNode, ancestors: AnyNode[]) {
       if (!isForbiddenProperty(node)) return;
@@ -1782,10 +3272,13 @@ function audit(ast: Node, source: string): Verdict {
     ObjectPattern(node: AnyNode, ancestors: AnyNode[]) {
       const items: AnyNode[] = node.properties || [];
       const origin = patternOrigin(node, ancestors);
-      const infos = origin.sources.map((src) => patternSourceInfo(src, ancestors));
+      const infos = origin.sources.map((src) => patternSourceInfo(src, ancestors, domBindings));
       const protectedSource = infos.some((info) => info.protected);
       const reflect = infos.some((info) => info.reflect);
       const dynamicSource = infos.some((info) => info.dynamic);
+      const hasRestSibling = items.some((p) => p.type === "RestElement");
+      const exportedPattern = isDirectExportedPattern(ancestors);
+      const fnOrClassSource = origin.sources.some((src) => isFunctionOrClassSource(src, ancestors));
       let kept = 0;
       for (const prop of items) {
         if (prop.type === "RestElement") {
@@ -1799,14 +3292,27 @@ function audit(ast: Node, source: string): Verdict {
           continue;
         }
         const key = propName(prop.key, prop.computed);
+        const resolvedKey =
+          key ?? (prop.computed ? resolveStaticStringExpr(prop.key, ancestors) : null);
         const inner = innerObjectPattern(prop.value);
-        const always = key !== null && ALWAYS_FORBIDDEN_PATTERN_KEYS.has(key);
+        const always = resolvedKey !== null && ALWAYS_FORBIDDEN_PATTERN_KEYS.has(resolvedKey);
         const contextual =
-          protectedSource && key !== null && (reflect || dynamicSource || PROTECTED_PATTERN_KEYS.has(key));
-        // A dynamic computed key cannot be audited on ANY source:
-        // `const { [k]: c } = v` can bind `constructor`/`__proto__` from
-        // whatever `v` is, so the property always goes.
-        const dynamicKey = prop.computed && key === null;
+          protectedSource &&
+          resolvedKey !== null &&
+          (reflect || dynamicSource || PROTECTED_PATTERN_KEYS.has(resolvedKey));
+        // Opaque computed destructuring keys (`const { [k]: x } = obj`) can
+        // extract `constructor`/`ownerDocument`/`defaultView` from any object.
+        // Exempt ONLY pure key-omission / rest-removal discards (`const { [id]: _,
+        // ...rest } = prev`) where the pattern has a `RestElement` sibling AND
+        // `prop.value` is an unexported `Identifier` never referenced in its scope.
+        const isPureKeyDiscard =
+          !protectedSource &&
+          !fnOrClassSource &&
+          hasRestSibling &&
+          !exportedPattern &&
+          prop.value?.type === "Identifier" &&
+          isBindingUnusedInScope(prop.value.name, ancestors);
+        const dynamicKey = prop.computed && resolvedKey === null && !isPureKeyDiscard;
         if (always || contextual || dynamicKey || (inner !== null && strippedPatterns.has(inner))) {
           cutProperty(prop, items);
           stripBindings(prop.value, ancestors);
@@ -1903,6 +3409,89 @@ function audit(ast: Node, source: string): Verdict {
         }
       },
     });
+  }
+  // Taint propagation for bindings initialized from a stripped global alias or
+  // walk-back chain (`const w = window; w.fetch(...)`, `const d =
+  // document.body[k]; const w = d[j]; const f = w["fetch"];`): even though
+  // `.eval` / `.fetch` are allowed on ordinary plain data objects (`move.eval`),
+  // they remain stripped on any binding derived from a neutralized global alias.
+  if (forbidden.length > 0) {
+    const forbiddenSet = new Set<AnyNode>(forbidden);
+    const taintedBindings = new Map<string, Set<AnyNode>>();
+    const addTainted = (name: string, scope: AnyNode | null): boolean => {
+      if (!scope) return false;
+      let scopes = taintedBindings.get(name);
+      if (!scopes) {
+        scopes = new Set();
+        taintedBindings.set(name, scopes);
+      }
+      if (scopes.has(scope)) return false;
+      scopes.add(scope);
+      return true;
+    };
+    const isTaintedRoot = (name: string | null, ancestors: AnyNode[]): boolean => {
+      if (!name) return false;
+      const scopes = taintedBindings.get(name);
+      if (!scopes) return false;
+      const scope = bindingScopeFor(name, ancestors);
+      return !!scope && scopes.has(scope);
+    };
+    for (let pass = 0; pass < 4; pass++) {
+      let changed = false;
+      walk.ancestor(ast, {
+        VariableDeclarator(node: AnyNode, ancestors: AnyNode[]) {
+          if (node.id?.type !== "Identifier" || !node.init) return;
+          const init = unwrapValue(node.init);
+          if (!init) return;
+          const directlyCut = forbiddenSet.has(node.init) || forbiddenSet.has(init);
+          const derived = !directlyCut && isTaintedRoot(rootIdentifier(init), ancestors);
+          if (directlyCut || derived) {
+            const scope = bindingScopeOf(ancestors, isInVarDeclaration(ancestors));
+            if (addTainted(node.id.name, scope)) changed = true;
+          }
+        },
+        AssignmentExpression(node: AnyNode, ancestors: AnyNode[]) {
+          if (node.left?.type !== "Identifier" || !node.right) return;
+          const rhs = unwrapValue(node.right);
+          if (!rhs) return;
+          const directlyCut = forbiddenSet.has(node.right) || forbiddenSet.has(rhs);
+          const derived = !directlyCut && isTaintedRoot(rootIdentifier(rhs), ancestors);
+          if (directlyCut || derived) {
+            const scope = bindingScopeFor(node.left.name, ancestors);
+            if (addTainted(node.left.name, scope)) changed = true;
+          }
+        },
+      });
+      if (!changed) break;
+    }
+    if (taintedBindings.size > 0) {
+      walk.ancestor(ast, {
+        Expression(node: AnyNode, ancestors: AnyNode[]) {
+          if (node.type === "CallExpression" || node.type === "NewExpression") {
+            const callee = unwrapValue(node.callee);
+            if (callee?.type === "MemberExpression" && isTaintedRoot(rootIdentifier(callee), ancestors)) {
+              const tail = propName(callee.property, callee.computed);
+              if (
+                isNonNumericDynamicProp(callee) ||
+                (tail && (FORBIDDEN_WINDOW_PROPS.has(tail) || FORBIDDEN_DOCUMENT_PROPS.has(tail)))
+              ) {
+                flag(node, ancestors);
+              }
+            }
+            return;
+          }
+          if (node.type === "MemberExpression" && isTaintedRoot(rootIdentifier(node), ancestors)) {
+            const tail = propName(node.property, node.computed);
+            if (
+              isNonNumericDynamicProp(node) ||
+              (tail && (FORBIDDEN_WINDOW_PROPS.has(tail) || FORBIDDEN_DOCUMENT_PROPS.has(tail)))
+            ) {
+              flag(node, ancestors);
+            }
+          }
+        },
+      });
+    }
   }
   // A local `export { f }` must name a binding the module still declares:
   // once the pattern audit removed `const { fetch: f } = window`, leaving
@@ -2011,7 +3600,7 @@ function auditImports(ast: Node): { error: string; loc?: { line?: number; column
       loc: firstLoc,
       error:
         `unsupported import${bad.length > 1 ? "s" : ""}: ${bad.map((s) => JSON.stringify(s)).join(", ")} — ` +
-        `built-in static imports are: react, react-dom/client, three (also exports OrbitControls, RoomEnvironment, RoundedBoxGeometry), ` +
+        `built-in static imports are: react, react-dom/client, indirect/kit, three (also exports OrbitControls, RoomEnvironment, RoundedBoxGeometry), ` +
         `d3, gsap, chart (or chart.js/auto), leaflet, cannon-es, matter-js, mnemonist, obliterator, pandemonium, ` +
         `graphology (also exports graphology-library namespaces), graphology-library, talisman (import named exports from the root specifier, not subpaths). ` +
         `For other packages use dynamic import("https://esm.sh/pkg@version") with a fallback.`,
@@ -2027,11 +3616,11 @@ function auditImports(ast: Node): { error: string; loc?: { line?: number; column
 }
 
 const REACT_SHIM_AVAILABLE_HINT =
-  "available hooks: useState, useReducer, useEffect, useLayoutEffect, useMemo, useCallback, " +
+  "available hooks: useState, useReducer, useEffect, useLayoutEffect, useInsertionEffect, useMemo, useCallback, " +
   "useRef, useContext, useId, useDebugValue, useImperativeHandle, useTransition, useDeferredValue, " +
-  "useSyncExternalStore, startTransition; components/helpers: Fragment, Children, Component, " +
-  "PureComponent, createElement, cloneElement, createContext, isValidElement, forwardRef, memo, " +
-  "createPortal, createRoot";
+  "useSyncExternalStore, startTransition; components/helpers: Fragment, Suspense, StrictMode, Children, Component, " +
+  "PureComponent, createElement, cloneElement, createContext, createRef, isValidElement, forwardRef, memo, " +
+  "createPortal, createRoot, flushSync";
 
 function moduleExportName(node: AnyNode | null | undefined): string | null {
   if (!node) return null;
@@ -2100,7 +3689,7 @@ function collectUsedTopLevelBindings(ast: Node): Set<string> {
  * `react/jsx-dev-runtime`).
  *
  * - Runtime references to names not exported by `react-shim.js` (e.g.
- *   `useOptimistic`, `Suspense`, `StrictMode`) fail compile/audit identically
+ *   `useOptimistic`, `useFormStatus`) fail compile/audit identically
  *   on both the lint (sucrase) and publish (`Bun.Transpiler`) paths.
  * - Unreferenced non-shim named specifiers (such as TypeScript type imports
  *   like `CSSProperties`, `ReactNode`, `FC`, `ChangeEvent` left behind by
@@ -2110,8 +3699,8 @@ function collectUsedTopLevelBindings(ast: Node): Set<string> {
 function auditReactShimImports(
   ast: Node,
   source: string,
+  usedTopLevel: Set<string> = collectUsedTopLevelBindings(ast),
 ): { error: { error: string; loc?: { line?: number; column?: number } } | null; stripRanges: Array<[number, number]> } {
-  const usedTopLevel = collectUsedTopLevelBindings(ast);
   const stripRanges: Array<[number, number]> = [];
   let error: { error: string; loc?: { line?: number; column?: number } } | null = null;
 
@@ -2164,6 +3753,129 @@ function auditReactShimImports(
         const importedName = moduleExportName(spec.local);
         if (importedName && importedName !== "default" && !REACT_SHIM_EXPORTS.has(importedName)) {
           fail(importedName, spec);
+          return;
+        }
+      }
+    },
+  });
+
+  return { error, stripRanges };
+}
+
+const KIT_EXPORT_SET = new Set<string>(KIT_EXPORTS);
+const KIT_AVAILABLE_HINT = `available exports: ${KIT_EXPORTS.join(", ")}`;
+
+/**
+ * Validate named imports/re-exports from the embedded `indirect/kit` helper
+ * module (exact parity with `auditReactShimImports`):
+ *
+ * - Default imports (`import kit from "indirect/kit"`) fail with an actionable
+ *   error because `indirect/kit` provides named exports only.
+ * - Runtime references to unknown named exports fail identically on both the
+ *   lint (sucrase) and publish (`Bun.Transpiler`) paths, listing `KIT_EXPORTS`.
+ * - Unreferenced non-kit named specifiers (e.g. TS type imports like `KpiItem`
+ *   that `Bun.Transpiler` leaves behind) are silently stripped in place with
+ *   newlines preserved so live serve never fails ESM linking.
+ */
+function auditKitImports(
+  ast: Node,
+  source: string,
+  usedTopLevel: Set<string> = collectUsedTopLevelBindings(ast),
+): { error: { error: string; loc?: { line?: number; column?: number } } | null; stripRanges: Array<[number, number]> } {
+  const stripRanges: Array<[number, number]> = [];
+  let error: { error: string; loc?: { line?: number; column?: number } } | null = null;
+
+  const failDefault = (node: AnyNode) => {
+    if (error) return;
+    const line: number | undefined = node.loc?.start?.line;
+    const column: number | undefined = node.loc?.start?.column;
+    const at = typeof line === "number" ? ` (line ${line})` : "";
+    error = {
+      loc: { line, column },
+      error:
+        `unsupported default import from "${KIT_MODULE_SPECIFIER}"${at} — ` +
+        `${KIT_MODULE_SPECIFIER} has named exports only, e.g. \`import { cssVar, usePersistedState } from "${KIT_MODULE_SPECIFIER}"\` (${KIT_AVAILABLE_HINT})`,
+    };
+  };
+
+  const failNamed = (name: string, node: AnyNode) => {
+    if (error) return;
+    const line: number | undefined = node.loc?.start?.line;
+    const column: number | undefined = node.loc?.start?.column;
+    const at = typeof line === "number" ? ` (line ${line})` : "";
+    error = {
+      loc: { line, column },
+      error: `unsupported ${KIT_MODULE_SPECIFIER} import '${name}'${at} — not exported by ${KIT_MODULE_SPECIFIER} (${KIT_AVAILABLE_HINT})`,
+    };
+  };
+
+  walk.simple(ast, {
+    ImportDeclaration(node: AnyNode) {
+      if (error) return;
+      const specStr = String(node.source?.value ?? "");
+      if (specStr !== KIT_MODULE_SPECIFIER) return;
+      const allSpecs: AnyNode[] = node.specifiers || [];
+      const defaultSpec = allSpecs.find((s) => s.type === "ImportDefaultSpecifier");
+      let unusedDefault = false;
+      if (defaultSpec) {
+        const localName: string | undefined = defaultSpec.local?.name;
+        if (localName && usedTopLevel.has(localName)) {
+          failDefault(defaultSpec);
+          return;
+        }
+        unusedDefault = true;
+      }
+      const namedSpecs = allSpecs.filter((s) => s.type === "ImportSpecifier");
+      const unusedBad: AnyNode[] = [];
+      for (const spec of namedSpecs) {
+        const importedName = moduleExportName(spec.imported);
+        if (!importedName) continue;
+        if (importedName === "default") {
+          const localName: string | undefined = spec.local?.name;
+          if (localName && usedTopLevel.has(localName)) {
+            failDefault(spec);
+            return;
+          }
+          unusedBad.push(spec);
+          continue;
+        }
+        if (KIT_EXPORT_SET.has(importedName)) continue;
+        const localName: string | undefined = spec.local?.name;
+        if (localName && usedTopLevel.has(localName)) {
+          failNamed(importedName, spec);
+          return;
+        }
+        unusedBad.push(spec);
+      }
+
+      if (!unusedDefault && unusedBad.length === 0) return;
+      const removedCount = unusedBad.length + (unusedDefault ? 1 : 0);
+      if (removedCount === allSpecs.length) {
+        stripRanges.push([node.start, node.end]);
+        return;
+      }
+      if (unusedDefault && defaultSpec) {
+        const after = source.slice(defaultSpec.end);
+        const commaMatch = /^(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*,/.exec(after);
+        stripRanges.push([defaultSpec.start, commaMatch ? defaultSpec.end + commaMatch[0].length : defaultSpec.end]);
+      }
+      for (const spec of unusedBad) {
+        stripRanges.push(cutItemWithComma(spec, namedSpecs, source));
+      }
+    },
+    ExportNamedDeclaration(node: AnyNode) {
+      if (error || !node.source) return;
+      const specStr = String(node.source.value ?? "");
+      if (specStr !== KIT_MODULE_SPECIFIER) return;
+      for (const spec of node.specifiers || []) {
+        const importedName = moduleExportName(spec.local);
+        if (!importedName) continue;
+        if (importedName === "default") {
+          failDefault(spec);
+          return;
+        }
+        if (!KIT_EXPORT_SET.has(importedName)) {
+          failNamed(importedName, spec);
           return;
         }
       }
@@ -2324,6 +4036,682 @@ export function auditCanvasCssVars(compiledCode: string): AuditFinding[] {
   return findings;
 }
 
+export type WidgetBehaviorAudit = {
+  errors: AuditFinding[];
+  warnings: AuditFinding[];
+};
+
+const BORDER_COLOR_STYLE_PROPS = new Set([
+  "borderColor",
+  "borderTopColor",
+  "borderRightColor",
+  "borderBottomColor",
+  "borderLeftColor",
+]);
+
+const MATH_ROUNDING_FNS = new Set(["round", "floor", "ceil", "trunc", "abs"]);
+
+function unwrapSyntax(node: AnyNode | null | undefined): AnyNode | null {
+  let cur = node;
+  while (cur && (cur.type === "ParenthesizedExpression" || cur.type === "ChainExpression")) {
+    cur = cur.expression;
+  }
+  return cur || null;
+}
+
+class ScopedBindingSet {
+  private map = new Map<string, Set<AnyNode>>();
+  add(name: string, scope: AnyNode | null): void {
+    if (!scope) return;
+    let scopes = this.map.get(name);
+    if (!scopes) {
+      scopes = new Set();
+      this.map.set(name, scopes);
+    }
+    scopes.add(scope);
+  }
+  has(name: string, ancestors: AnyNode[]): boolean {
+    const scopes = this.map.get(name);
+    if (!scopes) return false;
+    const scope = bindingScopeFor(name, ancestors);
+    return !!scope && scopes.has(scope);
+  }
+}
+
+class ScopedBindingMap<V> {
+  private map = new Map<string, Map<AnyNode, V>>();
+  set(name: string, scope: AnyNode | null, value: V): void {
+    if (!scope) return;
+    let scopes = this.map.get(name);
+    if (!scopes) {
+      scopes = new Map();
+      this.map.set(name, scopes);
+    }
+    scopes.set(scope, value);
+  }
+  get(name: string, ancestors: AnyNode[]): V | undefined {
+    const scopes = this.map.get(name);
+    if (!scopes) return undefined;
+    const scope = bindingScopeFor(name, ancestors);
+    return scope ? scopes.get(scope) : undefined;
+  }
+}
+
+function isHostBridgeExpr(
+  node: AnyNode | null | undefined,
+  hostAliases: ScopedBindingSet,
+  ancestors: AnyNode[],
+): boolean {
+  const cur = unwrapSyntax(node);
+  if (!cur) return false;
+  if (cur.type === "LogicalExpression" && (cur.operator === "||" || cur.operator === "??")) {
+    return (
+      isHostBridgeExpr(cur.left, hostAliases, ancestors) ||
+      isHostBridgeExpr(cur.right, hostAliases, ancestors)
+    );
+  }
+  if (cur.type === "ConditionalExpression") {
+    return (
+      isHostBridgeExpr(cur.consequent, hostAliases, ancestors) ||
+      isHostBridgeExpr(cur.alternate, hostAliases, ancestors)
+    );
+  }
+  if (cur.type === "Identifier") {
+    return cur.name === "__gu" || cur.name === "indirectUi" || hostAliases.has(cur.name, ancestors);
+  }
+  if (cur.type === "MemberExpression") {
+    const p = propName(cur.property, cur.computed);
+    if (p === "__gu" || p === "indirectUi") return true;
+  }
+  return false;
+}
+
+function isPerformanceNowCall(node: AnyNode | null | undefined): boolean {
+  const cur = unwrapSyntax(node);
+  if (!cur || cur.type !== "CallExpression") return false;
+  const callee = unwrapSyntax(cur.callee);
+  if (!callee || callee.type !== "MemberExpression") return false;
+  if (propName(callee.property, callee.computed) !== "now") return false;
+  const obj = unwrapSyntax(callee.object);
+  if (!obj) return false;
+  if (obj.type === "Identifier" && obj.name === "performance") return true;
+  if (obj.type === "MemberExpression" && propName(obj.property, obj.computed) === "performance") return true;
+  return false;
+}
+
+function isRawPerfNowExpr(
+  node: AnyNode | null | undefined,
+  perfNowVars: ScopedBindingSet,
+  perfNowRefs: ScopedBindingSet,
+  perfNowMemberPaths: Map<AnyNode, Set<string>>,
+  ancestors: AnyNode[],
+): boolean {
+  const cur = unwrapSyntax(node);
+  if (!cur) return false;
+  if (isPerformanceNowCall(cur)) return true;
+  if (cur.type === "Identifier") return perfNowVars.has(cur.name, ancestors);
+  if (cur.type === "MemberExpression") {
+    const p = propName(cur.property, cur.computed);
+    const obj = unwrapSyntax(cur.object);
+    if (p === "current" && obj?.type === "Identifier" && perfNowRefs.has(obj.name, ancestors)) return true;
+    const root = rootIdentifier(cur);
+    const props = memberProps(cur);
+    if (root && props && props.length > 0) {
+      const rootScope = bindingScopeFor(root, ancestors);
+      if (rootScope && perfNowMemberPaths.get(rootScope)?.has(`${root}.${props.join(".")}`)) return true;
+    }
+    return false;
+  }
+  if (cur.type === "BinaryExpression") {
+    // `performance.now() - t0` computes an elapsed duration (safe to persist),
+    // while `performance.now() + 5000` is still a page-relative deadline.
+    if (cur.operator === "-") return false;
+    if (cur.operator === "+") {
+      return (
+        isRawPerfNowExpr(cur.left, perfNowVars, perfNowRefs, perfNowMemberPaths, ancestors) ||
+        isRawPerfNowExpr(cur.right, perfNowVars, perfNowRefs, perfNowMemberPaths, ancestors)
+      );
+    }
+    return false;
+  }
+  if (cur.type === "CallExpression") {
+    const callee = unwrapSyntax(cur.callee);
+    if (callee?.type === "Identifier" && callee.name === "Number") {
+      return isRawPerfNowExpr(cur.arguments?.[0], perfNowVars, perfNowRefs, perfNowMemberPaths, ancestors);
+    }
+    if (
+      callee?.type === "MemberExpression" &&
+      callee.object?.type === "Identifier" &&
+      callee.object.name === "Math" &&
+      MATH_ROUNDING_FNS.has(propName(callee.property, callee.computed) ?? "")
+    ) {
+      return isRawPerfNowExpr(cur.arguments?.[0], perfNowVars, perfNowRefs, perfNowMemberPaths, ancestors);
+    }
+    return false;
+  }
+  if (cur.type === "ConditionalExpression") {
+    return (
+      isRawPerfNowExpr(cur.consequent, perfNowVars, perfNowRefs, perfNowMemberPaths, ancestors) ||
+      isRawPerfNowExpr(cur.alternate, perfNowVars, perfNowRefs, perfNowMemberPaths, ancestors)
+    );
+  }
+  if (cur.type === "LogicalExpression") {
+    return (
+      isRawPerfNowExpr(cur.left, perfNowVars, perfNowRefs, perfNowMemberPaths, ancestors) ||
+      isRawPerfNowExpr(cur.right, perfNowVars, perfNowRefs, perfNowMemberPaths, ancestors)
+    );
+  }
+  return false;
+}
+
+function resolveDefaultExportFn(ast: Node): AnyNode | null {
+  const body: AnyNode[] = (ast as AnyNode).body || [];
+  const topFns = new Map<string, AnyNode>();
+  const unwrapComponentExpr = (expr: AnyNode | null | undefined): AnyNode | null => {
+    const cur = unwrapSyntax(expr);
+    if (!cur) return null;
+    if (
+      cur.type === "FunctionDeclaration" ||
+      cur.type === "FunctionExpression" ||
+      cur.type === "ArrowFunctionExpression"
+    ) {
+      return cur;
+    }
+    if (cur.type === "CallExpression") {
+      const callee = unwrapSyntax(cur.callee);
+      const name =
+        callee?.type === "Identifier"
+          ? callee.name
+          : callee?.type === "MemberExpression"
+            ? propName(callee.property, callee.computed)
+            : null;
+      if (name === "memo" || name === "forwardRef") {
+        return unwrapComponentExpr(cur.arguments?.[0]);
+      }
+    }
+    return null;
+  };
+  for (const stmt of body) {
+    const target = stmt?.type === "ExportNamedDeclaration" ? stmt.declaration : stmt;
+    if (!target) continue;
+    if (target.type === "FunctionDeclaration" && target.id?.name) {
+      topFns.set(target.id.name, target);
+    } else if (target.type === "VariableDeclaration") {
+      for (const decl of target.declarations || []) {
+        if (decl.id?.type === "Identifier") {
+          const fn = unwrapComponentExpr(decl.init);
+          if (fn) topFns.set(decl.id.name, fn);
+        }
+      }
+    }
+  }
+  const def = body.find((n) => n.type === "ExportDefaultDeclaration");
+  if (def) {
+    const decl = unwrapSyntax(def.declaration);
+    if (decl?.type === "Identifier") return topFns.get(decl.name) ?? null;
+    const direct = unwrapComponentExpr(decl);
+    if (direct) return direct;
+    if (decl?.type === "CallExpression") {
+      const arg0 = unwrapSyntax(decl.arguments?.[0]);
+      if (arg0?.type === "Identifier") return topFns.get(arg0.name) ?? null;
+    }
+    return null;
+  }
+  for (const stmt of body) {
+    if (stmt.type !== "ExportNamedDeclaration" || stmt.source || !Array.isArray(stmt.specifiers)) continue;
+    const spec = stmt.specifiers.find(
+      (s: AnyNode) =>
+        s?.type === "ExportSpecifier" &&
+        (s.exported?.name === "default" || s.exported?.value === "default"),
+    );
+    if (spec?.local?.name) return topFns.get(spec.local.name) ?? null;
+  }
+  return null;
+}
+
+function functionUsesArguments(fnNode: AnyNode): boolean {
+  let used = false;
+  try {
+    walk.ancestor(fnNode.body, {
+      Identifier(id: AnyNode, ancestors: AnyNode[]) {
+        if (used || id.name !== "arguments") return;
+        const full = [fnNode, ...ancestors];
+        if (!isIdentifierReference(id, full)) return;
+        // Only counts if not inside a nested non-arrow function.
+        for (let i = ancestors.length - 2; i >= 0; i--) {
+          const t = ancestors[i].type;
+          if (t === "FunctionDeclaration" || t === "FunctionExpression") return;
+        }
+        used = true;
+      },
+    });
+  } catch {
+    return false;
+  }
+  return used;
+}
+
+/**
+ * Zero-cost static interactive-bug checks run on compiled widget ESM during
+ * lint (positions map back through the sucrase+sanitize source map to the
+ * model's original TSX lines):
+ *
+ *  - Save-without-hydrate (`error`): calls `saveState(...)`, yet default-
+ *    exported `App` takes 0 parameters and never reads `__gu.state` /
+ *    `indirectUi.state`.
+ *  - `performance.now()` persisted in `saveState` (`error`): `performance.now()`
+ *    resets to 0 on reload; use `Date.now()` for reload-safe timestamps.
+ *  - `saveState(...)` or `attach(...)` directly inside `useEffect` /
+ *    `useLayoutEffect` body (`error`): overwrites persisted state on mount or
+ *    violates the user-gesture requirement (event listener callbacks registered
+ *    inside `useEffect` are allowed).
+ *  - Inline `border` shorthand after `borderColor` in the same style object
+ *    (`warning`): `border` overwrites `borderColor`.
+ */
+export function auditWidgetBehavior(compiledCode: string): WidgetBehaviorAudit {
+  const ast = parseModelModule(compiledCode);
+  if (!ast) return { errors: [], warnings: [] };
+
+  const errors: AuditFinding[] = [];
+  const warnings: AuditFinding[] = [];
+  const seenErrorPos = new Set<string>();
+  const seenWarnPos = new Set<string>();
+  const pushError = (node: AnyNode, key: string, reason: string) => {
+    const sig = `${key}:${node?.start ?? -1}`;
+    if (seenErrorPos.has(sig)) return;
+    seenErrorPos.add(sig);
+    errors.push({ line: node?.loc?.start?.line, column: node?.loc?.start?.column, reason });
+  };
+  const pushWarning = (node: AnyNode, key: string, reason: string) => {
+    const sig = `${key}:${node?.start ?? -1}`;
+    if (seenWarnPos.has(sig)) return;
+    seenWarnPos.add(sig);
+    warnings.push({ line: node?.loc?.start?.line, column: node?.loc?.start?.column, reason });
+  };
+
+  // Pass 1: collect lexically scoped host bridge aliases (`const gu = window.__gu`),
+  // destructured host methods (`const { saveState, attach, state } = window.__gu`),
+  // `performance.now()` timestamp bindings/refs, and local object snapshots.
+  const hostAliases = new ScopedBindingSet();
+  const saveStateAliases = new ScopedBindingSet();
+  const attachAliases = new ScopedBindingSet();
+  const perfNowVars = new ScopedBindingSet();
+  const perfNowRefs = new ScopedBindingSet();
+  const perfNowMemberPaths = new Map<AnyNode, Set<string>>();
+  const stateSetterToVar = new ScopedBindingMap<{ varName: string; scope: AnyNode }>();
+  const localObjectExprs = new ScopedBindingMap<{ expr: AnyNode; ancestors: AnyNode[] }>();
+  let readsHostState = false;
+
+  const isHookCall = (node: AnyNode | null | undefined, hookName: string): boolean => {
+    const cur = unwrapSyntax(node);
+    if (!cur || cur.type !== "CallExpression") return false;
+    const callee = unwrapSyntax(cur.callee);
+    if (callee?.type === "Identifier" && callee.name === hookName) return true;
+    if (callee?.type === "MemberExpression" && propName(callee.property, callee.computed) === hookName) return true;
+    return false;
+  };
+
+  try {
+    walk.ancestor(ast, {
+      ImportDeclaration(node: AnyNode) {
+        if (String(node.source?.value ?? "") !== KIT_MODULE_SPECIFIER) return;
+        for (const spec of node.specifiers || []) {
+          if (spec.type === "ImportNamespaceSpecifier") {
+            readsHostState = true;
+          } else if (spec.type === "ImportSpecifier" && moduleExportName(spec.imported) === "usePersistedState") {
+            readsHostState = true;
+          }
+        }
+      },
+      VariableDeclarator(node: AnyNode, ancestors: AnyNode[]) {
+        if (!node.init) return;
+        const init = unwrapSyntax(node.init);
+        if (!init) return;
+        const declScope = bindingScopeOf(ancestors, isInVarDeclaration(ancestors));
+        if (node.id?.type === "Identifier") {
+          const name: string = node.id.name;
+          if (isHostBridgeExpr(init, hostAliases, ancestors)) {
+            hostAliases.add(name, declScope);
+          } else if (init.type === "MemberExpression" && isHostBridgeExpr(init.object, hostAliases, ancestors)) {
+            const p = propName(init.property, init.computed);
+            if (p === "saveState") saveStateAliases.add(name, declScope);
+            else if (p === "attach") attachAliases.add(name, declScope);
+            else if (p === "state") readsHostState = true;
+          }
+          if (init.type === "ObjectExpression") {
+            localObjectExprs.set(name, declScope, { expr: init, ancestors: [...ancestors] });
+          }
+          if (isRawPerfNowExpr(init, perfNowVars, perfNowRefs, perfNowMemberPaths, ancestors)) {
+            perfNowVars.add(name, declScope);
+          }
+          if (
+            isHookCall(init, "useRef") &&
+            isRawPerfNowExpr(init.arguments?.[0], perfNowVars, perfNowRefs, perfNowMemberPaths, ancestors)
+          ) {
+            perfNowRefs.add(name, declScope);
+          }
+        } else if (node.id?.type === "ObjectPattern" && isHostBridgeExpr(init, hostAliases, ancestors)) {
+          for (const prop of node.id.properties || []) {
+            if (prop.type !== "Property") continue;
+            const k = propName(prop.key, prop.computed);
+            const localName = prop.value?.type === "Identifier" ? prop.value.name : null;
+            if (k === "saveState" && localName) saveStateAliases.add(localName, declScope);
+            else if (k === "attach" && localName) attachAliases.add(localName, declScope);
+            else if (k === "state") readsHostState = true;
+          }
+        } else if (node.id?.type === "ArrayPattern" && isHookCall(init, "useState")) {
+          const els: AnyNode[] = node.id.elements || [];
+          const valName = els[0]?.type === "Identifier" ? els[0].name : null;
+          const setName = els[1]?.type === "Identifier" ? els[1].name : null;
+          if (valName && setName && declScope) {
+            stateSetterToVar.set(setName, declScope, { varName: valName, scope: declScope });
+          }
+          const arg0 = unwrapSyntax(init.arguments?.[0]);
+          if (valName && arg0) {
+            if (isRawPerfNowExpr(arg0, perfNowVars, perfNowRefs, perfNowMemberPaths, ancestors)) {
+              perfNowVars.add(valName, declScope);
+            } else if (
+              (arg0.type === "ArrowFunctionExpression" || arg0.type === "FunctionExpression") &&
+              arg0.body &&
+              arg0.body.type !== "BlockStatement" &&
+              isRawPerfNowExpr(arg0.body, perfNowVars, perfNowRefs, perfNowMemberPaths, [...ancestors, arg0])
+            ) {
+              perfNowVars.add(valName, declScope);
+            }
+          }
+        }
+      },
+      AssignmentExpression(node: AnyNode, ancestors: AnyNode[]) {
+        if (!isRawPerfNowExpr(node.right, perfNowVars, perfNowRefs, perfNowMemberPaths, ancestors)) return;
+        if (node.left?.type === "Identifier") {
+          perfNowVars.add(node.left.name, bindingScopeFor(node.left.name, ancestors));
+        } else if (node.left?.type === "MemberExpression") {
+          const root = rootIdentifier(node.left);
+          const props = memberProps(node.left);
+          if (root && props && props.length > 0) {
+            const rootScope = bindingScopeFor(root, ancestors);
+            if (props.length === 1 && props[0] === "current") {
+              perfNowRefs.add(root, rootScope);
+            } else if (rootScope) {
+              let set = perfNowMemberPaths.get(rootScope);
+              if (!set) {
+                set = new Set();
+                perfNowMemberPaths.set(rootScope, set);
+              }
+              set.add(`${root}.${props.join(".")}`);
+            }
+          }
+        }
+      },
+      CallExpression(node: AnyNode, ancestors: AnyNode[]) {
+        const callee = unwrapSyntax(node.callee);
+        if (callee?.type === "Identifier") {
+          const stateInfo = stateSetterToVar.get(callee.name, ancestors);
+          if (
+            stateInfo &&
+            isRawPerfNowExpr(node.arguments?.[0], perfNowVars, perfNowRefs, perfNowMemberPaths, ancestors)
+          ) {
+            perfNowVars.add(stateInfo.varName, stateInfo.scope);
+          }
+        }
+      },
+      MemberExpression(node: AnyNode, ancestors: AnyNode[]) {
+        if (propName(node.property, node.computed) === "state" && isHostBridgeExpr(node.object, hostAliases, ancestors)) {
+          readsHostState = true;
+        }
+      },
+    });
+  } catch {
+    return { errors: [], warnings: [] };
+  }
+
+  const hostCallKind = (callNode: AnyNode, ancestors: AnyNode[]): "saveState" | "attach" | null => {
+    const callee = unwrapSyntax(callNode?.callee);
+    if (!callee) return null;
+    if (callee.type === "MemberExpression") {
+      const tail = propName(callee.property, callee.computed);
+      if ((tail === "saveState" || tail === "attach") && isHostBridgeExpr(callee.object, hostAliases, ancestors)) {
+        return tail;
+      }
+      return null;
+    }
+    if (callee.type === "Identifier") {
+      if (saveStateAliases.has(callee.name, ancestors)) return "saveState";
+      if (attachAliases.has(callee.name, ancestors)) return "attach";
+      if (callee.name === "saveState" && !isLocallyBound("saveState", ancestors)) return "saveState";
+    }
+    return null;
+  };
+
+  // Pass 2: collect saveState calls, check performance.now() in saveState,
+  // check direct saveState/attach inside useEffect/useLayoutEffect bodies,
+  // and check inline style `border` shorthand after `borderColor`.
+  const saveStateCalls: AnyNode[] = [];
+
+  const checkPerfNowInSaveArg = (
+    expr: AnyNode | null | undefined,
+    ancestors: AnyNode[],
+    visitedExprs: Set<AnyNode>,
+  ): void => {
+    const cur = unwrapSyntax(expr);
+    if (!cur) return;
+    if (isRawPerfNowExpr(cur, perfNowVars, perfNowRefs, perfNowMemberPaths, ancestors)) {
+      pushError(
+        cur,
+        "perf-now-save",
+        "performance.now() is relative to page load and resets to 0 on reload — do not persist it in saveState(); use Date.now() for reload-safe wall-clock timestamps",
+      );
+      return;
+    }
+    if (cur.type === "Identifier") {
+      const objEntry = localObjectExprs.get(cur.name, ancestors);
+      if (objEntry && !visitedExprs.has(objEntry.expr)) {
+        visitedExprs.add(objEntry.expr);
+        checkPerfNowInSaveArg(objEntry.expr, objEntry.ancestors, visitedExprs);
+      }
+      return;
+    }
+    if (cur.type === "ObjectExpression") {
+      for (const prop of cur.properties || []) {
+        if (prop.type === "SpreadElement") {
+          checkPerfNowInSaveArg(prop.argument, ancestors, visitedExprs);
+        } else if (prop.type === "Property") {
+          checkPerfNowInSaveArg(prop.value, ancestors, visitedExprs);
+        }
+      }
+      return;
+    }
+    if (cur.type === "ArrayExpression") {
+      for (const el of cur.elements || []) {
+        if (el) checkPerfNowInSaveArg(el.type === "SpreadElement" ? el.argument : el, ancestors, visitedExprs);
+      }
+    }
+  };
+
+  const walkEffectDirectBody = (node: AnyNode | null | undefined, ancestors: AnyNode[]): void => {
+    if (!node || typeof node !== "object") return;
+    const nextAncestors = [...ancestors, node];
+    switch (node.type) {
+      // Never descend into nested non-IIFE function/class declarations or
+      // callbacks (e.g. `window.addEventListener("keydown", () => saveState(...))`
+      // or cleanup `return () => ...`).
+      case "FunctionDeclaration":
+      case "FunctionExpression":
+      case "ArrowFunctionExpression":
+      case "ClassDeclaration":
+      case "ClassExpression":
+        return;
+      case "CallExpression": {
+        const kind = hostCallKind(node, nextAncestors);
+        if (kind === "saveState") {
+          pushError(
+            node,
+            "effect-save",
+            "saveState() called directly inside useEffect/useLayoutEffect — reactive saving overwrites persisted state on mount; call saveState() only from explicit user action handlers",
+          );
+        } else if (kind === "attach") {
+          pushError(
+            node,
+            "effect-attach",
+            "attach() called directly inside useEffect/useLayoutEffect — host attachments require an explicit user gesture (click/submit handler), not mount/effect execution",
+          );
+        }
+        const unwrappedCallee = unwrapSyntax(node.callee);
+        if (
+          unwrappedCallee &&
+          (unwrappedCallee.type === "ArrowFunctionExpression" || unwrappedCallee.type === "FunctionExpression")
+        ) {
+          walkEffectDirectBody(unwrappedCallee.body, [...nextAncestors, unwrappedCallee]);
+        } else {
+          walkEffectDirectBody(node.callee, nextAncestors);
+        }
+        for (const arg of node.arguments || []) {
+          walkEffectDirectBody(arg, nextAncestors);
+        }
+        return;
+      }
+      case "BlockStatement":
+        for (const stmt of node.body || []) walkEffectDirectBody(stmt, nextAncestors);
+        return;
+      case "ExpressionStatement":
+        walkEffectDirectBody(node.expression, nextAncestors);
+        return;
+      case "ReturnStatement":
+        walkEffectDirectBody(node.argument, nextAncestors);
+        return;
+      case "IfStatement":
+        walkEffectDirectBody(node.test, nextAncestors);
+        walkEffectDirectBody(node.consequent, nextAncestors);
+        walkEffectDirectBody(node.alternate, nextAncestors);
+        return;
+      case "SwitchStatement":
+        walkEffectDirectBody(node.discriminant, nextAncestors);
+        for (const c of node.cases || []) {
+          for (const stmt of c.consequent || []) walkEffectDirectBody(stmt, nextAncestors);
+        }
+        return;
+      case "ForStatement":
+        walkEffectDirectBody(node.init, nextAncestors);
+        walkEffectDirectBody(node.test, nextAncestors);
+        walkEffectDirectBody(node.update, nextAncestors);
+        walkEffectDirectBody(node.body, nextAncestors);
+        return;
+      case "ForInStatement":
+      case "ForOfStatement":
+        walkEffectDirectBody(node.right, nextAncestors);
+        walkEffectDirectBody(node.body, nextAncestors);
+        return;
+      case "WhileStatement":
+      case "DoWhileStatement":
+        walkEffectDirectBody(node.test, nextAncestors);
+        walkEffectDirectBody(node.body, nextAncestors);
+        return;
+      case "TryStatement":
+        walkEffectDirectBody(node.block, nextAncestors);
+        if (node.handler) walkEffectDirectBody(node.handler.body, nextAncestors);
+        walkEffectDirectBody(node.finalizer, nextAncestors);
+        return;
+      case "LabeledStatement":
+        walkEffectDirectBody(node.body, nextAncestors);
+        return;
+      case "VariableDeclaration":
+        for (const decl of node.declarations || []) walkEffectDirectBody(decl.init, nextAncestors);
+        return;
+      case "ChainExpression":
+      case "ParenthesizedExpression":
+        walkEffectDirectBody(node.expression, nextAncestors);
+        return;
+      case "LogicalExpression":
+      case "BinaryExpression":
+      case "AssignmentExpression":
+        walkEffectDirectBody(node.left, nextAncestors);
+        walkEffectDirectBody(node.right, nextAncestors);
+        return;
+      case "ConditionalExpression":
+        walkEffectDirectBody(node.test, nextAncestors);
+        walkEffectDirectBody(node.consequent, nextAncestors);
+        walkEffectDirectBody(node.alternate, nextAncestors);
+        return;
+      case "SequenceExpression":
+        for (const ex of node.expressions || []) walkEffectDirectBody(ex, nextAncestors);
+        return;
+      case "UnaryExpression":
+      case "AwaitExpression":
+      case "SpreadElement":
+        walkEffectDirectBody(node.argument, nextAncestors);
+        return;
+      case "ArrayExpression":
+        for (const el of node.elements || []) walkEffectDirectBody(el, nextAncestors);
+        return;
+      case "ObjectExpression":
+        for (const prop of node.properties || []) {
+          if (prop.type === "SpreadElement") walkEffectDirectBody(prop.argument, nextAncestors);
+          else if (prop.type === "Property") walkEffectDirectBody(prop.value, nextAncestors);
+        }
+        return;
+      case "NewExpression":
+        walkEffectDirectBody(node.callee, nextAncestors);
+        for (const arg of node.arguments || []) walkEffectDirectBody(arg, nextAncestors);
+        return;
+      default:
+        return;
+    }
+  };
+
+  try {
+    walk.ancestor(ast, {
+      CallExpression(node: AnyNode, ancestors: AnyNode[]) {
+        const kind = hostCallKind(node, ancestors);
+        if (kind === "saveState") {
+          saveStateCalls.push(node);
+          if (node.arguments?.[0]) {
+            checkPerfNowInSaveArg(node.arguments[0], ancestors, new Set());
+          }
+        }
+        if (isHookCall(node, "useEffect") || isHookCall(node, "useLayoutEffect")) {
+          const cb = unwrapSyntax(node.arguments?.[0]);
+          if (cb && (cb.type === "ArrowFunctionExpression" || cb.type === "FunctionExpression")) {
+            walkEffectDirectBody(cb.body, [...ancestors, cb]);
+          }
+        }
+      },
+      ObjectExpression(node: AnyNode) {
+        let seenBorderColor = false;
+        for (const prop of node.properties || []) {
+          if (prop.type !== "Property") continue;
+          const key = propName(prop.key, prop.computed);
+          if (!key) continue;
+          if (BORDER_COLOR_STYLE_PROPS.has(key)) {
+            seenBorderColor = true;
+          } else if (key === "border" && seenBorderColor) {
+            pushWarning(
+              prop,
+              "style-border-shorthand",
+              "inline style sets `border` shorthand after `borderColor` in the same object — `border` overwrites `borderColor`; put `border` before `borderColor` or use `borderWidth`/`borderStyle`",
+            );
+          }
+        }
+      },
+    });
+  } catch {
+    return { errors, warnings };
+  }
+
+  // Check 1: saveState called, yet default export takes 0 params and module never reads host state.
+  if (saveStateCalls.length > 0 && !readsHostState) {
+    const defaultFn = resolveDefaultExportFn(ast);
+    if (defaultFn && (defaultFn.params?.length ?? 0) === 0 && !functionUsesArguments(defaultFn)) {
+      pushError(
+        saveStateCalls[0],
+        "save-without-hydrate",
+        "saveState() is called, but the default-exported component takes 0 parameters and never reads window.__gu.state / window.indirectUi.state — saved state will be lost on reload (accept props in App(props) or read window.__gu.state)",
+      );
+    }
+  }
+
+  return { errors, warnings };
+}
+
 export type ModelModuleResult =
   | { ok: true; code: string; stripped: AuditFinding[]; map: object }
   | { ok: false; error: string; errorLoc?: { line?: number; column?: number } };
@@ -2339,12 +4727,18 @@ export function sanitizeModelModule(compiledCode: string): ModelModuleResult {
   const importError = auditImports(ast);
   if (importError) return { ok: false, error: importError.error, errorLoc: importError.loc };
   try {
-    const reactAudit = auditReactShimImports(ast, compiledCode);
+    const usedTopLevel = collectUsedTopLevelBindings(ast);
+    const reactAudit = auditReactShimImports(ast, compiledCode, usedTopLevel);
     if (reactAudit.error) {
       return { ok: false, error: reactAudit.error.error, errorLoc: reactAudit.error.loc };
     }
+    const kitAudit = auditKitImports(ast, compiledCode, usedTopLevel);
+    if (kitAudit.error) {
+      return { ok: false, error: kitAudit.error.error, errorLoc: kitAudit.error.loc };
+    }
     const verdict = audit(ast, compiledCode);
-    if (reactAudit.stripRanges.length > 0) verdict.silentCuts = reactAudit.stripRanges;
+    const silentCuts = [...reactAudit.stripRanges, ...kitAudit.stripRanges];
+    if (silentCuts.length > 0) verdict.silentCuts = silentCuts;
     const { code, map } = sanitizeCode(compiledCode, verdict);
     return { ok: true, code, map, stripped: verdict.stripped };
   } catch {

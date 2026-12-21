@@ -27,7 +27,7 @@ export function ScrollOverlays() {
   when={t.historyHasNewer?.()}
   fallback={
     <Show when={!t.isAtBottom() && t.messages().length > 0}>
-      <div class="absolute bottom-full inset-x-0 mb-2 flex justify-end pointer-events-none z-30 px-4">
+      <div class="absolute bottom-full inset-x-0 mb-2 flex justify-center pointer-events-none z-30 px-4">
         <button
           type="button"
           ref={press}
@@ -41,7 +41,7 @@ export function ScrollOverlays() {
     </Show>
   }
 >
-  <div class="absolute bottom-full inset-x-0 mb-2 flex justify-end pointer-events-none z-30 px-4">
+  <div class="absolute bottom-full inset-x-0 mb-2 flex justify-center pointer-events-none z-30 px-4">
     <button
       type="button"
       ref={press}

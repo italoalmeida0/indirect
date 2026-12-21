@@ -34,10 +34,14 @@ type WidgetLintError struct {
 
 // WidgetLintResult is the gateway lint outcome for one widget source.
 type WidgetLintResult struct {
-	OK         bool              `json:"ok"`
-	Errors     []WidgetLintError `json:"errors,omitempty"`
-	Output     string            `json:"output,omitempty"`
-	DurationMs int64             `json:"durationMs,omitempty"`
+	OK     bool              `json:"ok"`
+	Errors []WidgetLintError `json:"errors,omitempty"`
+	// Warnings carries actionable non-fatal functional/interactive findings
+	// from live smoke-render checks (e.g. unwired controls, dead buttons,
+	// paused-loop issues).
+	Warnings   []string `json:"warnings,omitempty"`
+	Output     string   `json:"output,omitempty"`
+	DurationMs int64    `json:"durationMs,omitempty"`
 	// Notes carries non-fatal observations from the lint (how much of the
 	// 3D/WebGL path the smoke render exercised, polyfill notes).
 	Notes []string `json:"notes,omitempty"`
@@ -135,6 +139,16 @@ func runWidgetLint(ctx context.Context, lint WidgetLintFunc, id, source, test, s
 	return res
 }
 
+func nonEmptyWarnings(warnings []string) []string {
+	var out []string
+	for _, w := range warnings {
+		if trimmed := strings.TrimSpace(w); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
 // renderWidgetLintText is the lint tool's plain-text body: one line per
 // finding plus the trailing verdict. The frontend paints it red when the
 // result is not ok.
@@ -162,9 +176,23 @@ func renderWidgetLintText(res WidgetLintResult, id string) string {
 		}
 		fmt.Fprintf(&b, "%s\n", out)
 	}
+	warnings := nonEmptyWarnings(res.Warnings)
 	if res.OK {
-		fmt.Fprintf(&b, "LINT OK: %s (%dms)\n", id, res.DurationMs)
+		if len(warnings) > 0 {
+			fmt.Fprintf(&b, "LINT OK — INTERACTIVE WARNINGS: %s (%dms)\n", id, res.DurationMs)
+			for _, w := range warnings {
+				fmt.Fprintf(&b, "- %s\n", w)
+			}
+		} else {
+			fmt.Fprintf(&b, "LINT OK: %s (%dms)\n", id, res.DurationMs)
+		}
 	} else {
+		if len(warnings) > 0 {
+			b.WriteString("INTERACTIVE WARNINGS:\n")
+			for _, w := range warnings {
+				fmt.Fprintf(&b, "- %s\n", w)
+			}
+		}
 		fmt.Fprintf(&b, "LINT FAILED: %s (%d error(s))\n", id, len(res.Errors))
 	}
 	return b.String()
@@ -218,22 +246,25 @@ type widgetSetArgs struct {
 	SrcFile string `json:"src_file"`
 	// State is the fence `state:` JSON the widget will render with — the
 	// lint uses it as props so the smoke render matches what users see.
-	State  flexJSONString `json:"state"`
-	Delete bool           `json:"delete"`
+	State flexJSONString `json:"state"`
+	// Test is optional inline JS/TS verification code run in the same gateway
+	// lint pass (zero extra turns).
+	Test   string `json:"test,omitempty"`
+	Delete bool   `json:"delete"`
 }
 
 func (t *WidgetSetTool) Name() string { return "widget_set" }
 func (t *WidgetSetTool) Description() string {
 	if t.AllowSrcFile {
-		return "Create, replace or delete an interactive widget in this session. The transcript fence only carries headers (`widget_id:`, `placeholder:`, `state:`) and links the widget by id — this tool stores the widget's TSX source under that id. The source is a raw TSX module (no fence markers): a React 18 function component (`export default function App`) as a single JSX/TSX file, TypeScript allowed. Pass the source directly with `content`, or import an existing workspace file with `src_file` (write the file first with write/edit/bash). The source is linted at the gateway on every save (compile, import audit, smoke render) — fix any reported error before referencing the widget. To update an existing widget, edit its workspace file and re-import with `src_file`, or pass the updated source via `content`. Pass `delete: true` to remove the widget."
+		return "Create, replace or delete an interactive widget in this session. The transcript fence only carries headers (`widget_id:`, `placeholder:`, `state:`) and links the widget by id — this tool stores the widget's TSX source under that id. The source is a raw TSX module (no fence markers): a React 18 function component (`export default function App`) as a single JSX/TSX file, TypeScript allowed. Pass the source directly with `content`, or import an existing workspace file with `src_file` (write the file first with write/edit/bash). The source is linted at the gateway on every save (compile, import audit, smoke render) — fix any reported error before referencing the widget. Pass optional `test` (10–25 line JS/TS snippet that ALWAYS imports the widget module — include `import \"widget\";` even when asserting on already-mounted `document.body`, or `import App, { helper } from \"widget\";` for your named exported helpers; do NOT write `import { render } from \"widget\"`) to verify core logic invariants in the same lint pass with zero extra turns. To update an existing widget, edit its workspace file and re-import with `src_file`, or pass the updated source via `content`. Pass `delete: true` to remove the widget."
 	}
-	return "Create, replace or delete an interactive widget in this session. The transcript fence only carries headers (`widget_id:`, `placeholder:`, `state:`) and links the widget by id — this tool stores the widget's TSX source under that id. The source is a raw TSX module (no fence markers): a React 18 function component (`export default function App`) as a single JSX/TSX file, TypeScript allowed — pass it with `content`. The source is linted at the gateway on every save (compile, import audit, smoke render) — fix any reported error before referencing the widget. To CHANGE an existing widget, prefer widget_edit (targeted replacements) over re-sending the whole source here — only rewrite from scratch with this tool when the edits are too tangled to express. Pass `delete: true` to remove the widget."
+	return "Create, replace or delete an interactive widget in this session. The transcript fence only carries headers (`widget_id:`, `placeholder:`, `state:`) and links the widget by id — this tool stores the widget's TSX source under that id. The source is a raw TSX module (no fence markers): a React 18 function component (`export default function App`) as a single JSX/TSX file, TypeScript allowed — pass it with `content`. The source is linted at the gateway on every save (compile, import audit, smoke render) — fix any reported error before referencing the widget. Pass optional `test` (10–25 line JS/TS snippet that ALWAYS imports the widget module — include `import \"widget\";` even when asserting on already-mounted `document.body`, or `import App, { helper } from \"widget\";` for your named exported helpers; do NOT write `import { render } from \"widget\"`) to verify core logic invariants in the same lint pass with zero extra turns. To CHANGE an existing widget, prefer widget_edit (targeted replacements) over re-sending the whole source here — only rewrite from scratch with this tool when the edits are too tangled to express. Pass `delete: true` to remove the widget."
 }
 func (t *WidgetSetTool) Schema() json.RawMessage {
 	if t.AllowSrcFile {
-		return json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Widget id — the same id the generative_ui fence links with its widget_id: header"},"content":{"type":"string","description":"The widget TSX source (raw module, no fence markers). Mutually exclusive with src_file."},"src_file":{"type":"string","description":"Workspace file to import as the widget source (created with write/edit/bash first). Mutually exclusive with content."},"state":{"type":"string","description":"The fence state JSON the widget renders with (its props). The lint smoke-renders with exactly this state."},"delete":{"type":"boolean","description":"Delete the widget with this id instead of storing it"}},"required":["id"]}`)
+		return json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Widget id — the same id the generative_ui fence links with its widget_id: header"},"content":{"type":"string","description":"The widget TSX source (raw module, no fence markers). Mutually exclusive with src_file."},"src_file":{"type":"string","description":"Workspace file to import as the widget source (created with write/edit/bash first). Mutually exclusive with content."},"state":{"type":"string","description":"The fence state JSON the widget renders with (its props). The lint smoke-renders with exactly this state."},"test":{"type":"string","description":"Optional 10–25 line JS/TS snippet that ALWAYS imports \"widget\" (include import \"widget\"; even when asserting on already-mounted document.body, or import App, { helper } from \"widget\"; — do NOT write import { render } from \"widget\") to verify core logic invariants in the same lint pass with zero extra turns."},"delete":{"type":"boolean","description":"Delete the widget with this id instead of storing it"}},"required":["id"]}`)
 	}
-	return json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Widget id — the same id the generative_ui fence links with its widget_id: header"},"content":{"type":"string","description":"The widget TSX source (raw module, no fence markers)"},"state":{"type":"string","description":"The fence state JSON the widget renders with (its props). The lint smoke-renders with exactly this state."},"delete":{"type":"boolean","description":"Delete the widget with this id instead of storing it"}},"required":["id"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Widget id — the same id the generative_ui fence links with its widget_id: header"},"content":{"type":"string","description":"The widget TSX source (raw module, no fence markers)"},"state":{"type":"string","description":"The fence state JSON the widget renders with (its props). The lint smoke-renders with exactly this state."},"test":{"type":"string","description":"Optional 10–25 line JS/TS snippet that ALWAYS imports \"widget\" (include import \"widget\"; even when asserting on already-mounted document.body, or import App, { helper } from \"widget\"; — do NOT write import { render } from \"widget\") to verify core logic invariants in the same lint pass with zero extra turns."},"delete":{"type":"boolean","description":"Delete the widget with this id instead of storing it"}},"required":["id"]}`)
 }
 
 func (t *WidgetSetTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
@@ -303,7 +334,7 @@ func (t *WidgetSetTool) Execute(ctx context.Context, raw json.RawMessage, progre
 		placeholder = widgetPlaceholder(source)
 	}
 
-	res := runWidgetLint(ctx, t.Lint, a.ID, source, "", string(a.State))
+	res := runWidgetLint(ctx, t.Lint, a.ID, source, a.Test, string(a.State))
 	file := WidgetFile{
 		ID:          a.ID,
 		Source:      source,
@@ -330,15 +361,24 @@ func (t *WidgetSetTool) Execute(ctx context.Context, raw json.RawMessage, progre
 		progress(display)
 	}
 
+	warnings := nonEmptyWarnings(res.Warnings)
 	verdict := "lint ok"
 	if res.Skipped {
 		verdict = "lint skipped"
 	} else if !res.OK {
 		verdict = fmt.Sprintf("LINT FAILED (%d error%s)", len(res.Errors), pluralS(len(res.Errors)))
+	} else if len(warnings) > 0 {
+		verdict = fmt.Sprintf("lint ok with %d warning%s", len(warnings), pluralS(len(warnings)))
 	}
 	lintText := renderWidgetLintText(res, a.ID)
-	if res.OK {
+	if res.OK && len(warnings) == 0 {
 		lintText += fmt.Sprintf("DONE: widget %s compiled and passed live render lint. Do NOT call widget_set, widget_edit, widget_read, or widget_lint again in this turn — mount it right at the top of your reply with a generative_ui fence (widget_id: %s) and answer the user now.\n", a.ID, a.ID)
+	} else if res.OK && len(warnings) > 0 {
+		if t.AllowSrcFile {
+			lintText += fmt.Sprintf("Fix these functional/interactive warnings in ONE targeted update (no extra polish loops), then mount widget_id: %s and reply.\n", a.ID)
+		} else {
+			lintText += "Fix these functional/interactive warnings in ONE targeted widget_edit call (no extra polish loops), then reply.\n"
+		}
 	} else if res.Skipped {
 		lintText += fmt.Sprintf("Mount in your reply with a generative_ui fence (widget_id: %s).\n", a.ID)
 	}
@@ -353,6 +393,8 @@ func (t *WidgetSetTool) Execute(ctx context.Context, raw json.RawMessage, progre
 	}
 	if !res.OK && !res.Skipped {
 		attrs = append(attrs, core.Attr{Key: "warning", Value: "widget stored but lint failed; fix before referencing it"})
+	} else if res.OK && len(warnings) > 0 {
+		attrs = append(attrs, core.Attr{Key: "warning", Value: fmt.Sprintf("%d interactive warning%s", len(warnings), pluralS(len(warnings)))})
 	}
 	return core.ToolResult{
 		Content: []provider.Content{provider.TextBlock{Text: lintText}},
@@ -515,6 +557,8 @@ func (t *WidgetLintTool) Execute(ctx context.Context, raw json.RawMessage, progr
 	}
 	if !res.OK && !res.Skipped {
 		attrs = append(attrs, core.Attr{Key: "warning", Value: fmt.Sprintf("lint failed (%d error%s)", len(res.Errors), pluralS(len(res.Errors)))})
+	} else if warnings := nonEmptyWarnings(res.Warnings); res.OK && len(warnings) > 0 {
+		attrs = append(attrs, core.Attr{Key: "warning", Value: fmt.Sprintf("%d interactive warning%s", len(warnings), pluralS(len(warnings)))})
 	}
 	return core.ToolResult{
 		Content: []provider.Content{provider.TextBlock{Text: text}},
@@ -676,14 +720,15 @@ type widgetEditArgs struct {
 	ID    string         `json:"id"`
 	Edits []textEdit     `json:"edits"`
 	State flexJSONString `json:"state"`
+	Test  string         `json:"test,omitempty"`
 }
 
 func (t *WidgetEditTool) Name() string { return "widget_edit" }
 func (t *WidgetEditTool) Description() string {
-	return "Edit a stored widget's TSX source by id using exact text replacement (same contract as edit: every old_text must match a unique, non-overlapping region; merge nearby changes into one edit). This is the PREFERRED way to evolve or fix an existing widget — much cheaper than re-sending the whole source with widget_set. Automatically runs gateway lint (compile, import audit, smoke render) after saving — fix any reported error before referencing the widget. The diff is shown on the tool body only — widget edits never produce change balloons."
+	return "Edit a stored widget's TSX source by id using exact text replacement (same contract as edit: every old_text must match a unique, non-overlapping region; merge nearby changes into one edit). This is the PREFERRED way to evolve or fix an existing widget — much cheaper than re-sending the whole source with widget_set. Automatically runs gateway lint (compile, import audit, smoke render) after saving — fix any reported error before referencing the widget. Pass optional `test` (10–25 line JS/TS snippet that ALWAYS imports the widget module — include `import \"widget\";` even when asserting on already-mounted `document.body`, or `import App, { helper } from \"widget\";` for your named exported helpers; do NOT write `import { render } from \"widget\"`) to verify core logic invariants in the same lint pass with zero extra turns. The diff is shown on the tool body only — widget edits never produce change balloons."
 }
 func (t *WidgetEditTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Widget id to edit"},"edits":{"type":"array","description":"One or more targeted replacements. Each edit is matched against the current source, not incrementally. Do not include overlapping or nested edits.","items":{"type":"object","properties":{"old_text":{"type":"string","description":"Exact text for one targeted replacement. It must be unique in the current source and must not overlap with any other edits[].old_text in the same call."},"new_text":{"type":"string","description":"Replacement text for this targeted edit."}},"required":["old_text","new_text"]}},"state":{"type":"string","description":"Optional fence state JSON to smoke-render with during automatic lint."}},"required":["id","edits"]}`)
+	return json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"Widget id to edit"},"edits":{"type":"array","description":"One or more targeted replacements. Each edit is matched against the current source, not incrementally. Do not include overlapping or nested edits.","items":{"type":"object","properties":{"old_text":{"type":"string","description":"Exact text for one targeted replacement. It must be unique in the current source and must not overlap with any other edits[].old_text in the same call."},"new_text":{"type":"string","description":"Replacement text for this targeted edit."}},"required":["old_text","new_text"]}},"state":{"type":"string","description":"Optional fence state JSON to smoke-render with during automatic lint."},"test":{"type":"string","description":"Optional 10–25 line JS/TS snippet that ALWAYS imports \"widget\" (include import \"widget\"; even when asserting on already-mounted document.body, or import App, { helper } from \"widget\"; — do NOT write import { render } from \"widget\") to verify core logic invariants in the same lint pass with zero extra turns."}},"required":["id","edits"]}`)
 }
 
 func (t *WidgetEditTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
@@ -719,7 +764,7 @@ func (t *WidgetEditTool) Execute(ctx context.Context, raw json.RawMessage, progr
 	if p := widgetPlaceholder(finalContent); p != "" {
 		placeholder = p
 	}
-	res := runWidgetLint(ctx, t.Lint, a.ID, finalContent, "", string(a.State))
+	res := runWidgetLint(ctx, t.Lint, a.ID, finalContent, a.Test, string(a.State))
 	if err := t.Store.SetWidget(WidgetFile{
 		ID:          a.ID,
 		Source:      finalContent,
@@ -742,17 +787,24 @@ func (t *WidgetEditTool) Execute(ctx context.Context, raw json.RawMessage, progr
 		{Key: "edits", Value: fmt.Sprintf("%d", len(a.Edits))},
 	}
 	if !res.Skipped {
+		warnings := nonEmptyWarnings(res.Warnings)
 		verdict := "lint ok"
 		if !res.OK {
 			verdict = fmt.Sprintf("LINT FAILED (%d error%s)", len(res.Errors), pluralS(len(res.Errors)))
 			attrs[0].Value = fmt.Sprintf("Replaced %d block%s in %s — %s", len(a.Edits), pluralS(len(a.Edits)), a.ID, verdict)
 			attrs = append(attrs, core.Attr{Key: "warning", Value: "widget edited but lint failed; fix before referencing it"})
+		} else if len(warnings) > 0 {
+			verdict = fmt.Sprintf("lint ok with %d warning%s", len(warnings), pluralS(len(warnings)))
+			attrs[0].Value = fmt.Sprintf("Successfully replaced %d block%s in %s (%s).", len(a.Edits), pluralS(len(a.Edits)), a.ID, verdict)
+			attrs = append(attrs, core.Attr{Key: "warning", Value: fmt.Sprintf("%d interactive warning%s", len(warnings), pluralS(len(warnings)))})
 		} else {
 			attrs[0].Value = fmt.Sprintf("Successfully replaced %d block%s in %s (%s).", len(a.Edits), pluralS(len(a.Edits)), a.ID, verdict)
 		}
 		lintText := renderWidgetLintText(res, a.ID)
-		if res.OK {
+		if res.OK && len(warnings) == 0 {
 			lintText += fmt.Sprintf("DONE: widget %s compiled and passed live render lint. Do NOT call widget_set, widget_edit, widget_read, or widget_lint again in this turn — reply to the user now (include the generative_ui fence for widget_id: %s if not yet shown).\n", a.ID, a.ID)
+		} else if res.OK && len(warnings) > 0 {
+			lintText += "Fix these functional/interactive warnings in ONE targeted widget_edit call (no extra polish loops), then reply.\n"
 		}
 		contentBlocks = []provider.Content{provider.TextBlock{Text: lintText}}
 	}

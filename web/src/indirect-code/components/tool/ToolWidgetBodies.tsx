@@ -19,6 +19,7 @@ interface ParsedWidgetLint {
   skipped: boolean;
   durationMs?: number;
   errors: ParsedWidgetLintError[];
+  warnings: string[];
   notes: string[];
   output: string;
 }
@@ -41,8 +42,8 @@ function isLintReportText(raw: string): boolean {
   if (!t) return false;
   return (
     /^lint skipped\b/im.test(t) ||
-    /^LINT (?:OK|FAILED):/m.test(t) ||
-    /^\[(?:compile|audit|render|test|lint|note)\]\s+/m.test(t)
+    /^LINT (?:OK(?:\s*—\s*INTERACTIVE WARNINGS)?|FAILED):/im.test(t) ||
+    /^\[(?:compile|audit|render|test|lint|note)\]\s+/im.test(t)
   );
 }
 
@@ -58,6 +59,9 @@ function parseWidgetLint(details: any, rawText: string, fallbackId: string): Par
             ...(typeof e.line === "number" && e.line > 0 ? { line: e.line } : {}),
           }))
       : [];
+    const warnings: string[] = Array.isArray(lintObj.warnings)
+      ? lintObj.warnings.map((w: any) => String(w || "").trim()).filter(Boolean)
+      : [];
     const notes: string[] = Array.isArray(lintObj.notes)
       ? lintObj.notes.map((n: any) => String(n || "").trim()).filter(Boolean)
       : [];
@@ -69,6 +73,7 @@ function parseWidgetLint(details: any, rawText: string, fallbackId: string): Par
       skipped,
       ...(typeof lintObj.durationMs === "number" ? { durationMs: lintObj.durationMs } : {}),
       errors,
+      warnings,
       notes,
       output: String(lintObj.output || "").trimEnd(),
     };
@@ -82,6 +87,7 @@ function parseWidgetLint(details: any, rawText: string, fallbackId: string): Par
         ok: details.lint_ok,
         skipped: false,
         errors: [],
+        warnings: [],
         notes: [],
         output: "",
       };
@@ -91,6 +97,7 @@ function parseWidgetLint(details: any, rawText: string, fallbackId: string): Par
 
   const lines = trimmed.split(/\r?\n/);
   const errors: ParsedWidgetLintError[] = [];
+  const warnings: string[] = [];
   const notes: string[] = [];
   const frameLines: string[] = [];
   let skipped = false;
@@ -98,30 +105,49 @@ function parseWidgetLint(details: any, rawText: string, fallbackId: string): Par
   let durationMs: number | undefined;
   let parsedId = String(details?.id || fallbackId || "widget");
   let sawStructuredLine = false;
+  let inWarnings = false;
 
   for (const line of lines) {
-    const skipMatch = /^lint skipped[^:]*:\s*(.+)$/i.exec(line.trim());
+    const trimmedLine = line.trim();
+    const skipMatch = /^lint skipped\b[^:]*(?::\s*(.*))?$/i.exec(trimmedLine);
     if (skipMatch) {
+      inWarnings = false;
       skipped = true;
       ok = true;
       sawStructuredLine = true;
       if (skipMatch[1]?.trim()) parsedId = skipMatch[1].trim();
       continue;
     }
-    if (/^widget saved but NOT validated$/i.test(line.trim())) {
+    if (/^widget saved but NOT validated$/i.test(trimmedLine)) {
+      inWarnings = false;
       sawStructuredLine = true;
       continue;
     }
-    const okMatch = /^LINT OK:\s*(\S+)(?:\s*\((\d+)ms\))?/i.exec(line.trim());
+    if (
+      /^DONE:\s+widget\b/i.test(trimmedLine) ||
+      /^Mount in your reply with a generative_ui fence\b/i.test(trimmedLine) ||
+      /^Fix these functional\/interactive warnings\b/i.test(trimmedLine)
+    ) {
+      inWarnings = false;
+      continue;
+    }
+    const okMatch = /^LINT OK(?:\s*—\s*INTERACTIVE WARNINGS)?:\s*(\S+)(?:\s*\((\d+)ms\))?/i.exec(trimmedLine);
     if (okMatch) {
       ok = true;
       sawStructuredLine = true;
+      inWarnings = /INTERACTIVE WARNINGS/i.test(trimmedLine);
       if (okMatch[1]) parsedId = okMatch[1];
       if (okMatch[2] !== undefined) durationMs = Number(okMatch[2]);
       continue;
     }
-    const failMatch = /^LINT FAILED:\s*(\S+)/i.exec(line.trim());
+    if (/^INTERACTIVE WARNINGS:\s*$/i.test(trimmedLine)) {
+      sawStructuredLine = true;
+      inWarnings = true;
+      continue;
+    }
+    const failMatch = /^LINT FAILED:\s*(\S+)/i.exec(trimmedLine);
     if (failMatch) {
+      inWarnings = false;
       ok = false;
       sawStructuredLine = true;
       if (failMatch[1]) parsedId = failMatch[1];
@@ -129,12 +155,14 @@ function parseWidgetLint(details: any, rawText: string, fallbackId: string): Par
     }
     const noteMatch = /^\[note\]\s*(.+)$/i.exec(line);
     if (noteMatch) {
+      inWarnings = false;
       notes.push(noteMatch[1].trim());
       sawStructuredLine = true;
       continue;
     }
     const errMatch = /^\[([a-zA-Z0-9_-]+)\]\s*(?:line\s+(\d+):\s*)?(.+)$/.exec(line);
     if (errMatch) {
+      inWarnings = false;
       errors.push({
         phase: errMatch[1].toLowerCase(),
         ...(errMatch[2] ? { line: Number(errMatch[2]) } : {}),
@@ -142,6 +170,16 @@ function parseWidgetLint(details: any, rawText: string, fallbackId: string): Par
       });
       sawStructuredLine = true;
       continue;
+    }
+    if (inWarnings) {
+      const warnMatch = /^-\s+(.+)$/.exec(trimmedLine);
+      if (warnMatch) {
+        const msg = warnMatch[1]!.trim();
+        if (msg) warnings.push(msg);
+        continue;
+      }
+      if (!trimmedLine) continue;
+      inWarnings = false;
     }
     frameLines.push(line);
   }
@@ -154,6 +192,7 @@ function parseWidgetLint(details: any, rawText: string, fallbackId: string): Par
     skipped,
     ...(durationMs !== undefined ? { durationMs } : {}),
     errors,
+    warnings,
     notes,
     output: frameLines.join("\n").trimEnd(),
   };
@@ -342,6 +381,20 @@ function WidgetLintFindings(props: { lint: ParsedWidgetLint; scrollKey: string }
           </For>
         </ul>
       </Show>
+      <Show when={props.lint.warnings.length > 0}>
+        <ul class="border-b border-border-subtle last:border-b-0 bg-warning-subtle px-3 py-2 space-y-1.5">
+          <For each={props.lint.warnings}>
+            {(warn) => (
+              <li class="flex items-start gap-2 text-xs leading-snug">
+                <span class="shrink-0 rounded-xs border border-border-subtle bg-surface px-1.5 py-px font-mono text-2xs text-warning">
+                  warning
+                </span>
+                <span class="min-w-0 flex-1 font-mono text-fg break-words">{warn}</span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
       <Show when={(props.lint.output || "").trim().length > 0}>
         <div class="border-b border-border-subtle last:border-b-0 bg-surface">
           <CodeBlock
@@ -383,12 +436,20 @@ export function ToolWidgetBodies(props: ToolPartProps) {
 
   const parsedLint = createMemo<ParsedWidgetLint | null>(() => {
     const n = toolName();
-    if (n !== "widget_lint" && n !== "widget_set") return null;
+    if (n !== "widget_lint" && n !== "widget_set" && n !== "widget_edit") return null;
     const raw =
       n === "widget_lint"
         ? String(details()?.display ?? props.m.output() ?? props.m.prog() ?? "")
         : String(props.m.output() || "");
     return parseWidgetLint(details(), raw, widgetId());
+  });
+
+  const widgetEditLint = createMemo<ParsedWidgetLint | null>(() => {
+    if (toolName() !== "widget_edit") return null;
+    const lint = parsedLint();
+    if (!lint) return null;
+    if (!lint.ok || lint.errors.length > 0 || lint.warnings.length > 0) return lint;
+    return null;
   });
 
   const widgetSetSource = createMemo(() => {
@@ -423,7 +484,8 @@ export function ToolWidgetBodies(props: ToolPartProps) {
   const widgetEditSections = createMemo<FileEditSection[]>(() => {
     if (toolName() !== "widget_edit") return [];
     const d = details();
-    const raw = String(d?.display ?? d?.diff ?? props.m.output() ?? "");
+    const rawOut = String(props.m.output() || "");
+    const raw = String(d?.display ?? d?.diff ?? (isLintReportText(rawOut) ? "" : rawOut));
     const parsed = raw.trim() ? parseEditResults(raw, widgetId()) : [];
     if (parsed.length > 0) {
       if (props.u.result?.isError) {
@@ -521,10 +583,21 @@ export function ToolWidgetBodies(props: ToolPartProps) {
                         </span>
                       }
                     >
-                      <span class="inline-flex items-center gap-1 rounded-xs border border-border-subtle bg-success-subtle px-1.5 py-px font-mono text-2xs text-success">
-                        <Iconify icon="iconoven:shield-check" size={11} />
-                        lint ok{lint().durationMs !== undefined ? ` · ${lint().durationMs}ms` : ""}
-                      </span>
+                      <Show
+                        when={lint().warnings.length === 0}
+                        fallback={
+                          <span class="inline-flex items-center gap-1 rounded-xs border border-border-subtle bg-warning-subtle px-1.5 py-px font-mono text-2xs text-warning">
+                            <Iconify icon="iconoven:alert-circle" size={11} />
+                            lint ok · {lint().warnings.length} {lint().warnings.length === 1 ? "warning" : "warnings"}
+                            {lint().durationMs !== undefined ? ` · ${lint().durationMs}ms` : ""}
+                          </span>
+                        }
+                      >
+                        <span class="inline-flex items-center gap-1 rounded-xs border border-border-subtle bg-success-subtle px-1.5 py-px font-mono text-2xs text-success">
+                          <Iconify icon="iconoven:shield-check" size={11} />
+                          lint ok{lint().durationMs !== undefined ? ` · ${lint().durationMs}ms` : ""}
+                        </span>
+                      </Show>
                     </Show>
                   </Show>
                 )}
@@ -625,6 +698,9 @@ export function ToolWidgetBodies(props: ToolPartProps) {
 
       {/* widget_edit */}
       <Show when={toolName() === "widget_edit"}>
+        <Show when={widgetEditLint()}>
+          {(lint) => <WidgetLintFindings lint={lint()} scrollKey={props.m.key()} />}
+        </Show>
         <Show
           when={widgetEditSections().length > 0}
           fallback={
@@ -727,13 +803,18 @@ export function ToolWidgetBodies(props: ToolPartProps) {
                       {lint().errors.length} {lint().errors.length === 1 ? "error" : "errors"}
                     </span>
                   </Show>
+                  <Show when={lint().warnings.length > 0}>
+                    <span class="rounded-xs border border-border-subtle bg-warning-subtle px-1.5 py-px font-mono text-2xs text-warning tabular-nums">
+                      {lint().warnings.length} {lint().warnings.length === 1 ? "warning" : "warnings"}
+                    </span>
+                  </Show>
                   <Show when={lint().durationMs !== undefined}>
                     <span class="font-mono text-2xs text-fg-muted tabular-nums">{lint().durationMs}ms</span>
                   </Show>
                 </div>
               </div>
               <WidgetLintFindings lint={lint()} scrollKey={props.m.key()} />
-              <Show when={lint().errors.length === 0 && !lint().output && lint().notes.length === 0}>
+              <Show when={lint().errors.length === 0 && lint().warnings.length === 0 && !lint().output && lint().notes.length === 0}>
                 <div class="px-3 py-2 text-xs text-fg-secondary">
                   {lint().skipped
                     ? "Validation skipped · widget saved."

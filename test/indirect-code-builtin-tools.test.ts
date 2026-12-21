@@ -599,6 +599,49 @@ describe("toolSummary across every daemon builtin tool", () => {
       statDel: 1,
     });
 
+    // Post-reload widget_edit with LINT OK — INTERACTIVE WARNINGS (no transient details)
+    // uses editsLineStat rather than counting `- <warning>` bullets as deleted diff lines.
+    expect(
+      toolSummary(
+        mkUnit(
+          "widget_edit",
+          {
+            id: "racer-3d",
+            edits: [{ old_text: "const speed = 1;", new_text: "const speed = 2;\nconst boost = true;" }],
+          },
+          {
+            text: "LINT OK — INTERACTIVE WARNINGS: racer-3d (24ms)\n- warn1\n- warn2\nFix these functional/interactive warnings in ONE targeted widget_edit call (no extra polish loops), then reply.\n",
+          },
+        ),
+      ),
+    ).toEqual({
+      icon: "iconoven:file-diff",
+      verb: "Edited widget",
+      target: "racer-3d",
+      statAdd: 2,
+      statDel: 1,
+    });
+    expect(
+      toolSummary(
+        mkUnit(
+          "widget_edit",
+          {
+            id: "racer-3d",
+            edits: [{ old_text: "const paused = false;", new_text: "const paused = true;\nconst tick = 0;\nconst hud = 1;" }],
+          },
+          {
+            text: `<tool_result type="ok" path="racer-3d" edits="1">LINT OK — INTERACTIVE WARNINGS: racer-3d (18ms)\n- warn1\n- warn2\n</tool_result>`,
+          },
+        ),
+      ),
+    ).toEqual({
+      icon: "iconoven:file-diff",
+      verb: "Edited widget",
+      target: "racer-3d",
+      statAdd: 3,
+      statDel: 1,
+    });
+
     // widget_read with line range
     expect(
       toolSummary(mkUnit("widget_read", { id: "revenue-chart", offset: 10, limit: 25 }, { text: "x\ny" })),
@@ -622,6 +665,22 @@ describe("toolSummary across every daemon builtin tool", () => {
       verb: "Linted widget",
       target: "revenue-chart",
       stat: "22ms",
+    });
+    expect(
+      toolSummary(
+        mkUnit(
+          "widget_lint",
+          { id: "racer-3d" },
+          {
+            text: "LINT OK — INTERACTIVE WARNINGS: racer-3d (45ms)\n- Pause button did not freeze animation\n",
+          },
+        ),
+      ),
+    ).toEqual({
+      icon: "iconoven:shield-check",
+      verb: "Linted widget",
+      target: "racer-3d",
+      stat: "45ms",
     });
     expect(
       toolSummary(
@@ -1790,5 +1849,202 @@ describe("SSR <ToolBody> state-matrix across all non-header-only builtins + MCP"
     expect(agenticRunningHtml).toContain('aria-expanded="true"');
     expect(stripHtmlVisibleText(agenticRunningHtml)).toContain("Ran 1 web search · Fetched 1 page");
     expect(agenticRunningHtml).toContain("data-thinking-row");
+  });
+
+  test("ToolWidgetBodies parses and renders LINT OK — INTERACTIVE WARNINGS from both structured details and WAL text fallback", () => {
+    // 1. Structured details.lint.warnings on widget_lint
+    const structuredLintHtml = renderToolBodySsr(
+      mkUnit(
+        "widget_lint",
+        { id: "arcade-racer" },
+        {
+          text: "LINT OK — INTERACTIVE WARNINGS: arcade-racer (28ms)\n- Pause button did not freeze animation\n",
+          details: {
+            id: "arcade-racer",
+            lint_ok: true,
+            lint: {
+              ok: true,
+              durationMs: 28,
+              warnings: ["Pause button did not freeze animation"],
+            },
+          },
+        },
+      ),
+      { running: false, active: false },
+    );
+    expect(structuredLintHtml).toContain("bg-warning-subtle");
+    expect(structuredLintHtml).toContain("text-warning");
+    expect(stripHtmlVisibleText(structuredLintHtml)).toContain("1 warning");
+    expect(stripHtmlVisibleText(structuredLintHtml)).toContain("28ms");
+    expect(stripHtmlVisibleText(structuredLintHtml)).toContain("Pause button did not freeze animation");
+    expect(stripHtmlVisibleText(structuredLintHtml)).not.toContain("Compiled and verified.");
+
+    // 2. Plain-text WAL fallback without details on widget_lint
+    const walLintHtml = renderToolBodySsr(
+      mkUnit(
+        "widget_lint",
+        { id: "arcade-racer" },
+        {
+          text: [
+            "LINT OK — INTERACTIVE WARNINGS: arcade-racer (45ms)",
+            "- Pause button did not freeze animation",
+            "- Reset button did not clear score",
+            "Fix these functional/interactive warnings in ONE targeted widget_edit call (no extra polish loops), then reply.",
+          ].join("\n"),
+        },
+      ),
+      { running: false, active: false },
+    );
+    expect(walLintHtml).toContain("bg-warning-subtle");
+    expect(walLintHtml).toContain("text-warning");
+    expect(stripHtmlVisibleText(walLintHtml)).toContain("2 warnings");
+    expect(stripHtmlVisibleText(walLintHtml)).toContain("45ms");
+    expect(stripHtmlVisibleText(walLintHtml)).toContain("Pause button did not freeze animation");
+    expect(stripHtmlVisibleText(walLintHtml)).toContain("Reset button did not clear score");
+    expect(stripHtmlVisibleText(walLintHtml)).not.toContain("ONE targeted widget_edit call");
+    expect(stripHtmlVisibleText(walLintHtml)).not.toContain("Compiled and verified.");
+
+    // 3. widget_set with INTERACTIVE WARNINGS in WAL text fallback: renders warning badge + findings and never treats lint report as TSX source
+    const setWarnHtml = renderToolBodySsr(
+      mkUnit(
+        "widget_set",
+        { id: "arcade-racer", src_file: "racer.tsx" },
+        {
+          text: "LINT OK — INTERACTIVE WARNINGS: arcade-racer (31ms)\n- Slider did not update readout\n",
+        },
+      ),
+      { running: false, active: false },
+    );
+    expect(setWarnHtml).toContain("bg-warning-subtle");
+    expect(setWarnHtml).toContain("text-warning");
+    expect(stripHtmlVisibleText(setWarnHtml)).toContain("lint ok · 1 warning · 31ms");
+    expect(stripHtmlVisibleText(setWarnHtml)).toContain("Slider did not update readout");
+    expect(stripHtmlVisibleText(setWarnHtml)).toContain("Imported widget source from racer.tsx");
+    expect(setWarnHtml).not.toContain("LINT OK — INTERACTIVE WARNINGS");
+
+    // 4. Post-reload widget_edit with LINT OK — INTERACTIVE WARNINGS: synthesizes edit diff from args
+    //    AND renders WidgetLintFindings warnings alongside it (never rendering raw lint lines in DiffView).
+    const editWarnHtml = renderToolBodySsr(
+      mkUnit(
+        "widget_edit",
+        {
+          id: "arcade-racer",
+          edits: [{ old_text: "const paused = false;", new_text: "const paused = true;\nconst frozen = true;" }],
+        },
+        {
+          text: [
+            "LINT OK — INTERACTIVE WARNINGS: arcade-racer (27ms)",
+            "- Pause button did not freeze animation",
+            "- Reset button did not clear score",
+            "Fix these functional/interactive warnings in ONE targeted widget_edit call (no extra polish loops), then reply.",
+          ].join("\n"),
+        },
+      ),
+      { running: false, active: false },
+    );
+    expect(editWarnHtml).toContain("bg-warning-subtle");
+    expect(editWarnHtml).toContain("text-warning");
+    expect(stripHtmlVisibleText(editWarnHtml)).toContain("Pause button did not freeze animation");
+    expect(stripHtmlVisibleText(editWarnHtml)).toContain("Reset button did not clear score");
+    expect(editWarnHtml).toContain("rc-diff-word-add");
+    expect(editWarnHtml.replace(/<[^>]+>/g, "")).toContain("const paused = true;");
+    expect(editWarnHtml.replace(/<[^>]+>/g, "")).toContain("const frozen = true;");
+    expect(editWarnHtml).not.toContain("LINT OK — INTERACTIVE WARNINGS");
+    expect(editWarnHtml).not.toContain("Fix these functional/interactive warnings");
+    expect(editWarnHtml).not.toContain("ONE targeted widget_edit call");
+
+    // 5. Post-reload widget_edit with clean LINT OK + DONE steering directive synthesizes diff cleanly
+    //    without rendering DONE directive or lint text in DiffView.
+    const editOkHtml = renderToolBodySsr(
+      mkUnit(
+        "widget_edit",
+        {
+          id: "arcade-racer",
+          edits: [{ old_text: "const speed = 1;", new_text: "const speed = 2;" }],
+        },
+        {
+          text: "LINT OK: arcade-racer (12ms)\nDONE: widget arcade-racer compiled and passed live render lint. Do NOT call widget_set again.\n",
+        },
+      ),
+      { running: false, active: false },
+    );
+    expect(editOkHtml).toContain("rc-diff-word-add");
+    expect(editOkHtml.replace(/<[^>]+>/g, "")).toContain("const speed = 2;");
+    expect(editOkHtml).not.toContain("LINT OK:");
+    expect(editOkHtml).not.toContain("DONE: widget");
+    expect(editOkHtml).not.toContain("Do NOT call widget_set");
+
+    // 6. Post-reload widget_edit with LINT FAILED renders WidgetLintFindings error alongside synthesized diff.
+    const editFailHtml = renderToolBodySsr(
+      mkUnit(
+        "widget_edit",
+        {
+          id: "arcade-racer",
+          edits: [{ old_text: "const x = 1;", new_text: "const x = ;" }],
+        },
+        {
+          text: "[compile] line 4: Unexpected token\nLINT FAILED: arcade-racer (1 error(s))\n",
+        },
+      ),
+      { running: false, active: false },
+    );
+    expect(editFailHtml).toContain("bg-danger-subtle");
+    expect(stripHtmlVisibleText(editFailHtml)).toContain("compile");
+    expect(stripHtmlVisibleText(editFailHtml)).toContain("L4");
+    expect(stripHtmlVisibleText(editFailHtml)).toContain("Unexpected token");
+    expect(editFailHtml.replace(/<[^>]+>/g, "")).toContain("const x = ;");
+    expect(editFailHtml).not.toContain("LINT FAILED:");
+
+    // 7. Post-reload widget_set with clean LINT OK + DONE directive strips directive (never renders CodeBlock for directive).
+    const setDoneHtml = renderToolBodySsr(
+      mkUnit(
+        "widget_set",
+        { id: "revenue-chart", src_file: "revenue.tsx" },
+        {
+          text: "LINT OK: revenue-chart (10ms)\nDONE: widget revenue-chart compiled and passed live render lint. Do NOT call widget_set, widget_edit, widget_read, or widget_lint again in this turn — mount it right at the top of your reply with a generative_ui fence (widget_id: revenue-chart) and answer the user now.\n",
+        },
+      ),
+      { running: false, active: false },
+    );
+    expect(stripHtmlVisibleText(setDoneHtml)).toContain("lint ok · 10ms");
+    expect(stripHtmlVisibleText(setDoneHtml)).toContain("Imported widget source from revenue.tsx");
+    expect(setDoneHtml).not.toContain("DONE: widget");
+    expect(setDoneHtml).not.toContain("Do NOT call widget_set");
+    expect(setDoneHtml).not.toContain("lint-frame");
+    expect(setDoneHtml).not.toContain("<pre");
+
+    // 8. Post-reload widget_set with bare `lint skipped` + `Mount in your reply...` directive strips directive cleanly.
+    const setSkippedBareHtml = renderToolBodySsr(
+      mkUnit(
+        "widget_set",
+        { id: "revenue-chart", src_file: "revenue.tsx" },
+        {
+          text: "lint skipped\nMount in your reply with a generative_ui fence (widget_id: revenue-chart).\n",
+        },
+      ),
+      { running: false, active: false },
+    );
+    expect(stripHtmlVisibleText(setSkippedBareHtml)).toContain("lint skipped");
+    expect(stripHtmlVisibleText(setSkippedBareHtml)).toContain("Imported widget source from revenue.tsx");
+    expect(setSkippedBareHtml).not.toContain("Mount in your reply");
+    expect(setSkippedBareHtml).not.toContain("generative_ui fence");
+    expect(setSkippedBareHtml).not.toContain("<pre");
+
+    // 9. Post-reload widget_set with full daemon `lint skipped (no gateway linter): id` + `widget saved but NOT validated` + `Mount...`
+    const setSkippedFullHtml = renderToolBodySsr(
+      mkUnit(
+        "widget_set",
+        { id: "revenue-chart", content: "export default function App() { return <div />; }" },
+        {
+          text: "lint skipped (no gateway linter): revenue-chart\nwidget saved but NOT validated\nMount in your reply with a generative_ui fence (widget_id: revenue-chart).\n",
+        },
+      ),
+      { running: false, active: false },
+    );
+    expect(stripHtmlVisibleText(setSkippedFullHtml)).toContain("lint skipped");
+    expect(setSkippedFullHtml).toContain("export default function App()");
+    expect(setSkippedFullHtml).not.toContain("Mount in your reply");
+    expect(setSkippedFullHtml).not.toContain("widget saved but NOT validated");
+    expect(setSkippedFullHtml).not.toContain("lint-frame");
   });
 });

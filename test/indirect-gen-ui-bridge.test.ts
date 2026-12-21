@@ -357,5 +357,37 @@ describe("GenerativeUiWidget fullscreen layout", () => {
     expect(src).toContain("const isStatic = () => !streaming() && (!data().id || !props.ctx);");
     expect(src).toContain("<Show when={!frozen() && !streaming() && missing()}>");
     expect(src).toContain("if (isFrozen || isUnavailable)");
+
+    // Freeze / unavailable MUST reset frameMountedAt = 0 so reactivate() enforces MIN_MOUNT_SETTLE_MS.
+    const freezeIdx = src.indexOf("if (isFrozen || isUnavailable) {");
+    expect(freezeIdx).toBeGreaterThan(-1);
+    const freezeBlock = src.slice(freezeIdx, src.indexOf("}", freezeIdx) + 1);
+    expect(freezeBlock).toContain("frameMountedAt = 0;");
+    expect(freezeBlock).toContain("hasFrameInteracted = false;");
+    expect(freezeBlock).toContain("lastFrameInteractionAt = 0;");
+  });
+
+  test("inline iframe omits CSS height transition, theme toggles live via postGuTheme without republish, and onLoad never clobbers hasFrameInteracted", () => {
+    // No CSS height transition on the widget iframe (prevents intermediate resize bursts wiping canvases).
+    expect(src).not.toContain("transition-[height]");
+
+    // Publish effect and dedupe key omit theme() so dark/light toggles update live via postGuTheme
+    // without republishing/reloading the iframe and wiping unsaved widget state.
+    expect(src).toContain("const widgetKey = () => `${stateJSON()}\\u0000${source()}`;");
+    expect(src).toContain("theme: untrack(theme),");
+    expect(src).toContain(
+      "() => [source(), stateJSON(), streaming(), republishSeq(), fetchingSource()] as const,",
+    );
+    expect(src).toContain("postGuTheme(frame.contentWindow, { theme: curTheme, accent: curAccent });");
+
+    // iframe onLoad must NOT clobber hasFrameInteracted / lastFrameInteractionAt (reset only on finalUrl/remount).
+    const onLoadIdx = src.indexOf("onLoad={() => {");
+    expect(onLoadIdx).toBeGreaterThan(-1);
+    const onLoadBlock = src.slice(onLoadIdx, src.indexOf("}}", onLoadIdx) + 2);
+    expect(onLoadBlock).not.toContain("hasFrameInteracted = false");
+    expect(onLoadBlock).not.toContain("lastFrameInteractionAt = 0");
+    expect(onLoadBlock).not.toContain("aiController.abort()");
+    expect(onLoadBlock).toContain("syncFrameAppearance();");
+    expect(onLoadBlock).toContain("armFrameLoadGraceTimer();");
   });
 });

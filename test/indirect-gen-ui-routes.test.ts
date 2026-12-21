@@ -15,6 +15,7 @@ import {
   sniffImageMime,
 } from "../server/routes/gen-ui";
 import { vendorGenUiLibs } from "../scripts/vendor-gen-ui-libs";
+import { KIT_EXPORTS } from "../web/src/indirect-code/components/generative-ui/kit";
 
 /**
  * Generative UI widget documents (black-box route contract, React TSX
@@ -155,7 +156,7 @@ describe("gen-ui widget routes", () => {
     const html = await res.text();
     // The document carries the React runtime + the bridge; the widget code
     // lives in its own served module (referenced by the import map).
-    expect(html).toContain("window.React = React");
+    expect(html).toContain('defineReadOnlyGlobal("React", React)');
     expect(html).toContain("window.__gu");
     expect(html).toContain('<script type="importmap"');
     expect(html).toContain("/api/indirect-code/gen-ui/modules/");
@@ -254,6 +255,10 @@ describe("gen-ui widget routes", () => {
     expect(html.length).toBeLessThan(200_000);
     expect(html).not.toContain("globalThis.THREE=");
     const map = JSON.parse(/<script type="importmap"[^>]*>([\s\S]*?)<\/script>/.exec(html)![1]);
+    expect(map.imports["react"]).toMatch(/^\/api\/indirect-code\/gen-ui\/lib\/react-shim\.js\?v=[0-9a-f]{8}$/);
+    expect(map.imports["react/jsx-runtime"]).toBe(map.imports["react"]);
+    expect(map.imports["react-dom/client"]).toBe(map.imports["react"]);
+    expect(map.imports["indirect/kit"]).toMatch(/^\/api\/indirect-code\/gen-ui\/lib\/kit\.js\?v=[0-9a-f]{8}$/);
     for (const [spec, file] of [
       ["three", "three.js"],
       ["three/addons/controls/OrbitControls.js", "three.js"],
@@ -284,6 +289,24 @@ describe("gen-ui widget routes", () => {
     expect(lib.status).toBe(200);
     expect(lib.headers.get("access-control-allow-origin")).toBe("*");
     expect(lib.headers.get("cache-control")).toContain("immutable");
+
+    // indirect/kit and react-shim helper modules are served via their cache-busted ?v=<hash> URLs
+    // with the same immutable module headers and full export surface.
+    const reactRes = await get(map.imports["react"]);
+    expect(reactRes.status).toBe(200);
+    expect(reactRes.headers.get("content-type")).toContain("text/javascript");
+    expect(reactRes.headers.get("access-control-allow-origin")).toBe("*");
+    expect(reactRes.headers.get("cache-control")).toContain("immutable");
+
+    const kitRes = await get(map.imports["indirect/kit"]);
+    expect(kitRes.status).toBe(200);
+    expect(kitRes.headers.get("content-type")).toContain("text/javascript");
+    expect(kitRes.headers.get("access-control-allow-origin")).toBe("*");
+    expect(kitRes.headers.get("cache-control")).toContain("immutable");
+    const kitSrc = await kitRes.text();
+    for (const name of KIT_EXPORTS) {
+      expect(kitSrc).toContain(`export function ${name}(`);
+    }
   });
 
   test("every vendored lib exposes the documented API surface", async () => {

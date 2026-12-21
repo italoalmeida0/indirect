@@ -22,6 +22,7 @@
 
 import { REACT_RUNTIME_JS } from "./react-runtime";
 import { buildJsxModuleBody, escapeScriptClose, sanitizeModelJS } from "./model-code";
+import { KIT_MODULE_SPECIFIER } from "./kit";
 
 export { buildJsxModuleBody, escapeScriptClose, sanitizeModelJS };
 
@@ -36,9 +37,11 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   /* The frame auto-fits the root height; flow-root keeps child margins inside
-     body so non-.gu-root game shells never clip. */
+     body so non-.gu-root game shells never clip, while overflow-x: clip +
+     overflow-y: visible preserves position: sticky and dropdown popovers. */
   display: flow-root;
-  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: visible;
 }
 img, canvas, svg { max-width: 100%; }
 html[data-fullscreen="true"] { height: 100%; }
@@ -66,6 +69,10 @@ html[data-fullscreen="true"] .gu-game-stage {
   border-radius: 0 !important;
 }
 html[data-fullscreen="true"] .gu-game-stage:only-child {
+  height: 100% !important;
+  min-height: 100vh !important;
+}
+html[data-fullscreen="true"] :not(:has(> :not(.gu-game-stage):not(script):not(style))) > .gu-game-stage {
   height: 100% !important;
   min-height: 100vh !important;
 }
@@ -193,7 +200,7 @@ canvas:focus-visible { outline: 2px solid var(--gu-brand); outline-offset: -2px;
   min-height: 100%;
   overflow-x: clip;
 }
-.gu-root * { min-width: 0; }
+:where(.gu-root *) { min-width: 0; }
 .gu-root img, .gu-root canvas, .gu-root svg { max-width: 100%; }
 .gu-root img { display: block; border-radius: var(--gu-radius-sm); }
 /* Header group: title + caption stay tight wherever they sit. */
@@ -490,8 +497,8 @@ button.gu-chip[aria-pressed="true"]:hover, button.gu-chip.is-active:hover {
 .gu-stage-hud > * { pointer-events: auto; max-width: 100%; }
 .gu-hud-pill {
   display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
-  padding: 3px 10px; border-radius: 999px;
-  font-size: 11.5px; font-weight: 500; line-height: 1.4; white-space: nowrap;
+  min-height: 26px; padding: 4px 10px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 500; line-height: 1.35; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
   color: var(--gu-text);
@@ -504,12 +511,56 @@ button.gu-chip[aria-pressed="true"]:hover, button.gu-chip.is-active:hover {
   background: oklch(14% 0.01 255 / 0.74);
   border-color: oklch(100% 0 0 / 0.18);
 }
+button.gu-hud-pill {
+  appearance: none; cursor: pointer; font-family: inherit;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+button.gu-hud-pill:hover {
+  background: color-mix(in oklab, var(--gu-bg) 92%, var(--gu-text) 8%);
+}
+.gu-game-stage button.gu-hud-pill:hover {
+  background: oklch(22% 0.01 255 / 0.86);
+  border-color: oklch(100% 0 0 / 0.3);
+}
+button.gu-hud-pill:focus-visible {
+  outline: 2px solid var(--gu-brand); outline-offset: 2px;
+}
 .gu-game-stage .gu-field > span {
   color: oklch(92% 0 0 / 0.86);
 }
 .gu-game-stage .gu-field > span output,
 .gu-game-stage .gu-field > span .gu-field-value {
   color: oklch(98% 0 0);
+}
+.gu-stage-overlay {
+  position: absolute; inset: 0; z-index: 4;
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+  background: oklch(10% 0.01 255 / 0.58);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.gu-stage-overlay-card {
+  display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px;
+  max-width: min(360px, 100%); padding: 20px 22px; border-radius: 14px;
+  color: oklch(95% 0 0);
+  background: oklch(14% 0.01 255 / 0.88);
+  border: 1px solid oklch(100% 0 0 / 0.16);
+  box-shadow: 0 12px 32px oklch(0% 0 0 / 0.36);
+}
+.gu-stage-overlay-card .gu-title,
+.gu-stage-overlay-card .gu-body {
+  color: oklch(96% 0 0); margin: 0;
+}
+.gu-stage-overlay-card .gu-caption {
+  color: oklch(82% 0 0); margin: 0;
+}
+.gu-stage-overlay-card .gu-btn-primary {
+  background: oklch(96% 0 0); color: oklch(16% 0 0); border-color: transparent;
+}
+.gu-stage-overlay-card .gu-btn-primary:hover {
+  background: oklch(100% 0 0);
+}
+.gu-stage-overlay-card .gu-btn {
+  background: oklch(24% 0.01 255 / 0.9); color: oklch(95% 0 0); border-color: oklch(100% 0 0 / 0.18);
 }
 /* Mobile & desktop game touch controls: glassmorphic >=44px targets, zero scroll/callout leak. */
 .gu-touch-controls {
@@ -1263,9 +1314,17 @@ export function buildRuntimeScript(params: { stateJSON: string; lintMode?: boole
   };
   window.indirectUi = Object.freeze(__host);
   var __lastHeight = 0;
-  function __measure() {
+  var __lastResizeW = 0;
+  var __lastResizeH = 0;
+  function __measureSize() {
     var root = document.querySelector(".gu-root") || document.body;
-    return Math.ceil(root.getBoundingClientRect().height);
+    var r = root && root.getBoundingClientRect ? root.getBoundingClientRect() : null;
+    var w = r && typeof r.width === "number" && Number.isFinite(r.width) ? Math.ceil(r.width) : 0;
+    var h = r && typeof r.height === "number" && Number.isFinite(r.height) ? Math.ceil(r.height) : 0;
+    return { width: w, height: h };
+  }
+  function __measure() {
+    return __measureSize().height;
   }
   function __postHeight(height) {
     if (__isFullscreen) return height;
@@ -1276,8 +1335,13 @@ export function buildRuntimeScript(params: { stateJSON: string; lintMode?: boole
     return height;
   }
   function $render() {
-    var height = __postHeight(__measure());
-    for (var i = 0; i < __resizers.length; i++) { try { __resizers[i](height); } catch (err) { reportError(err); } }
+    var size = __measureSize();
+    var height = __postHeight(size.height);
+    if (size.height !== __lastResizeH || size.width !== __lastResizeW) {
+      __lastResizeH = size.height;
+      __lastResizeW = size.width;
+      for (var i = 0; i < __resizers.length; i++) { try { __resizers[i](height); } catch (err) { reportError(err); } }
+    }
     return undefined;
   }
   // Auto height: charts, maps and 3D stages mutate the DOM without calling
@@ -1304,11 +1368,13 @@ export function buildRuntimeScript(params: { stateJSON: string; lintMode?: boole
   // 20px thumb from 0% to 100%.
   function __syncSlider(el) {
     if (!el || el.type !== "range") return;
-    var min = Number(el.min);
+    var hasMin = el.min !== "" && el.min !== undefined && el.min !== null;
+    var hasMax = el.max !== "" && el.max !== undefined && el.max !== null;
+    var min = hasMin ? Number(el.min) : 0;
     if (!Number.isFinite(min)) min = 0;
-    var max = Number(el.max);
+    var max = hasMax ? Number(el.max) : 100;
     if (!Number.isFinite(max) || max <= min) max = min + 100;
-    var val = Number(el.value);
+    var val = el.value !== "" && el.value !== undefined && el.value !== null ? Number(el.value) : min;
     if (!Number.isFinite(val)) val = min;
     var ratio = Math.min(1, Math.max(0, (val - min) / (max - min)));
     // Thumb diameter is 20px. Center of thumb travels from 10px to (width - 10px).
@@ -1448,14 +1514,18 @@ export function buildRuntimeScript(params: { stateJSON: string; lintMode?: boole
     }
     return false;
   }
+  // Capture-phase trusted-gesture detection runs BEFORE element/React/window
+  // handlers so the very first Enter inside an <input> unlocks __gu.ai/attach.
   window.addEventListener("keydown", function (ev) {
     if (ev && ev.isTrusted) __noteTrustedGesture();
+  }, true);
+  // Bubble-phase scroll/Escape guard is kept at the tail of window keydown
+  // listeners (see __wrapKeyListeners) so widget keydown handlers always get
+  // first crack at ev before Space/Arrow preventDefault() runs.
+  function __onWindowKeydown(ev) {
     if (!ev || ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     var t = ev.target;
     if (ev.key === "Escape" && __isFullscreen && !__isNativeKeyControl(t)) {
-      // Defer past widget-owned window keydown listeners (registered later)
-      // so a game calling ev.preventDefault() on Escape to pause does not
-      // accidentally exit fullscreen.
       var defer = typeof queueMicrotask === "function" ? queueMicrotask : function (fn) { Promise.resolve().then(fn); };
       defer(function () {
         if (!ev.defaultPrevented && __isFullscreen) {
@@ -1472,7 +1542,8 @@ export function buildRuntimeScript(params: { stateJSON: string; lintMode?: boole
     if (__keyListenerCount > 0 || __hasReactKeyHandler(t) || (t && t.tagName === "CANVAS")) {
       ev.preventDefault();
     }
-  });
+  }
+  window.addEventListener("keydown", __onWindowKeydown);
   document.addEventListener("touchstart", function (ev) {
     if (ev && ev.isTrusted) __noteTrustedGesture();
   }, { capture: true, passive: true });
@@ -1495,20 +1566,80 @@ export function buildRuntimeScript(params: { stateJSON: string; lintMode?: boole
       }
     }
   }, true);
-  function __wrapKeyListeners(target) {
+  function __wrapKeyListeners(target, onAfterKeydownAdd) {
     if (!target || typeof target.addEventListener !== "function") return;
     var origAdd = target.addEventListener;
     var origRemove = target.removeEventListener;
-    target.addEventListener = function (type, listener) {
-      if ((type === "keydown" || type === "keyup") && listener) __keyListenerCount++;
-      return origAdd.apply(this, arguments);
+    var tracked = [];
+    function isCapture(opts) {
+      return typeof opts === "boolean" ? opts : !!(opts && opts.capture);
+    }
+    function findIdx(type, listener, cap) {
+      for (var i = 0; i < tracked.length; i++) {
+        var r = tracked[i];
+        if (r.type === type && r.listener === listener && r.capture === cap) return i;
+      }
+      return -1;
+    }
+    function releaseRecord(rec) {
+      if (rec.released) return;
+      rec.released = true;
+      var idx = tracked.indexOf(rec);
+      if (idx >= 0) tracked.splice(idx, 1);
+      __keyListenerCount = Math.max(0, __keyListenerCount - 1);
+      if (rec.signal && rec.onAbort && typeof rec.signal.removeEventListener === "function") {
+        try { rec.signal.removeEventListener("abort", rec.onAbort); } catch {}
+      }
+    }
+    target.addEventListener = function (type, listener, options) {
+      var isKey = (type === "keydown" || type === "keyup") &&
+        (typeof listener === "function" || (listener && typeof listener.handleEvent === "function"));
+      if (!isKey) return origAdd.apply(this, arguments);
+      var signal = options && typeof options === "object" ? options.signal : null;
+      if (signal && signal.aborted) return origAdd.apply(this, arguments);
+      var cap = isCapture(options);
+      if (findIdx(type, listener, cap) >= 0) return origAdd.apply(this, arguments);
+      var once = !!(options && typeof options === "object" && options.once);
+      var rec = { type: type, listener: listener, capture: cap, actual: listener, signal: signal, onAbort: null, released: false };
+      if (once) {
+        rec.actual = function () {
+          releaseRecord(rec);
+          return typeof listener === "function"
+            ? listener.apply(this, arguments)
+            : listener.handleEvent.apply(listener, arguments);
+        };
+      }
+      if (signal && typeof signal.addEventListener === "function") {
+        rec.onAbort = function () { releaseRecord(rec); };
+        try { signal.addEventListener("abort", rec.onAbort, { once: true }); } catch {}
+      }
+      tracked.push(rec);
+      __keyListenerCount++;
+      var res = origAdd.call(this, type, rec.actual, options);
+      if (type === "keydown" && !cap && typeof onAfterKeydownAdd === "function") {
+        onAfterKeydownAdd(origAdd, origRemove);
+      }
+      return res;
     };
-    target.removeEventListener = function (type, listener) {
-      if ((type === "keydown" || type === "keyup") && listener) __keyListenerCount = Math.max(0, __keyListenerCount - 1);
+    target.removeEventListener = function (type, listener, options) {
+      if ((type === "keydown" || type === "keyup") && listener) {
+        var cap = isCapture(options);
+        var idx = findIdx(type, listener, cap);
+        if (idx >= 0) {
+          var rec = tracked[idx];
+          releaseRecord(rec);
+          return origRemove.call(this, type, rec.actual, options);
+        }
+      }
       return origRemove.apply(this, arguments);
     };
   }
-  __wrapKeyListeners(window);
+  __wrapKeyListeners(window, function (origAdd, origRemove) {
+    try {
+      origRemove.call(window, "keydown", __onWindowKeydown);
+      origAdd.call(window, "keydown", __onWindowKeydown);
+    } catch {}
+  });
   __wrapKeyListeners(document);
   // Sandboxed widget frames omit allow-pointer-lock and allow-fullscreen:
   // degrade requestPointerLock / exitPointerLock / requestFullscreen quietly
@@ -1567,6 +1698,7 @@ export function buildRuntimeScript(params: { stateJSON: string; lintMode?: boole
   });
   function __bootObservers() {
     var root = document.querySelector(".gu-root") || document.body;
+    var obsTarget = document.body || document.documentElement;
     __syncSliders(document);
     __proxyImages(document);
     if (document.fonts && document.fonts.ready) {
@@ -1585,33 +1717,37 @@ export function buildRuntimeScript(params: { stateJSON: string; lintMode?: boole
       }
     } catch {}
     try {
+      // Attach to document.body (not the initial .gu-root) so swapping .gu-root
+      // across screens never disconnects slider sync, image proxying, or auto-height.
       // childList only: observing style/class attributes self-triggers on
-      // slider fill writes and fires per frame during gsap/canvas
-      // animations. Size changes from attribute churn are ResizeObserver's
-      // job above; this observer only needs newly added nodes/sliders.
-      new MutationObserver(function (records) {
-        __syncSliders(document);
-        for (var i = 0; i < records.length; i++) {
-          var nodes = records[i].addedNodes;
-          for (var j = 0; j < nodes.length; j++) {
-            var n = nodes[j];
-            if (n.nodeType !== 1) continue;
-            if (n.tagName === "IMG") __proxyImg(n);
-            else if (n.querySelectorAll) __proxyImages(n);
+      // slider fill writes and fires per frame during gsap/canvas animations.
+      if (obsTarget) {
+        new MutationObserver(function (records) {
+          __syncSliders(document);
+          for (var i = 0; i < records.length; i++) {
+            var nodes = records[i].addedNodes;
+            for (var j = 0; j < nodes.length; j++) {
+              var n = nodes[j];
+              if (n.nodeType !== 1) continue;
+              if (n.tagName === "IMG") __proxyImg(n);
+              else if (n.querySelectorAll) __proxyImages(n);
+            }
           }
-        }
-        __scheduleHeight();
-      }).observe(root, { childList: true, subtree: true });
+          __scheduleHeight();
+        }).observe(obsTarget, { childList: true, subtree: true });
+      }
     } catch {}
     try {
       // src attribute changes on existing images (React updates) — style
       // writes never match this filter, so animations cannot churn it.
-      new MutationObserver(function (records) {
-        for (var i = 0; i < records.length; i++) {
-          var t = records[i].target;
-          if (t && t.tagName === "IMG") __proxyImg(t);
-        }
-      }).observe(root, { attributes: true, attributeFilter: ["src"], subtree: true });
+      if (obsTarget) {
+        new MutationObserver(function (records) {
+          for (var i = 0; i < records.length; i++) {
+            var t = records[i].target;
+            if (t && t.tagName === "IMG") __proxyImg(t);
+          }
+        }).observe(obsTarget, { attributes: true, attributeFilter: ["src"], subtree: true });
+      }
     } catch {}
     window.addEventListener("load", __scheduleHeight);
     window.addEventListener("resize", __scheduleHeight);
@@ -1780,40 +1916,55 @@ export function buildRuntimeScript(params: { stateJSON: string; lintMode?: boole
 export function buildReactShimModule(): string {
   return `const React = window.React;
 if (!React) throw new Error("generative-ui runtime missing");
+const __jsx = (type, props, key) => {
+  if (key !== undefined) {
+    const next = props ? { ...props, key } : { key };
+    return React.createElement(type, next);
+  }
+  return React.createElement(type, props);
+};
 export default React;
 export const Children = React.Children, Component = React.Component,
   PureComponent = React.PureComponent, Fragment = React.Fragment,
   createElement = React.createElement, cloneElement = React.cloneElement,
-  createContext = React.createContext, isValidElement = React.isValidElement,
+  createContext = React.createContext,
+  createRef = React.createRef || (() => ({ current: null })),
+  isValidElement = React.isValidElement,
   forwardRef = React.forwardRef, memo = React.memo,
+  Suspense = React.Suspense || ((p) => (p ? p.children : null)),
+  StrictMode = React.StrictMode || React.Fragment,
   useState = React.useState, useReducer = React.useReducer,
   useEffect = React.useEffect, useLayoutEffect = React.useLayoutEffect,
+  useInsertionEffect = React.useInsertionEffect || React.useLayoutEffect,
   useMemo = React.useMemo, useCallback = React.useCallback,
   useRef = React.useRef, useContext = React.useContext, useId = React.useId,
   useDebugValue = React.useDebugValue, useImperativeHandle = React.useImperativeHandle,
   useTransition = React.useTransition, useDeferredValue = React.useDeferredValue,
   useSyncExternalStore = React.useSyncExternalStore, startTransition = React.startTransition;
-export const jsx = React.createElement, jsxs = React.createElement,
-  jsxDEV = React.createElement;
+export const jsx = __jsx, jsxs = __jsx, jsxDEV = __jsx;
 export const createRoot = window.ReactDOMClient.createRoot,
   hydrateRoot = window.ReactDOMClient.hydrateRoot,
   render = window.ReactDOM.render,
   unmountComponentAtNode = window.ReactDOM.unmountComponentAtNode,
-  createPortal = window.ReactDOM.createPortal;
+  createPortal = window.ReactDOM.createPortal,
+  flushSync = (window.ReactDOM && window.ReactDOM.flushSync) || React.flushSync || ((fn) => fn());
 `;
 }
 
 /**
  * The widget import map: widget modules are plain ESM and resolve react /
- * react-dom / the jsx-runtime specifiers to the shim module and the
- * preloaded libs (d3, gsap, chart, three, leaflet, cannon-es, matter-js,
- * mnemonist, obliterator, pandemonium, graphology, talisman) to their vendored
- * modules. Every vendored lib is always mapped — an unused entry costs a few
- * bytes of JSON and is never fetched (the browser only loads what the module
- * imports). Everything else is rejected at compile time.
+ * react-dom / the jsx-runtime specifiers to the shim module, indirect/kit
+ * to the prebuilt helper kit, and the preloaded libs (d3, gsap, chart, three,
+ * leaflet, cannon-es, matter-js, mnemonist, obliterator, pandemonium,
+ * graphology, talisman) to their vendored modules. Every vendored lib is
+ * always mapped — an unused entry costs a few bytes of JSON and is never
+ * fetched (the browser only loads what the module imports). Everything else
+ * is rejected at compile time.
  */
 export function buildJsxImportMap(moduleUrls: {
   react: string;
+  /** Optional URL for the prebuilt indirect/kit helper module. */
+  kit?: string;
   /** Specifier -> module URL (e.g. "three" -> "/.../lib/three.js"). */
   libs: Record<string, string>;
 }): string {
@@ -1824,6 +1975,9 @@ export function buildJsxImportMap(moduleUrls: {
     "react-dom": moduleUrls.react,
     "react-dom/client": moduleUrls.react,
   };
+  if (moduleUrls.kit) {
+    imports[KIT_MODULE_SPECIFIER] = moduleUrls.kit;
+  }
   for (const [name, url] of Object.entries(moduleUrls.libs)) imports[name] = url;
   // chart.js entry points resolve to the same chart module.
   if (moduleUrls.libs.chart) {

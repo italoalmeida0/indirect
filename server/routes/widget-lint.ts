@@ -16,10 +16,12 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { compileWidgetForLint, SourceMapIndex, type SourcePosition } from "../../web/src/indirect-code/components/generative-ui/lint-compile";
 import { createCodeFrame } from "../../web/src/indirect-code/components/generative-ui/code-frame";
-import { auditCanvasCssVars, buildJsxModuleBody, escapeScriptClose } from "../../web/src/indirect-code/components/generative-ui/model-code";
+import { auditCanvasCssVars, auditWidgetBehavior, buildJsxModuleBody, escapeScriptClose } from "../../web/src/indirect-code/components/generative-ui/model-code";
 import { buildReactShimModule, buildRuntimeScript, WIDGET_BASE_CSS } from "../../web/src/indirect-code/components/generative-ui/widget-doc";
+import { buildKitModule, KIT_MODULE_SPECIFIER } from "../../web/src/indirect-code/components/generative-ui/kit";
 import { REACT_RUNTIME_JS } from "../../web/src/indirect-code/components/generative-ui/react-runtime";
 import { WEBGL_POLYFILL_JS } from "../../web/src/indirect-code/components/generative-ui/webgl-polyfill";
 import { SVG_METRICS_POLYFILL_JS } from "../../web/src/indirect-code/components/generative-ui/svg-metrics-polyfill";
@@ -47,6 +49,8 @@ ${createCodeFrame(source, { line: pos.line, column: pos.column >= 0 ? pos.column
 export type WidgetLintResult = {
   ok: boolean;
   errors: WidgetLintError[];
+  /** Actionable non-fatal static & interactive warnings (shown to the agent). */
+  warnings?: string[];
   output: string;
   durationMs: number;
   /** Non-fatal observations (3D/WebGL exercise stats, polyfill notes). */
@@ -190,10 +194,14 @@ async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
  * errors that escape the harness land in `errors` via the page's error
  * hooks.
  */
-export function lintPageHTML(stateJSON: string, hasTest: boolean, libEntries: Record<string, string>): string {
+export function lintPageHTML(
+  stateJSON: string,
+  hasTest: boolean,
+  libEntries: Record<string, string>,
+  kitSpecifierUrl = "./kit.js",
+): string {
   return `<!doctype html>
-<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${LINT_PAGE_CSP}"></head><body>
-<style>${WIDGET_BASE_CSS}</style>
+<html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${LINT_PAGE_CSP}"><style>${WIDGET_BASE_CSS}</style></head><body>
 <script>${escapeScriptClose(REACT_RUNTIME_JS)}</script>
 <script>${escapeScriptClose(WEBGL_POLYFILL_JS)}</script>
 <script>${escapeScriptClose(SVG_METRICS_POLYFILL_JS)}</script>
@@ -205,6 +213,7 @@ export function lintPageHTML(stateJSON: string, hasTest: boolean, libEntries: Re
       "react/jsx-dev-runtime": "./react-shim.js",
       "react-dom": "./react-shim.js",
       "react-dom/client": "./react-shim.js",
+      [KIT_MODULE_SPECIFIER]: kitSpecifierUrl,
       widget: "./widget.js",
       "./widget": "./widget.js",
       "./widget.js": "./widget.js",
@@ -219,6 +228,35 @@ export function lintPageHTML(stateJSON: string, hasTest: boolean, libEntries: Re
 // localStorage / sessionStorage throw SecurityError: unguarded usage must fail
 // lint immediately with a clear pointer to window.indirectUi.saveState().
 (function () {
+  var origRaf = window.requestAnimationFrame;
+  var origCancelRaf = window.cancelAnimationFrame;
+  var origSetTimeout = window.setTimeout;
+  var origSetInterval = window.setInterval;
+  var origClearInterval = window.clearInterval;
+  var canvasProto = window.HTMLCanvasElement && window.HTMLCanvasElement.prototype;
+  var origGetCtx = canvasProto && typeof canvasProto.getContext === "function" ? canvasProto.getContext : null;
+  var activeIntervals = new Set();
+  var activeRafs = new Set();
+  var openAudioContexts = new Set();
+  var H = {
+    origRaf: origRaf,
+    origCancelRaf: origCancelRaf,
+    origSetTimeout: origSetTimeout,
+    origSetInterval: origSetInterval,
+    origClearInterval: origClearInterval,
+    origGetCtx: origGetCtx,
+    activeIntervals: activeIntervals,
+    activeRafs: activeRafs,
+    openAudioContexts: openAudioContexts,
+    trackResources: false,
+    phase: "mount",
+    unmounted: false,
+    trackedSaveState: null,
+    initialState: {},
+    saveState: { mountCalled: false, savedSnap: null, calls: 0 }
+  };
+  window.__lint_harness = H;
+
   function blockStorage(name) {
     try {
       Object.defineProperty(window, name, {
@@ -233,41 +271,147 @@ export function lintPageHTML(stateJSON: string, hasTest: boolean, libEntries: Re
   }
   blockStorage("localStorage");
   blockStorage("sessionStorage");
+
+  // Capture console.error during mount & interaction: ignore benign headless/WebGL
+  // software info while surfacing React key/prop warnings and severe runtime/Three errors.
+  var origConsoleError = console.error;
+  if (typeof origConsoleError === "function") {
+    console.error = function () {
+      try {
+        var parts = [];
+        var firstErrObj = null;
+        for (var i = 0; i < arguments.length; i++) {
+          var a = arguments[i];
+          if (a instanceof Error) {
+            if (!firstErrObj) firstErrObj = a;
+            parts.push(a.message || String(a));
+          } else if (typeof a === "string") {
+            parts.push(a);
+          } else {
+            try { parts.push(JSON.stringify(a)); } catch (_) { parts.push(String(a)); }
+          }
+        }
+        var msg = parts.join(" ").trim();
+        if (msg) {
+          var benign = /webgl|software rasterizer|swiftshader|devtools|download the react devtools|deprecated/i.test(msg)
+            && !/THREE\\.|shader|program|compile|link|React|key prop|invalid prop|Maximum update depth|Cannot update|Hook|unmount|TypeError|ReferenceError|RangeError|SyntaxError/i.test(msg);
+          if (!benign) {
+            var isSevere = !!firstErrObj || /Maximum update depth|Invalid hook call|Rendered more hooks|Rendered fewer hooks|Objects are not valid as a React child|Cannot update a component|TypeError:|ReferenceError:|RangeError:|SyntaxError:|THREE\\.[^\\n]*Error/i.test(msg);
+            if (isSevere && typeof window.__lint_push === "function") {
+              window.__lint_push("render", firstErrObj || { message: "console.error: " + msg.slice(0, 600) }, "console.error");
+            } else if (typeof window.__lint_warn === "function") {
+              window.__lint_warn("console.error: " + msg.slice(0, 400));
+            }
+          }
+        }
+      } catch (_) {}
+      return origConsoleError.apply(this, arguments);
+    };
+  }
+
   // Obscura swallows uncaught exceptions in requestAnimationFrame / timer
   // callbacks without firing window "error" — wrap them so post-mount /
-  // post-click rAF and timer crashes always surface as render findings.
-  var origRaf = window.requestAnimationFrame;
+  // post-click rAF and timer crashes always surface as render findings, while
+  // tracking active widget rAF/interval IDs for unmount leak detection.
   if (typeof origRaf === "function") {
     window.requestAnimationFrame = function (cb) {
       if (typeof cb !== "function") return origRaf.call(window, cb);
-      return origRaf.call(window, function (ts) {
+      var track = H.trackResources && cb.name !== "__flushHeight";
+      var idRef = 0;
+      idRef = origRaf.call(window, function (ts) {
+        if (track) activeRafs.delete(idRef);
         try { return cb(ts); } catch (e) { window.__lint_push("render", e, "requestAnimationFrame error"); }
       });
+      if (track) activeRafs.add(idRef);
+      return idRef;
     };
   }
-  function wrapTimer(name) {
-    var orig = window[name];
-    if (typeof orig !== "function") return;
-    window[name] = function (cb, delay) {
-      if (typeof cb !== "function") return orig.apply(window, arguments);
+  if (typeof origCancelRaf === "function") {
+    window.cancelAnimationFrame = function (id) {
+      activeRafs.delete(id);
+      return origCancelRaf.call(window, id);
+    };
+  }
+  if (typeof origSetTimeout === "function") {
+    window.setTimeout = function (cb, delay) {
+      if (typeof cb !== "function") return origSetTimeout.apply(window, arguments);
       var extra = Array.prototype.slice.call(arguments, 2);
-      return orig.call(window, function () {
-        try { return cb.apply(this, extra); } catch (e) { window.__lint_push("render", e, name + " error"); }
+      return origSetTimeout.call(window, function () {
+        try { return cb.apply(this, extra); } catch (e) { window.__lint_push("render", e, "setTimeout error"); }
       }, delay);
     };
   }
-  wrapTimer("setTimeout");
-  wrapTimer("setInterval");
+  if (typeof origSetInterval === "function") {
+    window.setInterval = function (cb, delay) {
+      var id;
+      if (typeof cb !== "function") {
+        id = origSetInterval.apply(window, arguments);
+      } else {
+        var extra = Array.prototype.slice.call(arguments, 2);
+        id = origSetInterval.call(window, function () {
+          try { return cb.apply(this, extra); } catch (e) { window.__lint_push("render", e, "setInterval error"); }
+        }, delay);
+      }
+      if (H.trackResources) activeIntervals.add(id);
+      return id;
+    };
+  }
+  if (typeof origClearInterval === "function") {
+    window.clearInterval = function (id) {
+      activeIntervals.delete(id);
+      return origClearInterval.call(window, id);
+    };
+  }
+  function wrapAudioCtor(name) {
+    var Orig = window[name];
+    if (typeof Orig !== "function" || Orig.__lintWrapped) return;
+    try {
+      if (Orig.prototype && typeof Orig.prototype.close === "function" && !Orig.prototype.close.__lintWrapped) {
+        var origProtoClose = Orig.prototype.close;
+        var wrappedProtoClose = function () {
+          openAudioContexts.delete(this);
+          return origProtoClose.apply(this, arguments);
+        };
+        wrappedProtoClose.__lintWrapped = true;
+        Orig.prototype.close = wrappedProtoClose;
+      }
+      var Wrapped = new Proxy(Orig, {
+        construct: function (target, args, newTarget) {
+          var ctx = Reflect.construct(target, args, newTarget === Wrapped ? target : newTarget);
+          if (H.trackResources && ctx) {
+            openAudioContexts.add(ctx);
+            if (typeof ctx.close === "function" && !ctx.close.__lintWrapped) {
+              var origClose = ctx.close;
+              var wrappedClose = function () {
+                openAudioContexts.delete(ctx);
+                return origClose.apply(this, arguments);
+              };
+              wrappedClose.__lintWrapped = true;
+              try { ctx.close = wrappedClose; } catch (_) {}
+            }
+          }
+          return ctx;
+        }
+      });
+      Wrapped.__lintWrapped = true;
+      window[name] = Wrapped;
+    } catch (_) {}
+  }
+  wrapAudioCtor("AudioContext");
+  wrapAudioCtor("webkitAudioContext");
+
   // Obscura also swallows uncaught exceptions thrown inside DOM event
   // listeners (resize, click, keydown, ...). Wrap addEventListener/removeEventListener
   // with a WeakMap so unsubscribe semantics stay intact while listener crashes
   // always surface as render findings.
   var listenerMap = new WeakMap();
+  var wrappedAddFns = new Set();
   function wrapEventTarget(target) {
     if (!target || typeof target.addEventListener !== "function" || typeof target.removeEventListener !== "function") return;
+    if (wrappedAddFns.has(target.addEventListener)) return;
     var origAdd = target.addEventListener;
     var origRemove = target.removeEventListener;
-    target.addEventListener = function (type, listener, options) {
+    var wrappedAdd = function (type, listener, options) {
       if (type === "error" || type === "unhandledrejection" || typeof listener !== "function") {
         return origAdd.call(this, type, listener, options);
       }
@@ -284,14 +428,24 @@ export function lintPageHTML(stateJSON: string, hasTest: boolean, libEntries: Re
       }
       return origAdd.call(this, type, wrapped, options);
     };
+    wrappedAddFns.add(wrappedAdd);
+    target.addEventListener = wrappedAdd;
     target.removeEventListener = function (type, listener, options) {
       var wrapped = typeof listener === "function" ? listenerMap.get(listener) : null;
       return origRemove.call(this, type, wrapped || listener, options);
     };
   }
-  var etProto = window.EventTarget && window.EventTarget.prototype;
-  if (etProto) wrapEventTarget(etProto);
-  if (!etProto || window.addEventListener !== etProto.addEventListener) wrapEventTarget(window);
+  var targetCandidates = [
+    window.EventTarget && window.EventTarget.prototype,
+    window.Node && window.Node.prototype,
+    window.Element && window.Element.prototype,
+    window.HTMLElement && window.HTMLElement.prototype,
+    window.SVGElement && window.SVGElement.prototype,
+    window.Document && window.Document.prototype,
+    window,
+    document
+  ];
+  for (var ti = 0; ti < targetCandidates.length; ti++) wrapEventTarget(targetCandidates[ti]);
   // Match Chrome/HTML5 Canvas 2D spec exceptions that headless software
   // canvas implementations may silently ignore (negative arc/ellipse/radial
   // radius IndexSizeError and CanvasGradient.addColorStop var(--...) SyntaxError).
@@ -303,19 +457,66 @@ export function lintPageHTML(stateJSON: string, hasTest: boolean, libEntries: Re
     err.name = name;
     throw err;
   }
-  var canvasProto = window.HTMLCanvasElement && window.HTMLCanvasElement.prototype;
-  if (canvasProto && typeof canvasProto.getContext === "function") {
-    var origGetCtx = canvasProto.getContext;
+  if (canvasProto && origGetCtx) {
     var patchedProtos = new WeakSet();
+    function ensureCanvasObjectProto(ctorName, tagName) {
+      var ctor = typeof window[ctorName] === "function" ? window[ctorName] : null;
+      var proto = ctor && ctor.prototype && ctor.prototype !== Object.prototype ? ctor.prototype : null;
+      if (!proto) {
+        ctor = function () {};
+        proto = ctor.prototype;
+        try {
+          Object.defineProperty(proto, "constructor", { value: ctor, writable: true, configurable: true, enumerable: false });
+        } catch (_) {}
+        try { window[ctorName] = ctor; } catch (_) {}
+      }
+      var tagVal = "[object " + tagName + "]";
+      try {
+        if (typeof Symbol === "function" && Symbol.toStringTag && proto[Symbol.toStringTag] !== tagName) {
+          Object.defineProperty(proto, Symbol.toStringTag, { value: tagName, configurable: true, enumerable: false });
+        }
+      } catch (_) {}
+      try {
+        var curTag = "";
+        try { curTag = Object.prototype.toString.call(Object.create(proto)); } catch (_) {}
+        if (curTag !== tagVal || typeof proto.toString !== "function" || proto.toString() !== tagVal) {
+          Object.defineProperty(proto, "toString", {
+            value: function () { return tagVal; },
+            writable: true,
+            configurable: true,
+            enumerable: false
+          });
+        }
+      } catch (_) {}
+      return proto;
+    }
+    var canvasGradProto = ensureCanvasObjectProto("CanvasGradient", "CanvasGradient");
+    var canvasPatProto = ensureCanvasObjectProto("CanvasPattern", "CanvasPattern");
     function patchGrad(grad) {
       if (!grad || typeof grad !== "object") return grad;
       var gp = Object.getPrototypeOf(grad);
+      if (!gp || gp === Object.prototype) {
+        try { Object.setPrototypeOf(grad, canvasGradProto); gp = canvasGradProto; } catch (_) {}
+      }
       var target = gp && gp !== Object.prototype && typeof gp.addColorStop === "function" ? gp : grad;
       if (patchedProtos.has(target)) return grad;
       if (typeof target.addColorStop === "function") {
         patchedProtos.add(target);
+        var gradTag = "";
+        try { gradTag = typeof grad.toString === "function" ? String(grad.toString()) : ""; } catch (_) {}
+        if (gradTag !== "[object CanvasGradient]") {
+          var gradToStr = function () { return "[object CanvasGradient]"; };
+          try {
+            Object.defineProperty(target, "toString", { value: gradToStr, writable: true, configurable: true, enumerable: false });
+          } catch (_) {}
+          try {
+            if (grad.toString() !== "[object CanvasGradient]") {
+              Object.defineProperty(grad, "toString", { value: gradToStr, writable: true, configurable: true, enumerable: false });
+            }
+          } catch (_) {}
+        }
         var origStop = target.addColorStop;
-        target.addColorStop = function (offset, color) {
+        var wrappedStop = function (offset, color) {
           if (typeof offset === "number" && !Number.isFinite(offset)) {
             throw new TypeError("Failed to execute 'addColorStop' on 'CanvasGradient': The provided double value is non-finite.");
           }
@@ -327,6 +528,11 @@ export function lintPageHTML(stateJSON: string, hasTest: boolean, libEntries: Re
           }
           return origStop.apply(this, arguments);
         };
+        try {
+          Object.defineProperty(target, "addColorStop", { value: wrappedStop, writable: true, configurable: true, enumerable: false });
+        } catch (_) {
+          target.addColorStop = wrappedStop;
+        }
       }
       return grad;
     }
@@ -384,16 +590,51 @@ export function lintPageHTML(stateJSON: string, hasTest: boolean, libEntries: Re
           return patchGrad(origConic.apply(this, arguments));
         };
       }
+      if (typeof target.createPattern === "function") {
+        var origPattern = target.createPattern;
+        target.createPattern = function () {
+          var pat = origPattern.apply(this, arguments);
+          if (pat && typeof pat === "object") {
+            var pp = Object.getPrototypeOf(pat);
+            if (!pp || pp === Object.prototype) {
+              try { Object.setPrototypeOf(pat, canvasPatProto); } catch (_) {}
+            }
+            var patTag = "";
+            try { patTag = typeof pat.toString === "function" ? String(pat.toString()) : ""; } catch (_) {}
+            if (patTag !== "[object CanvasPattern]") {
+              try {
+                Object.defineProperty(pat, "toString", {
+                  value: function () { return "[object CanvasPattern]"; },
+                  writable: true,
+                  configurable: true,
+                  enumerable: false
+                });
+              } catch (_) {}
+            }
+          }
+          return pat;
+        };
+      }
       return ctx;
     }
     canvasProto.getContext = function (type) {
       var ctx = origGetCtx.apply(this, arguments);
+      if (ctx) {
+        try { this.__lintCtxType = type; } catch (_) {}
+      }
       if (type === "2d" && ctx) return patchCtx2d(ctx);
       return ctx;
     };
   }
 })();
-window.__lint_result = { errors: [], output: [], notes: [], done: false, webgl: null };
+window.__lint_result = { errors: [], warnings: [], output: [], notes: [], done: false, webgl: null };
+window.__lint_warn = function (msg) {
+  var s = String(msg || "").trim().slice(0, 600);
+  if (!s) return;
+  var list = window.__lint_result.warnings;
+  if (list.length >= 24 || list.indexOf(s) >= 0) return;
+  list.push(s);
+};
 // WebGL availability for the 3D path: the polyfill installs before any
 // widget code runs and reports what it did (contexts, programs, draws).
 (function () {
@@ -422,6 +663,62 @@ window.__lint_push = function (phase, e, fallback) {
     file: p.file
   });
 };
+// Wrap window.__gu.saveState and window.indirectUi.saveState to detect
+// mount-time reactive saves and capture user-triggered snapshots for the
+// reload hydration probe.
+(function () {
+  var H = window.__lint_harness;
+  try {
+    var initSt = window.__gu && window.__gu.state;
+    H.initialState = initSt && typeof initSt === "object" && !Array.isArray(initSt)
+      ? JSON.parse(JSON.stringify(initSt))
+      : {};
+  } catch (_) {
+    H.initialState = {};
+  }
+  var origSave = window.__gu && window.__gu.saveState;
+  if (typeof origSave !== "function") return;
+  var trackedSave = function (snap) {
+    H.saveState.calls++;
+    if (H.phase === "mount") {
+      if (!H.saveState.mountCalled) {
+        H.saveState.mountCalled = true;
+        window.__lint_push(
+          "render",
+          { message: "saveState() was called on mount/useEffect; call saveState() only from explicit user actions" },
+          "saveState on mount"
+        );
+      }
+    } else if (H.phase === "interact") {
+      if (snap && typeof snap === "object" && !Array.isArray(snap)) {
+        try {
+          var serialized = JSON.stringify(snap);
+          if (typeof serialized === "string") {
+            if (serialized.length > 65536) {
+              window.__lint_push(
+                "render",
+                { message: "saveState() payload exceeded 65536-byte limit (" + serialized.length + " bytes)" },
+                "saveState size limit"
+              );
+            } else {
+              H.saveState.savedSnap = JSON.parse(serialized);
+            }
+          }
+        } catch (e) {
+          window.__lint_push("render", e, "saveState serialization error");
+        }
+      }
+    }
+    return origSave.apply(this, arguments);
+  };
+  H.trackedSaveState = trackedSave;
+  window.__gu.saveState = trackedSave;
+  if (window.indirectUi && typeof window.indirectUi === "object") {
+    try {
+      window.indirectUi = Object.freeze(Object.assign({}, window.indirectUi, { saveState: trackedSave }));
+    } catch (_) {}
+  }
+})();
 // The REAL widget runtime reports through $onError (full error object,
 // stack included — the lint extracts positions from it) and through
 // { __gu: "error" } host messages (same channel production uses; message
@@ -441,10 +738,13 @@ window.addEventListener("unhandledrejection", function (ev) {
 </script>
 <script type="module">
 const R = window.__lint_result;
+const H = window.__lint_harness;
+let widgetModule = null;
 async function phase(name, url, runFn) {
   const before = R.errors.length;
   try {
     const mod = await import(url);
+    if (name === "render") widgetModule = mod;
     if (runFn) await runFn(mod);
   } catch (e) {
     // Through the page's reporter so the stack position is extracted and
@@ -454,30 +754,126 @@ async function phase(name, url, runFn) {
   }
   return R.errors.length === before;
 }
+H.trackResources = true;
 const renderOk = await phase("render", "./widget.js");
 if (renderOk) R.output.push("render: ok");
 const pumpFrames = (minFrames, minMs) => new Promise((r) => {
   const t0 = Date.now();
   let frames = 0;
+  let settled = false;
+  const finish = () => { if (!settled) { settled = true; r(); } };
+  const guard = H.origSetTimeout.call(window, finish, Math.max(minMs + 400, 500));
   const tick = () => {
+    if (settled) return;
     frames++;
-    if (frames >= minFrames && Date.now() - t0 >= minMs) r();
-    else requestAnimationFrame(tick);
+    if (frames >= minFrames && Date.now() - t0 >= minMs) {
+      clearTimeout(guard);
+      finish();
+    } else {
+      H.origRaf.call(window, tick);
+    }
   };
-  requestAnimationFrame(tick);
+  H.origRaf.call(window, tick);
 });
+const visibleBodyText = () => {
+  if (!document.body) return "";
+  if (typeof document.body.innerText === "string") return document.body.innerText;
+  let out = "";
+  const walk = (n) => {
+    if (!n) return;
+    if (n.nodeType === 3) { out += n.nodeValue || ""; return; }
+    if (n.nodeType !== 1) return;
+    const tag = n.tagName;
+    if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") return;
+    for (let c = n.firstChild; c; c = c.nextSibling) walk(c);
+  };
+  walk(document.body);
+  return out;
+};
+const badVisibleTextRe = /\\bNaN\\b|\\bundefined\\b|\\[object Object\\]/;
+const badSliderTextRe = /\\bNaN\\b|\\bundefined\\b|\\bInfinity\\b|\\[object Object\\]/;
+const checkBadVisibleText = (stage, includeInfinity = false) => {
+  try {
+    const txt = visibleBodyText();
+    const re = includeInfinity ? badSliderTextRe : badVisibleTextRe;
+    const m = re.exec(txt);
+    if (m) {
+      const idx = m.index;
+      const snippet = txt.slice(Math.max(0, idx - 30), Math.min(txt.length, idx + m[0].length + 30)).replace(/\\s+/g, " ").trim();
+      window.__lint_push(
+        "render",
+        { message: 'visible UI rendered "' + m[0] + '" (' + stage + '): "...' + snippet + '..."' },
+        "broken visible text",
+      );
+      return true;
+    }
+  } catch {}
+  return false;
+};
+const snapshotHudText = () => {
+  try {
+    const nodes = document.querySelectorAll('.gu-hud-pill, [role="timer"]');
+    const parts = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const t = (nodes[i].innerText || nodes[i].textContent || "").replace(/\\s+/g, " ").trim();
+      if (t) parts.push(t);
+    }
+    return parts.join(" | ");
+  } catch {
+    return "";
+  }
+};
+const snapshotCanvasSig = () => {
+  const sigs = [];
+  try {
+    const pf = window.__guWebglPolyfill;
+    const glSum = pf && pf.summary ? pf.summary() : null;
+    if (glSum && glSum.contexts > 0) sigs.push("gl:" + (glSum.drawCalls || 0));
+  } catch {}
+  try {
+    const canvases = document.querySelectorAll("canvas");
+    const sampleAnchors = [[0, 0], [0.2, 0.2], [0.8, 0.2], [0.5, 0.5], [0.2, 0.8], [0.8, 0.8]];
+    for (let i = 0; i < canvases.length && i < 2; i++) {
+      const c = canvases[i];
+      if (c.__lintCtxType === "2d" && c.width > 0 && c.height > 0 && H.origGetCtx) {
+        const ctx = H.origGetCtx.call(c, "2d");
+        if (ctx && typeof ctx.getImageData === "function") {
+          const pw = Math.max(1, Math.min(c.width, 16));
+          const ph = Math.max(1, Math.min(c.height, 16));
+          let h = 2166136261;
+          for (let a = 0; a < sampleAnchors.length; a++) {
+            const fx = sampleAnchors[a][0];
+            const fy = sampleAnchors[a][1];
+            const sx = fx === 0 ? 0 : Math.max(0, Math.min(c.width - pw, Math.floor(c.width * fx - pw / 2)));
+            const sy = fy === 0 ? 0 : Math.max(0, Math.min(c.height - ph, Math.floor(c.height * fy - ph / 2)));
+            const d = ctx.getImageData(sx, sy, pw, ph).data;
+            for (let j = 0; j < d.length; j += 4) {
+              h ^= d[j] ^ (d[j + 1] << 8) ^ (d[j + 2] << 16) ^ (d[j + 3] << 24);
+              h = Math.imul(h, 16777619);
+            }
+          }
+          sigs.push("2d:" + c.width + "x" + c.height + ":" + (h >>> 0));
+        }
+      }
+    }
+  } catch {}
+  return sigs.join("|");
+};
 // The widget mounts on the next animation frame (the runtime's $render).
 // EXERCISE it then: pump real frames + timers for a while so update-phase
 // bugs (game loops, setState ticks, resize handlers) land in errors too —
 // a mount-only smoke render misses every "works until the first tick"
 // failure.
-await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+await new Promise((r) => H.origRaf.call(window, () => H.origRaf.call(window, r)));
 await pumpFrames(6, 350);
+if (renderOk) checkBadVisibleText("after mount", false);
+H.phase = "test";
 ${hasTest ? `if (await phase("test", "./test.js", (mod) => mod.default)) R.output.push("test: ok");` : ""}
 if (renderOk) {
-  // Safe interaction exercise: click the first visible primary action button
-  // with host side-effect hooks stubbed so click-to-play / post-start rAF
-  // crashes surface in lint without triggering external host actions.
+  H.phase = "interact";
+  // Safe interaction exercise: click primary CTA, probe game liveness & keyboard,
+  // exercise tabs/chips/sliders/forms/role-buttons with host side-effect hooks stubbed
+  // so interactive bugs surface in lint without triggering external host actions.
   const origGu = window.__gu ? {
     ai: window.__gu.ai,
     attach: window.__gu.attach,
@@ -509,6 +905,7 @@ if (renderOk) {
       window.__gu.openLink = () => {};
       window.__gu.attach = () => true;
       window.__gu.detach = () => true;
+      if (H.trackedSaveState) window.__gu.saveState = H.trackedSaveState;
       if (stubAi) window.__gu.ai = stubAi;
     }
     if (origIndirectUi && typeof origIndirectUi === "object") {
@@ -520,13 +917,14 @@ if (renderOk) {
           openLink: () => {},
           attach: () => true,
           detach: () => true,
+          ...(H.trackedSaveState ? { saveState: H.trackedSaveState } : {}),
           ...(stubAi ? { ai: stubAi } : {}),
         });
       } catch {}
     }
     const skipRe = /reset|clear|delete|remove|attach|ai|hint|ask|send|export|stop|mute/i;
-    const actionRe = /^(play|start|jogar|iniciar|run|go|launch|roll|spin|deal|step)$/i;
-    const isVisibleEnabled = (el) => {
+    const actionRe = /^(play|start|jogar|iniciar|run|go|launch|roll|spin|deal|step|begin|new game)$/i;
+    const isElementVisible = (el) => {
       if (!el || el.disabled || el.getAttribute("aria-disabled") === "true") return false;
       try {
         const cs = window.getComputedStyle(el);
@@ -536,20 +934,239 @@ if (renderOk) {
       } catch {
         return false;
       }
+      return true;
+    };
+    const isVisibleEnabled = (el) => {
+      if (!isElementVisible(el)) return false;
       const label = (el.textContent || el.getAttribute("aria-label") || "").trim();
       return !skipRe.test(label);
     };
+    const setNativeInputValue = (el, val) => {
+      try {
+        const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
+        if (desc && typeof desc.set === "function") desc.set.call(el, String(val));
+        else el.value = String(val);
+      } catch {
+        el.value = String(val);
+      }
+    };
+    const makePointerEvent = (type, el) => {
+      const rect = el.getBoundingClientRect();
+      const opts = {
+        bubbles: true,
+        cancelable: true,
+        pointerId: 1,
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height / 2,
+      };
+      try {
+        if (typeof PointerEvent === "function") return new PointerEvent(type, opts);
+      } catch {}
+      return new MouseEvent(type, opts);
+    };
+
+    // 1. Primary CTA + 550ms liveness check
     const allButtons = Array.from(document.querySelectorAll("button"));
     const targetBtn =
+      allButtons.find((b) => {
+        if (!b.classList.contains("gu-btn-primary") || !isVisibleEnabled(b)) return false;
+        const label = (b.textContent || b.getAttribute("aria-label") || "").trim();
+        return actionRe.test(label);
+      }) ||
       allButtons.find((b) => b.classList.contains("gu-btn-primary") && isVisibleEnabled(b)) ||
       allButtons.find((b) => {
         if (!isVisibleEnabled(b)) return false;
         const label = (b.textContent || b.getAttribute("aria-label") || "").trim();
         return actionRe.test(label);
       });
+    let pumpedLong = false;
     if (targetBtn) {
       try { targetBtn.click(); } catch (e) { window.__lint_push("render", e, "click interaction error"); }
-      await pumpFrames(4, 180);
+      const hasLiveSurface = !!(document.querySelector(".gu-game-stage") || document.querySelector('[role="timer"]'));
+      if (hasLiveSurface) {
+        await pumpFrames(2, 60);
+        const hudT0 = snapshotHudText();
+        const canvasT0 = snapshotCanvasSig();
+        await pumpFrames(6, 490);
+        pumpedLong = true;
+        let hudT1 = snapshotHudText();
+        let canvasT1 = snapshotCanvasSig();
+        const hudEls = document.querySelectorAll('.gu-hud-pill, [role="timer"]');
+        const timerEls = Array.from(document.querySelectorAll('[role="timer"]'));
+        let canvasAnimated = !!(canvasT0 && canvasT1 && canvasT0 !== canvasT1);
+        if (hudEls.length > 0 && hudT0.length > 0 && hudT0 === hudT1) {
+          // Animated arcade games with score-only .gu-hud-pill (no [role="timer"])
+          // naturally stay at Score 0 across 500ms without player input.
+          const scoreOnlyAlive = timerEls.length === 0 && canvasAnimated;
+          if (!scoreOnlyAlive) {
+            // Whole-second MM:SS timers (e.g. kit.ts useCountdown) tick once per
+            // 1000ms: extend the observation window past 1100ms before warning so
+            // genuine 1Hz clocks never false-positive while frozen 00:00 clocks still warn.
+            const hasWholeSecondTimer = timerEls.some((el) => {
+              const txt = (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim();
+              return /(?:^|\\s)(?:\\d{1,2}:)?\\d{1,2}:\\d{2}(?:\\s|$)/.test(txt) && !/\\d{1,2}:\\d{2}\\.\\d/.test(txt);
+            });
+            if (hasWholeSecondTimer) {
+              await pumpFrames(4, 650);
+              hudT1 = snapshotHudText();
+              canvasT1 = snapshotCanvasSig();
+              canvasAnimated = !!(canvasT0 && canvasT1 && canvasT0 !== canvasT1);
+            }
+            if (hudT0 === hudT1) {
+              window.__lint_warn(
+                "HUD/timer text stayed static across 500ms after starting — verify score/clock/HUD updates during gameplay",
+              );
+            }
+          }
+        }
+        if (canvasAnimated) {
+          R.notes.push("interactive liveness: canvas updated across 500ms");
+        } else if (document.querySelector(".gu-game-stage") && canvasT0 && canvasT1 && canvasT0 === canvasT1) {
+          window.__lint_warn(
+            "Game canvas stayed completely frozen across 500ms after starting (" +
+              canvasT0 +
+              ") — ensure your game loop calls renderer.render(scene, camera) or redraws the canvas every frame",
+          );
+        }
+      } else {
+        await pumpFrames(4, 180);
+      }
+      checkBadVisibleText("after primary CTA click", false);
+    }
+
+    // 2. Game Keyboard Probe (KeyP pause-vs-Game-Over + resume + Space + Arrows)
+    const gameStage = document.querySelector(".gu-game-stage");
+    if (gameStage) {
+      if (!pumpedLong) await pumpFrames(4, 280);
+      const beforePauseText = visibleBodyText();
+      const wasGameOver = /game\\s*over|fim\\s*de\\s*jogo/i.test(beforePauseText);
+      const keyTarget = gameStage.querySelector("canvas") || gameStage;
+      const fireKey = (key, code) => {
+        try {
+          keyTarget.dispatchEvent(new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true }));
+          keyTarget.dispatchEvent(new KeyboardEvent("keyup", { key, code, bubbles: true, cancelable: true }));
+        } catch (e) {
+          window.__lint_push("render", e, "keyboard probe error");
+        }
+      };
+      fireKey("p", "KeyP");
+      await pumpFrames(1, 16);
+      const afterPauseText = visibleBodyText();
+      if (!wasGameOver && /game\\s*over|fim\\s*de\\s*jogo/i.test(afterPauseText)) {
+        window.__lint_push("render", { message: "Pressing P (pause) triggered Game Over instead of Pause" }, "pause bug");
+      }
+      const enteredPause =
+        !/\\bpausad[oa]?\\b|\\bpaused\\b/i.test(beforePauseText) &&
+        /\\bpausad[oa]?\\b|\\bpaused\\b/i.test(afterPauseText);
+      // Resume + gameplay keys
+      fireKey("p", "KeyP");
+      await pumpFrames(2, 50);
+      if (enteredPause && /\\bpausad[oa]?\\b|\\bpaused\\b/i.test(visibleBodyText())) {
+        window.__lint_warn(
+          "Pressing P a second time did not resume from Pause — keep your pause key handler active while paused",
+        );
+      }
+      fireKey(" ", "Space");
+      fireKey("ArrowLeft", "ArrowLeft");
+      fireKey("ArrowRight", "ArrowRight");
+      await pumpFrames(2, 60);
+      checkBadVisibleText("after keyboard probe", false);
+    }
+
+    // 3. Multi-Control Interactive Exercise
+    // 3a. Click up to 3 inactive tabs / chips / choices
+    const inactiveControls = Array.from(
+      document.querySelectorAll('[role="tab"]:not([aria-selected="true"]), .gu-chip[aria-pressed="false"], .gu-choice[aria-pressed="false"]'),
+    ).filter((el) => el !== targetBtn && isVisibleEnabled(el)).slice(0, 3);
+    for (const ctrl of inactiveControls) {
+      if (!ctrl.isConnected || !isVisibleEnabled(ctrl)) continue;
+      const prevSel = ctrl.getAttribute("aria-selected");
+      const prevPressed = ctrl.getAttribute("aria-pressed");
+      const prevClass = ctrl.className;
+      const prevBody = visibleBodyText();
+      try { ctrl.click(); } catch (e) { window.__lint_push("render", e, "tab/chip click error"); }
+      await pumpFrames(2, 30);
+      if (
+        ctrl.isConnected &&
+        ctrl.getAttribute("aria-selected") === prevSel &&
+        ctrl.getAttribute("aria-pressed") === prevPressed &&
+        ctrl.className === prevClass &&
+        visibleBodyText() === prevBody
+      ) {
+        const lbl = (ctrl.textContent || ctrl.getAttribute("aria-label") || "control").trim().slice(0, 40);
+        window.__lint_warn('interactive control "' + lbl + '" did not respond to click (attribute and DOM stayed unchanged)');
+      }
+      checkBadVisibleText("after tab/chip click", false);
+    }
+
+    // 3b. Exercise up to 3 visible range sliders at both min and max extremes
+    const sliders = Array.from(document.querySelectorAll('input[type="range"]')).filter(isElementVisible).slice(0, 3);
+    const hadInfinityBeforeSliders = /\\bInfinity\\b/.test(visibleBodyText());
+    for (const slider of sliders) {
+      if (!slider.isConnected || !isElementVisible(slider)) continue;
+      const origVal = slider.value;
+      const minVal = slider.min !== "" && Number.isFinite(Number(slider.min)) ? slider.min : "0";
+      const maxVal = slider.max !== "" && Number.isFinite(Number(slider.max)) ? slider.max : "100";
+      for (const extreme of [minVal, maxVal]) {
+        if (!slider.isConnected || !isElementVisible(slider)) break;
+        try {
+          setNativeInputValue(slider, extreme);
+          slider.dispatchEvent(new Event("input", { bubbles: true }));
+          slider.dispatchEvent(new Event("change", { bubbles: true }));
+          slider.dispatchEvent(makePointerEvent("pointerup", slider));
+        } catch (e) {
+          window.__lint_push("render", e, "slider interaction error");
+        }
+        await pumpFrames(2, 30);
+        checkBadVisibleText("after slider extreme (" + extreme + ")", !hadInfinityBeforeSliders);
+      }
+      if (slider.isConnected) {
+        try {
+          setNativeInputValue(slider, origVal);
+          slider.dispatchEvent(new Event("input", { bubbles: true }));
+          slider.dispatchEvent(new Event("change", { bubbles: true }));
+        } catch {}
+        await pumpFrames(1, 20);
+      }
+    }
+
+    // 3c. Fill & submit first visible <form> with a text/number/email/search input
+    const forms = Array.from(document.querySelectorAll("form")).filter(isElementVisible);
+    for (const form of forms) {
+      const inp = form.querySelector('input:not([type]), input[type="text"], input[type="search"], input[type="email"], input[type="number"]');
+      if (!inp || !isElementVisible(inp) || inp.readOnly) continue;
+      const submitBtn = form.querySelector('button[type="submit"], button:not([type]), input[type="submit"]');
+      const submitLabel = submitBtn ? (submitBtn.textContent || submitBtn.value || "").trim() : "";
+      if (/delete|remove|reset|clear/i.test(submitLabel)) continue;
+      const sample = inp.type === "number" ? "42" : inp.type === "email" ? "test@example.com" : "Lint item";
+      try {
+        setNativeInputValue(inp, sample);
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+        inp.dispatchEvent(new Event("change", { bubbles: true }));
+        await pumpFrames(1, 20);
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      } catch (e) {
+        window.__lint_push("render", e, "form submit error");
+      }
+      await pumpFrames(2, 40);
+      checkBadVisibleText("after form submit", false);
+      break;
+    }
+
+    // 3d. Dispatch pointerdown + pointerup on up to 2 visible [role="button"] elements
+    const roleButtons = Array.from(document.querySelectorAll('[role="button"]'))
+      .filter((el) => el.tagName !== "BUTTON" && isVisibleEnabled(el))
+      .slice(0, 2);
+    for (const rb of roleButtons) {
+      try {
+        rb.dispatchEvent(makePointerEvent("pointerdown", rb));
+        await pumpFrames(1, 25);
+        rb.dispatchEvent(makePointerEvent("pointerup", rb));
+      } catch (e) {
+        window.__lint_push("render", e, "role=button pointer error");
+      }
+      await pumpFrames(2, 30);
+      checkBadVisibleText("after role=button press", false);
     }
   } catch (e) {
     window.__lint_push("render", e, "interaction exercise error");
@@ -565,9 +1182,82 @@ if (renderOk) {
     try { window.indirectUi = origIndirectUi; } catch {}
   }
 
-  // Narrow mobile viewport exercise (390px): catches negative canvas radius /
-  // zero-width layout crashes on mobile resize and reports wide horizontal
-  // overflow as a non-fatal diagnostic note.
+  // 4. Desktop layout defect checks
+  try {
+    const hudPills = document.querySelectorAll(".gu-hud-pill");
+    for (let i = 0; i < hudPills.length; i++) {
+      const pill = hudPills[i];
+      const cs = window.getComputedStyle(pill);
+      if (!cs || cs.display === "none" || cs.visibility === "hidden") continue;
+      const cw = pill.clientWidth || 0;
+      const ch = pill.clientHeight || 0;
+      if (cw <= 0 || ch <= 0) continue;
+      let clipped = pill.scrollHeight > ch + 3 || pill.scrollWidth > cw + 3;
+      let measuredW = pill.scrollWidth || cw;
+      if (!clipped && (cs.overflow === "hidden" || cs.overflowX === "hidden")) {
+        const txt = (pill.innerText || pill.textContent || "").replace(/\\s+/g, " ").trim();
+        if (txt.length > 0 && cs.whiteSpace === "nowrap") {
+          const fs = parseFloat(cs.fontSize);
+          const fontPx = Number.isFinite(fs) && fs > 0 ? fs : 11.5;
+          const padL = parseFloat(cs.paddingLeft) || 0;
+          const padR = parseFloat(cs.paddingRight) || 0;
+          const innerAvail = Math.max(0, cw - padL - padR);
+          const estW = Math.ceil(txt.length * fontPx * 0.55);
+          if (estW > innerAvail + 8) {
+            clipped = true;
+            measuredW = Math.ceil(estW + padL + padR);
+          }
+        }
+      }
+      if (clipped) {
+        window.__lint_warn(
+          "layout defect: .gu-hud-pill text is clipped (" + measuredW + "x" + pill.scrollHeight + " > " + cw + "x" + ch + ") — widen the pill or allow wrapping",
+        );
+        break;
+      }
+    }
+    const stageHuds = document.querySelectorAll(".gu-stage-hud");
+    const zoomControls = document.querySelectorAll(".leaflet-control-zoom");
+    if (stageHuds.length > 0 && zoomControls.length > 0) {
+      let overlaps = false;
+      for (let i = 0; i < stageHuds.length && !overlaps; i++) {
+        const hud = stageHuds[i];
+        const hcs = window.getComputedStyle(hud);
+        if (hcs && (hcs.display === "none" || hcs.visibility === "hidden")) continue;
+        const hudChildren = Array.from(hud.children || []);
+        const hudTargets = hudChildren.length > 0 ? hudChildren : [hud];
+        for (let k = 0; k < hudTargets.length && !overlaps; k++) {
+          const target = hudTargets[k];
+          const tcs = window.getComputedStyle(target);
+          if (tcs && (tcs.display === "none" || tcs.visibility === "hidden")) continue;
+          const hr = target.getBoundingClientRect();
+          if (hr.width <= 0 || hr.height <= 0) continue;
+          for (let j = 0; j < zoomControls.length; j++) {
+            const zr = zoomControls[j].getBoundingClientRect();
+            if (zr.width <= 0 || zr.height <= 0) continue;
+            if (hr.left < zr.right && hr.right > zr.left && hr.top < zr.bottom && hr.bottom > zr.top) {
+              overlaps = true;
+              break;
+            }
+          }
+        }
+      }
+      if (overlaps) {
+        window.__lint_warn(
+          "layout defect: .gu-stage-hud overlaps .leaflet-control-zoom — reposition the HUD or Leaflet zoom controls",
+        );
+      }
+    }
+    if (document.querySelector(".gu-kpi.gu-kpi-item")) {
+      window.__lint_warn(
+        "layout defect: .gu-kpi and .gu-kpi-item combined on the same element — .gu-kpi is the grid wrapper and .gu-kpi-item is each child cell",
+      );
+    }
+  } catch {}
+
+  // 5. Narrow mobile viewport exercise (390px): catches negative canvas radius /
+  // zero-width layout crashes on mobile resize and flags severe horizontal
+  // overflow (> 420px) as an actionable warning.
   try {
     const prevHtmlW = document.documentElement.style.width;
     const prevBodyW = document.body.style.width;
@@ -582,7 +1272,13 @@ if (renderOk) {
       const scrollW = rootEl
         ? Math.max(rootEl.scrollWidth || 0, Math.ceil(rootEl.getBoundingClientRect().width || 0))
         : 0;
-      if (scrollW > 410) {
+      if (scrollW > 420) {
+        window.__lint_warn(
+          "mobile layout warning (390px): horizontal overflow detected (scrollWidth=" +
+            scrollW +
+            "px > 420px) — check fixed widths, wide tables (.gu-table-wrap), or unwrapped controls",
+        );
+      } else if (scrollW > 410) {
         R.notes.push(
           "mobile layout note (390px): horizontal overflow detected (scrollWidth=" +
             scrollW +
@@ -597,6 +1293,27 @@ if (renderOk) {
   } catch (e) {
     window.__lint_push("render", e, "mobile resize exercise error");
   }
+
+  // 6. Persistence Lifecycle Reload Hydration Probe: if saveState(snap) ran
+  // during interaction, unmount and re-mount <App {...hydrated} /> (merging
+  // initial fence state with saved snap) to verify clean reload hydration
+  // with zero errors and zero NaN/undefined.
+  const AppComp = (widgetModule && widgetModule.default) || (typeof window.App === "function" ? window.App : null);
+  if (H.saveState.savedSnap && AppComp) {
+    H.phase = "reload";
+    try {
+      if (window.__gu && typeof window.__gu.destroy === "function") window.__gu.destroy();
+      const hydrated = Object.assign({}, H.initialState, H.saveState.savedSnap);
+      if (window.__gu) window.__gu.state = hydrated;
+      const reloadRoot = window.ReactDOMClient.createRoot(document.body);
+      reloadRoot.render(window.React.createElement(AppComp, hydrated));
+      if (window.__gu && window.__gu.onDestroy) window.__gu.onDestroy(function () { reloadRoot.unmount(); });
+      await pumpFrames(3, 120);
+      checkBadVisibleText("after reload hydration", false);
+    } catch (e) {
+      window.__lint_push("render", e, "reload hydration error");
+    }
+  }
 }
 try {
   var pf = window.__guWebglPolyfill;
@@ -608,8 +1325,75 @@ try {
     for (var wi = 0; wi < se.length; wi++) {
       R.errors.push({ phase: "render", message: "WebGL shader compile/link failed: " + se[wi], file: "widget.js" });
     }
+    var hasMountedWebglCanvas = Array.from(document.querySelectorAll("canvas")).some(function (c) {
+      return c.__lintCtxType === "webgl" || c.__lintCtxType === "webgl2" || c.__lintCtxType === "experimental-webgl";
+    });
+    if (
+      renderOk &&
+      R.errors.length === 0 &&
+      hasMountedWebglCanvas &&
+      R.webgl.summary &&
+      R.webgl.summary.contexts > 0 &&
+      R.webgl.summary.drawCalls === 0 &&
+      R.webgl.summary.programs === 0 &&
+      R.webgl.summary.shaders === 0
+    ) {
+      R.errors.push({
+        phase: "render",
+        message:
+          "WebGL canvas is completely blank: " +
+          R.webgl.summary.contexts +
+          " WebGL context(s) created but 0 shaders/programs/draw calls ran — call renderer.render(scene, camera) on mount and inside your animation loop",
+        file: "widget.js",
+      });
+    }
   }
 } catch (e) { /* stats are best-effort */ }
+// 7. Unmount & Resource Leak Probe: unmount the React root, tick 100ms, and
+// warn if intervals, rAF loops, or AudioContexts leaked after unmount.
+if (renderOk) {
+  H.phase = "unmount";
+  H.unmounted = true;
+  try {
+    if (window.__gu && typeof window.__gu.destroy === "function") window.__gu.destroy();
+  } catch (e) {
+    window.__lint_push("render", e, "unmount cleanup error");
+  }
+  try {
+    const g = window.gsap;
+    if (g && g.ticker && typeof g.ticker.sleep === "function") {
+      const activeTweens =
+        g.globalTimeline && typeof g.globalTimeline.getChildren === "function"
+          ? g.globalTimeline.getChildren(true, true, false).filter((t) => t && typeof t.isActive === "function" && t.isActive()).length
+          : 0;
+      if (activeTweens === 0) g.ticker.sleep();
+    }
+  } catch {}
+  await new Promise((r) => H.origSetTimeout.call(window, r, 100));
+  const leakedIntervals = H.activeIntervals.size;
+  const leakedRafs = H.activeRafs.size;
+  let leakedAudio = 0;
+  for (const ac of H.openAudioContexts) {
+    if (!ac || ac.state !== "closed") leakedAudio++;
+  }
+  if (leakedIntervals > 0) {
+    window.__lint_warn(
+      "resource leak after unmount: " + leakedIntervals + " active setInterval timer(s) were not cleared in useEffect cleanup (call clearInterval on unmount)",
+    );
+  }
+  if (leakedAudio > 0) {
+    window.__lint_warn(
+      "resource leak after unmount: " + leakedAudio + " AudioContext instance(s) were not closed in useEffect cleanup (call ctx.close() on unmount)",
+    );
+  }
+  if (leakedRafs > 0) {
+    window.__lint_warn(
+      "resource leak after unmount: " + leakedRafs + " active requestAnimationFrame loop(s) were not cancelled in useEffect cleanup (call cancelAnimationFrame on unmount)",
+    );
+  }
+  for (const id of Array.from(H.activeIntervals)) { try { H.origClearInterval.call(window, id); } catch {} }
+  for (const id of Array.from(H.activeRafs)) { try { H.origCancelRaf.call(window, id); } catch {} }
+}
 R.done = true;
 </script>
 </body></html>`;
@@ -688,8 +1472,8 @@ function compilePhase(
   source: string,
   frameSource: string = source,
   remap?: (pos: SourcePosition) => SourcePosition,
-  checkCanvasCssVars = false,
-): { ok: boolean; code: string; map: SourceMapIndex | null; errors: WidgetLintError[] } {
+  checkWidgetStatic = false,
+): { ok: boolean; code: string; map: SourceMapIndex | null; errors: WidgetLintError[]; warnings: string[] } {
   const compiled = compileWidgetForLint(source);
   if (!compiled.ok) {
     const pos = compiled.pos && remap ? remap(compiled.pos) : compiled.pos;
@@ -704,6 +1488,7 @@ function compilePhase(
         line: pos?.line,
         column: pos?.column,
       }],
+      warnings: [],
     };
   }
   // Capabilities the boundary stripped are lint findings too (with the
@@ -719,11 +1504,15 @@ function compilePhase(
       message: withFrame(`${f.reason} — removed from the module (the widget runs without it)`, frameSource, mapped),
     };
   });
-  if (checkCanvasCssVars) {
-    for (const f of auditCanvasCssVars(compiled.code)) {
+  const warnings: string[] = [];
+  if (checkWidgetStatic) {
+    const mapStaticPos = (f: { line?: number; column?: number }) => {
       const orig = f.line ? compiled.map.originalPositionFor(f.line, f.column ?? 0) : null;
       const pos = orig ?? (f.line ? { line: f.line, column: f.column ?? 0 } : undefined);
-      const mapped = pos && remap ? remap(pos) : pos;
+      return pos && remap ? remap(pos) : pos;
+    };
+    for (const f of auditCanvasCssVars(compiled.code)) {
+      const mapped = mapStaticPos(f);
       errors.push({
         phase: "audit",
         line: mapped?.line,
@@ -731,8 +1520,22 @@ function compilePhase(
         message: withFrame(f.reason, frameSource, mapped),
       });
     }
+    const behavior = auditWidgetBehavior(compiled.code);
+    for (const f of behavior.errors) {
+      const mapped = mapStaticPos(f);
+      errors.push({
+        phase: "audit",
+        line: mapped?.line,
+        column: mapped?.column,
+        message: withFrame(f.reason, frameSource, mapped),
+      });
+    }
+    for (const w of behavior.warnings) {
+      const mapped = mapStaticPos(w);
+      warnings.push(mapped?.line ? `line ${mapped.line}: ${w.reason}` : w.reason);
+    }
   }
-  return { ok: true, code: compiled.code, map: compiled.map, errors };
+  return { ok: true, code: compiled.code, map: compiled.map, errors, warnings };
 }
 
 /* ---------------- entry ---------------- */
@@ -747,6 +1550,7 @@ export async function runWidgetLint(req: WidgetLintRequest): Promise<WidgetLintR
     return {
       ok: false,
       errors: [{ phase: "compile", message: `internal lint error: ${e instanceof Error ? e.message : String(e)}` }],
+      warnings: [],
       output: "",
       durationMs: 0,
     };
@@ -761,7 +1565,7 @@ async function runWidgetLintInner(req: WidgetLintRequest): Promise<WidgetLintRes
   const compiled = compilePhase(req.source, req.source, undefined, true);
   if (!compiled.ok) {
     errors.push(...compiled.errors);
-    return { ok: false, errors, output: "", durationMs: Date.now() - started };
+    return { ok: false, errors, warnings: compiled.warnings, output: "", durationMs: Date.now() - started };
   }
   // Stripped-capability findings are reported WITH the render (the module
   // was sanitized, so it still runs — but the model must know what went).
@@ -811,6 +1615,7 @@ async function runWidgetLintInner(req: WidgetLintRequest): Promise<WidgetLintRes
   let renderErrors: WidgetLintError[];
   let webgl: WebGLReport | null;
   let pageNotes: string[];
+  let pageWarnings: string[];
   try {
     const out = await runInObscura({
       widgetModule: buildJsxModuleBody(compiled.code),
@@ -827,6 +1632,7 @@ async function runWidgetLintInner(req: WidgetLintRequest): Promise<WidgetLintRes
     renderErrors = out.errors;
     webgl = out.webgl;
     pageNotes = out.notes;
+    pageWarnings = out.warnings;
   } finally {
     releaseSlot();
   }
@@ -840,6 +1646,9 @@ async function runWidgetLintInner(req: WidgetLintRequest): Promise<WidgetLintRes
   const real = renderErrors.filter((e) => !isLintEnvLimitation(e.message) && !isShaderBug(e.message));
   const envNotes = renderErrors.filter((e) => isLintEnvLimitation(e.message) && !isShaderBug(e.message));
   errors.push(...real, ...shaderBugs);
+  const warnings = Array.from(
+    new Set([...compiled.warnings, ...pageWarnings].filter((w): w is string => typeof w === "string" && w.length > 0)),
+  );
   const notes = [...webglNotes(webgl), ...pageNotes];
   for (const e of envNotes.slice(0, 3)) {
     notes.push(`lint-browser limitation (not a widget bug): ${e.message.split("\n")[0]}`);
@@ -849,7 +1658,7 @@ async function runWidgetLintInner(req: WidgetLintRequest): Promise<WidgetLintRes
     if (testModule && !errors.some((e) => e.phase === "test")) output.push("test: ok");
   }
 
-  return { ok: errors.length === 0, errors, notes, output: output.join("\n"), durationMs: Date.now() - started };
+  return { ok: errors.length === 0, errors, warnings, notes, output: output.join("\n"), durationMs: Date.now() - started };
 }
 
 type ObscuraRun = {
@@ -866,7 +1675,14 @@ type ObscuraRun = {
   testSource: string;
   signal?: AbortSignal;
 };
-type LintPageResult = { errors?: PageError[]; output?: string[]; notes?: string[]; done?: boolean; webgl?: WebGLReport | null };
+type LintPageResult = {
+  errors?: PageError[];
+  warnings?: string[];
+  output?: string[];
+  notes?: string[];
+  done?: boolean;
+  webgl?: WebGLReport | null;
+};
 
 /** WebGL availability + exercise stats reported by the lint page polyfill. */
 type WebGLReport = {
@@ -1023,13 +1839,14 @@ async function obscuraOnce(
   return { parsed, raw: out, stderr };
 }
 
-async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[]; webgl: WebGLReport | null; notes: string[] }> {
+async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[]; warnings: string[]; webgl: WebGLReport | null; notes: string[] }> {
   let binary: string;
   try {
     binary = await ensureObscuraBrowser();
   } catch (e) {
     return {
       errors: [{ phase: "render", message: `lint browser unavailable: ${e instanceof Error ? e.message : String(e)}` }],
+      warnings: [],
       webgl: null,
       notes: [],
     };
@@ -1041,7 +1858,13 @@ async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[
     // like `d3` lands here as an appended side-effect import. Missing
     // bundles stay missing on purpose: the import error is a real finding.
     const libEntries: Record<string, string> = {};
-    const allCode = run.widgetModule + (run.testModule ? `\n${run.testModule}` : "");
+    const kitSource = buildKitModule();
+    const allCode =
+      run.widgetModule +
+      (run.testModule ? `\n${run.testModule}` : "") +
+      (run.widgetModule.includes(KIT_MODULE_SPECIFIER) || run.testModule?.includes(KIT_MODULE_SPECIFIER)
+        ? `\n${kitSource}`
+        : "");
     for (const [spec, file] of referencedLibModules(allCode)) {
       const source = readVendorFile(file);
       if (source == null) continue;
@@ -1049,7 +1872,10 @@ async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[
       writeFileSync(path.join(dir, "lib", file), source);
       libEntries[spec] = `./lib/${file}`;
     }
-    writeFileSync(path.join(dir, "lint.html"), lintPageHTML(run.stateJSON, !!run.testModule, libEntries));
+    const kitPath = path.join(dir, "kit.js");
+    writeFileSync(kitPath, kitSource);
+    const kitUrl = pathToFileURL(kitPath).href;
+    writeFileSync(path.join(dir, "lint.html"), lintPageHTML(run.stateJSON, !!run.testModule, libEntries, kitUrl));
     writeFileSync(path.join(dir, "react-shim.js"), buildReactShimModule());
     writeFileSync(path.join(dir, "widget.js"), run.widgetModule);
     if (run.testModule) writeFileSync(path.join(dir, "test.js"), run.testModule);
@@ -1064,6 +1890,7 @@ async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[
       if (run.signal?.aborted) {
         return {
           errors: [{ phase: run.testModule ? "test" : "render", message: "lint aborted" }],
+          warnings: [],
           webgl: last?.parsed?.webgl ?? null,
           notes: [],
         };
@@ -1073,6 +1900,7 @@ async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[
         if (run.signal?.aborted) {
           return {
             errors: [{ phase: run.testModule ? "test" : "render", message: "lint aborted" }],
+            warnings: [],
             webgl: last?.parsed?.webgl ?? null,
             notes: [],
           };
@@ -1083,6 +1911,7 @@ async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[
       if (last.aborted || run.signal?.aborted) {
         return {
           errors: [{ phase: run.testModule ? "test" : "render", message: "lint aborted" }],
+          warnings: [],
           webgl: last?.parsed?.webgl ?? null,
           notes: [],
         };
@@ -1092,6 +1921,7 @@ async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[
       if (last.stderr.startsWith("lint browser cannot start")) {
         return {
           errors: [{ phase: "render", message: last.stderr.trim().slice(0, 2000) }],
+          warnings: [],
           webgl: null,
           notes: [],
         };
@@ -1099,6 +1929,9 @@ async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[
       if (last.parsed && last.parsed.done) {
         return {
           errors: dedupeErrors((last.parsed.errors || []).map((e) => finalizePageError(e, run))),
+          warnings: Array.isArray(last.parsed.warnings)
+            ? last.parsed.warnings.filter((w): w is string => typeof w === "string" && w.length > 0)
+            : [],
           webgl: last.parsed.webgl ?? null,
           notes: Array.isArray(last.parsed.notes)
             ? last.parsed.notes.filter((n): n is string => typeof n === "string" && n.length > 0)
@@ -1113,6 +1946,9 @@ async function runInObscura(run: ObscuraRun): Promise<{ errors: WidgetLintError[
     const found = dedupeErrors((last?.parsed?.errors || []).map((e) => finalizePageError(e, run)));
     return {
       errors: [...found, { phase: run.testModule ? "test" : "render", message: `lint timed out after ${run.timeoutS}s` }],
+      warnings: Array.isArray(last?.parsed?.warnings)
+        ? last.parsed.warnings.filter((w): w is string => typeof w === "string" && w.length > 0)
+        : [],
       webgl: last?.parsed?.webgl ?? null,
       notes: Array.isArray(last?.parsed?.notes)
         ? last.parsed.notes.filter((n): n is string => typeof n === "string" && n.length > 0)

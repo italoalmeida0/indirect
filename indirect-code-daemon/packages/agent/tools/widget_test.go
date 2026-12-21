@@ -440,3 +440,212 @@ func TestWidgetSetAndLintAcceptObjectOrStringState(t *testing.T) {
 		}
 	}
 }
+
+func TestWidgetSetAndEditForwardInlineTest(t *testing.T) {
+	t.Parallel()
+
+	store := newFakeWidgetStore()
+	var gotTests []string
+	captureLint := func(_ context.Context, _, _, testCode, _ string) (WidgetLintResult, error) {
+		gotTests = append(gotTests, testCode)
+		return WidgetLintResult{OK: true, DurationMs: 5}, nil
+	}
+	setTalk := &WidgetSetTool{Store: store, Lint: captureLint, AllowSrcFile: false}
+	setAgentic := &WidgetSetTool{Store: store, Lint: captureLint, AllowSrcFile: true}
+	editTool := &WidgetEditTool{Store: store, Lint: captureLint}
+
+	// Verify schemas expose optional "test" parameter on both widget_set variants and widget_edit.
+	for name, schema := range map[string]json.RawMessage{
+		"widget_set_talk":    setTalk.Schema(),
+		"widget_set_agentic": setAgentic.Schema(),
+		"widget_edit":        editTool.Schema(),
+	} {
+		var parsed struct {
+			Properties map[string]any `json:"properties"`
+		}
+		if err := json.Unmarshal(schema, &parsed); err != nil {
+			t.Fatalf("%s invalid schema JSON: %v", name, err)
+		}
+		if _, ok := parsed.Properties["test"]; !ok {
+			t.Fatalf("%s schema missing test property", name)
+		}
+	}
+
+	const setTestSnippet = `import { step } from "widget"; if (step(0) <= 0) throw new Error("stuck");`
+	setRaw, err := json.Marshal(map[string]any{
+		"id":      "g1",
+		"content": "export const step = (x:number)=>x+1;\nexport default function App(){return null;}\n",
+		"test":    setTestSnippet,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setTalk.Execute(context.Background(), setRaw, nil); err != nil {
+		t.Fatalf("widget_set with test failed: %v", err)
+	}
+	const editTestSnippet = `import { step } from "widget"; if (step(1) !== 3) throw new Error("bad step");`
+	editRaw, err := json.Marshal(map[string]any{
+		"id":    "g1",
+		"edits": []map[string]string{{"old_text": "x+1", "new_text": "x+2"}},
+		"test":  editTestSnippet,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := editTool.Execute(context.Background(), editRaw, nil); err != nil {
+		t.Fatalf("widget_edit with test failed: %v", err)
+	}
+	if _, err := setAgentic.Execute(context.Background(), json.RawMessage(`{"id":"g2","content":"export default function App(){return null;}\n"}`), nil); err != nil {
+		t.Fatalf("widget_set without test failed: %v", err)
+	}
+
+	want := []string{setTestSnippet, editTestSnippet, ""}
+	if len(gotTests) != len(want) {
+		t.Fatalf("captured tests = %v, want %v", gotTests, want)
+	}
+	for i := range want {
+		if gotTests[i] != want[i] {
+			t.Fatalf("test[%d] = %q, want %q", i, gotTests[i], want[i])
+		}
+	}
+}
+
+func TestWidgetLintCleanVsInteractiveWarnings(t *testing.T) {
+	t.Parallel()
+
+	// Verify gateway JSON response unmarshals Warnings cleanly.
+	var decoded WidgetLintResult
+	rawResp := `{"ok":true,"durationMs":42,"warnings":["Pause button did not freeze animation","Reset button left score nonzero"]}`
+	if err := json.Unmarshal([]byte(rawResp), &decoded); err != nil {
+		t.Fatalf("unmarshal WidgetLintResult: %v", err)
+	}
+	if !decoded.OK || len(decoded.Warnings) != 2 || decoded.Warnings[0] != "Pause button did not freeze animation" {
+		t.Fatalf("decoded = %+v", decoded)
+	}
+
+	store := newFakeWidgetStore()
+	lintWarn := func(_ context.Context, _, _, _, _ string) (WidgetLintResult, error) {
+		return WidgetLintResult{
+			OK:         true,
+			DurationMs: 18,
+			Warnings:   []string{"Pause button did not freeze animation", "Slider had no visible effect"},
+		}, nil
+	}
+	lintBlankWarn := func(_ context.Context, _, _, _, _ string) (WidgetLintResult, error) {
+		return WidgetLintResult{
+			OK:         true,
+			DurationMs: 9,
+			Warnings:   []string{"   ", ""},
+		}, nil
+	}
+
+	// 1. Clean LINT OK (and blank-only warnings) keep the crisp fast-path DONE notice.
+	cleanSet := &WidgetSetTool{Store: store, Lint: lintBlankWarn}
+	cleanRes := runSet(t, cleanSet, map[string]any{"id": "clean_w", "content": "export default function App(){return <div/>;}\n"})
+	cleanText := widgetText(cleanRes)
+	if !strings.Contains(cleanText, "LINT OK: clean_w (9ms)") || !strings.Contains(cleanText, "DONE: widget clean_w") {
+		t.Fatalf("clean lint text = %q", cleanText)
+	}
+	if strings.Contains(cleanText, "INTERACTIVE WARNINGS") {
+		t.Fatalf("clean lint must not emit INTERACTIVE WARNINGS: %q", cleanText)
+	}
+
+	// 2. widget_set (talk) with interactive warnings: non-error, lint_ok=true, instructs ONE targeted widget_edit.
+	warnSet := &WidgetSetTool{Store: store, Lint: lintWarn, AllowSrcFile: false}
+	warnRes := runSet(t, warnSet, map[string]any{"id": "warn_w", "content": "export default function App(){return <div/>;}\n"})
+	warnText := widgetText(warnRes)
+	if warnRes.IsError {
+		t.Fatal("interactive warnings must keep ToolResult non-error")
+	}
+	if detailsMap(warnRes)["lint_ok"] != true {
+		t.Fatalf("lint_ok = %v, want true for warning-only pass", detailsMap(warnRes)["lint_ok"])
+	}
+	if !strings.Contains(warnText, "LINT OK — INTERACTIVE WARNINGS: warn_w (18ms)") {
+		t.Fatalf("missing INTERACTIVE WARNINGS header: %q", warnText)
+	}
+	if !strings.Contains(warnText, "- Pause button did not freeze animation\n- Slider had no visible effect\n") {
+		t.Fatalf("missing bulleted warnings: %q", warnText)
+	}
+	if !strings.Contains(warnText, "ONE targeted widget_edit call") {
+		t.Fatalf("missing 1-repair widget_edit instruction: %q", warnText)
+	}
+	if strings.Contains(warnText, "DONE: widget") {
+		t.Fatalf("warnings result must not emit DONE stop-editing notice: %q", warnText)
+	}
+	if attrMap(warnRes)["warning"] == "" {
+		t.Fatalf("expected warning attr for interactive warnings, got %+v", warnRes.Attrs)
+	}
+
+	// 3. widget_set (agentic) with warnings must NOT suggest denied widget_edit.
+	warnSetAgentic := &WidgetSetTool{Store: store, Lint: lintWarn, AllowSrcFile: true}
+	agenticRes := runSet(t, warnSetAgentic, map[string]any{"id": "warn_ag", "content": "export default function App(){return <div/>;}\n"})
+	if strings.Contains(widgetText(agenticRes), "widget_edit") {
+		t.Fatalf("agentic warning text must not mention denied widget_edit: %q", widgetText(agenticRes))
+	}
+
+	// 4. widget_edit with interactive warnings emits INTERACTIVE WARNINGS and keeps lint_ok=true.
+	warnEdit := &WidgetEditTool{Store: store, Lint: lintWarn}
+	editRes, err := warnEdit.Execute(context.Background(), json.RawMessage(`{"id":"warn_w","edits":[{"old_text":"<div/>","new_text":"<main/>"}]}`), nil)
+	if err != nil {
+		t.Fatalf("widget_edit with warnings errored: %v", err)
+	}
+	editText := widgetText(editRes)
+	if detailsMap(editRes)["lint_ok"] != true {
+		t.Fatalf("widget_edit lint_ok = %v, want true", detailsMap(editRes)["lint_ok"])
+	}
+	if !strings.Contains(editText, "LINT OK — INTERACTIVE WARNINGS: warn_w") || !strings.Contains(editText, "ONE targeted widget_edit call") {
+		t.Fatalf("widget_edit warning text = %q", editText)
+	}
+	if strings.Contains(editText, "DONE: widget") {
+		t.Fatalf("widget_edit with warnings must not emit DONE: %q", editText)
+	}
+
+	// 5. widget_edit clean LINT OK keeps DONE fast path.
+	cleanEdit := &WidgetEditTool{Store: store, Lint: lintOK}
+	cleanEditRes, err := cleanEdit.Execute(context.Background(), json.RawMessage(`{"id":"warn_w","edits":[{"old_text":"<main/>","new_text":"<section/>"}]}`), nil)
+	if err != nil {
+		t.Fatalf("clean widget_edit errored: %v", err)
+	}
+	if !strings.Contains(widgetText(cleanEditRes), "DONE: widget warn_w") || strings.Contains(widgetText(cleanEditRes), "INTERACTIVE WARNINGS") {
+		t.Fatalf("clean widget_edit text = %q", widgetText(cleanEditRes))
+	}
+}
+
+func TestWidgetToolDocsRequireWidgetImportInTest(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		desc   string
+		schema json.RawMessage
+	}{
+		{name: "widget_set_agentic", desc: (&WidgetSetTool{AllowSrcFile: true}).Description(), schema: (&WidgetSetTool{AllowSrcFile: true}).Schema()},
+		{name: "widget_set_talk", desc: (&WidgetSetTool{AllowSrcFile: false}).Description(), schema: (&WidgetSetTool{AllowSrcFile: false}).Schema()},
+		{name: "widget_edit", desc: (&WidgetEditTool{}).Description(), schema: (&WidgetEditTool{}).Schema()},
+	}
+	for _, tc := range cases {
+		var parsed struct {
+			Properties map[string]struct {
+				Description string `json:"description"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(tc.schema, &parsed); err != nil {
+			t.Fatalf("%s schema JSON invalid: %v", tc.name, err)
+		}
+		testDesc := parsed.Properties["test"].Description
+		for kind, text := range map[string]string{"description": tc.desc, "schema.test": testDesc} {
+			if !strings.Contains(text, `import "widget";`) {
+				t.Fatalf("%s %s must require import \"widget\";: %q", tc.name, kind, text)
+			}
+			if !strings.Contains(text, `import App, { helper } from "widget";`) {
+				t.Fatalf("%s %s must document helper import example: %q", tc.name, kind, text)
+			}
+			if !strings.Contains(text, `import { render } from "widget"`) {
+				t.Fatalf("%s %s must keep warning against importing render from \"widget\": %q", tc.name, kind, text)
+			}
+			if strings.Contains(text, "or asserting directly on") {
+				t.Fatalf("%s %s must not imply \"widget\" import can be omitted: %q", tc.name, kind, text)
+			}
+		}
+	}
+}
