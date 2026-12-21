@@ -666,7 +666,7 @@ func (w *turnBridge) run() error {
 	swarmWaitTool := &tools.SwarmWaitTool{Host: w.env.swarms, SessionID: w.env.actorID, LeaseEpoch: w.snap.swarmLeaseEpoch}
 	swarmPlanTool := &tools.SwarmPlanTool{Host: w.env.swarms, SessionID: w.env.actorID}
 	allTools := append(append(append(append(baseTools, questionTool), todoTool, finishTool, checkpointTool, messageUserTool), bgCancelTool, bgAwaitTool, bgCheckTool), widgetSetTool, widgetListTool, widgetLintTool, widgetReadTool, widgetEditTool, useSkillTool, sessionHistoryTool, exploreTool, inspectImagesTool, invokeSubagentTool, sendMessageTool, awaitSubagentsTool, manageSubagentsTool, swarmTool, postMessageTool, readBoardTool, swarmWaitTool, swarmPlanTool)
-	if !isChildSessionKind(w.snap.sessionKind) && !isAppBuilderSession(w.snap.sessionKind) {
+	if !isChildSessionKind(w.snap.sessionKind) {
 		allTools = append(allTools, &tools.GoalTool{Host: w})
 	}
 	if isAppBuilderSession(w.snap.sessionKind) && strings.TrimSpace(w.snap.appID) != "" {

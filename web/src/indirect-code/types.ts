@@ -165,6 +165,8 @@ export interface GoalState {
   revision: number;
   phase: GoalPhase;
   pausedByHuman?: boolean;
+  appBuilder?: boolean;
+  periodicIntervalMs?: number;
   rawPrompt?: string;
   objective?: string;
   completionCriteria?: string[];

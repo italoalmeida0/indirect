@@ -1200,7 +1200,6 @@ export function ToolbarContext() {
   const currentGoalMode = () => (c.pendingMode ? c.pendingMode() : baseMode(c.agentMode()));
   const canShowSetGoal = () =>
     Boolean(goal) &&
-    !isAppBuilder() &&
     canShowSetGoalAction({
       mode: currentGoalMode(),
       isChildSession:

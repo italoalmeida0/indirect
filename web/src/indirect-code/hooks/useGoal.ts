@@ -12,6 +12,7 @@ export interface GoalMutationResult {
   goal?: GoalState | null;
   message?: string;
   error?: string;
+  code?: string;
 }
 
 interface PendingGoalRequest {
@@ -87,20 +88,19 @@ export function createGoal(opts: {
     setSessionGoalState(sessionId, normalized, true);
   }
 
-  const activeGoal = createMemo<GoalState | null>(() => {
-    if (opts.isChildView?.()) return null;
-    const sid = opts.getSessionId();
-    if (!sid) return null;
+  /** Resolves the current GoalState for any sessionId (live WS state takes precedence over mirror). */
+  function goalForSession(sessionId: string): GoalState | null {
+    if (!sessionId) return null;
     const map = goalBySession();
-    const clearedId = clearedGoalIds()[sid];
-    if (sid in map) {
-      const full = map[sid];
+    const clearedId = clearedGoalIds()[sessionId];
+    if (sessionId in map) {
+      const full = map[sessionId];
       if (!full) return null;
       if (clearedId && full.id === clearedId) return null;
       return full;
     }
     // Zero-flicker fallback to mirrored summary before full session_data hydrates.
-    const sum = opts.getMirrorGoal?.(sid);
+    const sum = opts.getMirrorGoal?.(sessionId);
     if (!sum) return null;
     if (clearedId && sum.id === clearedId) return null;
     return {
@@ -114,6 +114,11 @@ export function createGoal(opts: {
       ...(sum.judgeRounds !== undefined ? { judgeRounds: sum.judgeRounds } : {}),
       ...(sum.maxJudgeRounds ? { maxJudgeRounds: sum.maxJudgeRounds } : {}),
     };
+  }
+
+  const activeGoal = createMemo<GoalState | null>(() => {
+    if (opts.isChildView?.()) return null;
+    return goalForSession(opts.getSessionId());
   });
 
   const completeDismissKey = createMemo(() => {
@@ -255,12 +260,12 @@ export function createGoal(opts: {
   function dispatchGoalCommand(
     op: string,
     buildCmd: (sessionId: string, requestId: string) => DaemonCommand,
-    cmdOpts?: { optimisticClearGoalId?: string; silentError?: boolean },
+    cmdOpts?: { sessionId?: string; optimisticClearGoalId?: string; silentError?: boolean },
   ): Promise<GoalMutationResult> {
     if (pendingRef) {
       return Promise.resolve({ ok: false, error: "Goal update already in progress" });
     }
-    const sid = opts.getSessionId();
+    const sid = (cmdOpts?.sessionId ?? "").trim() || opts.getSessionId();
     if (!sid) {
       const err = "No active conversation";
       if (!cmdOpts?.silentError) setMutationError(err);
@@ -268,8 +273,10 @@ export function createGoal(opts: {
     }
     if (!isConnected()) {
       const err = "Reconnect the host before updating the goal";
-      if (!cmdOpts?.silentError) setMutationError(err);
-      opts.toast(err, "err");
+      if (!cmdOpts?.silentError) {
+        setMutationError(err);
+        opts.toast(err, "err");
+      }
       return Promise.resolve({ ok: false, error: err });
     }
 
@@ -320,12 +327,17 @@ export function createGoal(opts: {
   }
 
   function setGoal(params: {
+    sessionId?: string;
     prompt?: string;
     timeSpec?: string;
+    replace?: boolean;
     clearDeadline?: boolean;
     deadlineAt?: number;
     totalDurationMs?: number;
     attachmentIds?: string[];
+    model?: string;
+    options?: WireSessionOptions;
+    silentError?: boolean;
   }): Promise<GoalMutationResult> {
     const prompt = (params.prompt ?? "").trim();
     const timeSpec = (params.timeSpec ?? "").trim();
@@ -345,61 +357,89 @@ export function createGoal(opts: {
       params.totalDurationMs > 0
         ? Math.floor(params.totalDurationMs)
         : 0;
-    const model = opts.getModel?.() || "";
-    const sessionOptions = opts.getOptions?.();
-    return dispatchGoalCommand("set", (sessionId, requestId) => ({
-      type: "set_goal",
-      sessionId,
-      requestId,
-      ...(prompt ? { prompt } : {}),
-      ...(timeSpec ? { timeSpec } : {}),
-      ...(clearDeadline ? { clearDeadline: true } : {}),
-      ...(deadlineAt > 0 ? { deadlineAt } : {}),
-      ...(totalDurationMs > 0 ? { totalDurationMs } : {}),
-      ...(params.attachmentIds?.length ? { attachmentIds: params.attachmentIds } : {}),
-      ...(model ? { model } : {}),
-      ...(sessionOptions
-        ? { yolo: sessionOptions.access === "full", options: sessionOptions }
-        : {}),
-    }));
-  }
-
-  function pauseGoal(): Promise<GoalMutationResult> {
-    return dispatchGoalCommand("pause", (sessionId, requestId) => ({
-      type: "pause_goal",
-      sessionId,
-      requestId,
-    }));
-  }
-
-  function resumeGoal(): Promise<GoalMutationResult> {
-    const model = opts.getModel?.() || "";
-    return dispatchGoalCommand("resume", (sessionId, requestId) => ({
-      type: "resume_goal",
-      sessionId,
-      requestId,
-      ...(model ? { model } : {}),
-    }));
-  }
-
-  function clearGoal(): Promise<GoalMutationResult> {
-    const curId = activeGoal()?.id;
+    const model = (params.model ?? "").trim() || opts.getModel?.() || "";
+    const sessionOptions = params.options ?? opts.getOptions?.();
     return dispatchGoalCommand(
-      "clear",
+      "set",
       (sessionId, requestId) => ({
-        type: "clear_goal",
+        type: "set_goal",
         sessionId,
         requestId,
+        ...(prompt ? { prompt } : {}),
+        ...(timeSpec ? { timeSpec } : {}),
+        ...(params.replace ? { replace: true } : {}),
+        ...(clearDeadline ? { clearDeadline: true } : {}),
+        ...(deadlineAt > 0 ? { deadlineAt } : {}),
+        ...(totalDurationMs > 0 ? { totalDurationMs } : {}),
+        ...(params.attachmentIds?.length ? { attachmentIds: params.attachmentIds } : {}),
+        ...(model ? { model } : {}),
+        ...(sessionOptions
+          ? { yolo: sessionOptions.access === "full", options: sessionOptions }
+          : {}),
       }),
-      { optimisticClearGoalId: curId },
+      { sessionId: params.sessionId, silentError: params.silentError },
     );
   }
 
-  function extendGoal(deltaMs: number): Promise<GoalMutationResult> {
+  function startSessionGoal(params: {
+    sessionId: string;
+    prompt: string;
+    timeSpec?: string;
+    replace?: boolean;
+    model?: string;
+    options?: WireSessionOptions;
+    attachmentIds?: string[];
+    silentError?: boolean;
+  }): Promise<GoalMutationResult> {
+    return setGoal(params);
+  }
+
+  function pauseGoal(sessionId?: string): Promise<GoalMutationResult> {
+    return dispatchGoalCommand(
+      "pause",
+      (sid, requestId) => ({
+        type: "pause_goal",
+        sessionId: sid,
+        requestId,
+      }),
+      { sessionId },
+    );
+  }
+
+  function resumeGoal(sessionId?: string): Promise<GoalMutationResult> {
+    const model = opts.getModel?.() || "";
+    return dispatchGoalCommand(
+      "resume",
+      (sid, requestId) => ({
+        type: "resume_goal",
+        sessionId: sid,
+        requestId,
+        ...(model ? { model } : {}),
+      }),
+      { sessionId },
+    );
+  }
+
+  function clearGoal(sessionId?: string): Promise<GoalMutationResult> {
+    const targetSid = (sessionId ?? "").trim() || opts.getSessionId();
+    const curId = goalForSession(targetSid)?.id;
+    return dispatchGoalCommand(
+      "clear",
+      (sid, requestId) => ({
+        type: "clear_goal",
+        sessionId: sid,
+        requestId,
+      }),
+      { sessionId: targetSid, optimisticClearGoalId: curId },
+    );
+  }
+
+  function extendGoal(deltaMs: number, sessionId?: string): Promise<GoalMutationResult> {
     if (!Number.isFinite(deltaMs) || deltaMs <= 0) {
       return Promise.resolve({ ok: false, error: "Invalid goal duration" });
     }
-    const g = activeGoal();
+    const targetSid = (sessionId ?? "").trim() || opts.getSessionId();
+    const g = goalForSession(targetSid);
     const now = Date.now();
     const existingDeadline =
       g && typeof g.deadlineAt === "number" && Number.isFinite(g.deadlineAt) && g.deadlineAt > 0
@@ -413,11 +453,15 @@ export function createGoal(opts: {
             ? g.totalDurationMs
             : Math.max(deltaMs, existingDeadline - (g?.createdAt || now))) + deltaMs
         : deltaMs;
-    return setGoal({ deadlineAt: newDeadlineAt, totalDurationMs: newTotalDurationMs });
+    return setGoal({
+      sessionId: targetSid || undefined,
+      deadlineAt: newDeadlineAt,
+      totalDurationMs: newTotalDurationMs,
+    });
   }
 
-  function removeDeadline(): Promise<GoalMutationResult> {
-    return setGoal({ clearDeadline: true });
+  function removeDeadline(sessionId?: string): Promise<GoalMutationResult> {
+    return setGoal({ sessionId, clearDeadline: true });
   }
 
   function refreshGoal(sessionId?: string) {
@@ -532,8 +576,15 @@ export function createGoal(opts: {
       const errText =
         typeof msg.message === "string" && msg.message.trim()
           ? msg.message.trim()
-          : "Goal command failed";
-      finishPending(msg.requestId, { ok: false, error: errText });
+          : typeof msg.error === "string" && msg.error.trim()
+            ? msg.error.trim()
+            : "Goal command failed";
+      const errCode = typeof msg.code === "string" && msg.code.trim() ? msg.code.trim() : undefined;
+      finishPending(msg.requestId, {
+        ok: false,
+        error: errText,
+        ...(errCode ? { code: errCode } : {}),
+      });
       if (reqSessionId === opts.getSessionId()) {
         setMutationError(errText);
       }
@@ -610,6 +661,7 @@ export function createGoal(opts: {
     setMutationError,
     isCompletedDismissed,
     setGoal,
+    startSessionGoal,
     pauseGoal,
     resumeGoal,
     clearGoal,
@@ -622,6 +674,7 @@ export function createGoal(opts: {
     toggleDetails,
     openEdit,
     closeEdit,
+    goalForSession,
     goalSummaryFor,
     handleMessage,
     noteSessionSnapshot,

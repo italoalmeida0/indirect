@@ -23,8 +23,9 @@ import { parseSwarmHref } from "../utils/swarmTools";
 import { Btn } from "../../ui";
 import { TurnChangesBalloon } from "./TurnChangesBalloon";
 import { blockTimestamp, blockTurnDuration, mapBalloonsToBlocks } from "../transcript";
+import { hasNonWhitespace } from "../live";
 import { isAppBuilderSession, isHarnessAssistantSession } from "../store/sessions";
-import type { RenderBlock } from "../types";
+import type { ChatMessage, RenderBlock } from "../types";
 
 const INLINE_USER_CODE_RE = /(?<!`)`([^`\n]+)`(?!`)/g;
 
@@ -80,6 +81,43 @@ export function formatStickyPromptPreview(
     return attachments.length === 1 ? first : `${first} +${attachments.length - 1}`;
   }
   return "";
+}
+
+interface StickyPromptCacheEntry {
+  blockTexts: (string | undefined)[];
+  attLen: number;
+  firstAttName: string | undefined;
+  preview: string;
+}
+
+const stickyPromptPreviewCache = new WeakMap<ChatMessage, StickyPromptCacheEntry>();
+
+function cachedStickyPromptPreview(msg: ChatMessage): string {
+  const blocks = msg.blocks;
+  const atts = msg.attachments;
+  const attLen = atts?.length ?? 0;
+  const firstAttName = attLen > 0 ? atts![0]?.name : undefined;
+  const cached = stickyPromptPreviewCache.get(msg);
+  if (cached && cached.attLen === attLen && cached.firstAttName === firstAttName && cached.blockTexts.length === blocks.length) {
+    let same = true;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i]!;
+      const t = b.type === "text" ? b.text : undefined;
+      if (cached.blockTexts[i] !== t) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return cached.preview;
+  }
+  const blockTexts = new Array<string | undefined>(blocks.length);
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i]!;
+    blockTexts[i] = b.type === "text" ? b.text : undefined;
+  }
+  const preview = formatStickyPromptPreview(messageText(msg), atts);
+  stickyPromptPreviewCache.set(msg, { blockTexts, attLen, firstAttName, preview });
+  return preview;
 }
 
 export interface StickyTurnMetrics {
@@ -248,21 +286,80 @@ export function TranscriptView(props: {
   let scrollEl: HTMLDivElement | null = null;
   let stickyShellEl: HTMLDivElement | null = null;
   let stickyFrame = 0;
+  let stickyContentTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastStickySyncAt = 0;
+  const STICKY_CONTENT_RESIZE_THROTTLE_MS = 150;
+
+  const findLastUserSlice = (slices: readonly TurnSlice[]): TurnSlice | null => {
+    for (let i = slices.length - 1; i >= 0; i--) {
+      if (slices[i]!.userBlock) return slices[i]!;
+    }
+    return null;
+  };
 
   const syncStickyPrompt = () => {
+    lastStickySyncAt = performance.now();
     if (!scrollEl || ui.historyView() || ui.pluginsView?.() || isAppsOverlay() || s.draftMode()) {
       setStuckTurnId(null);
       setStickyPushY(0);
       return;
     }
     const slices = turnSlices();
-    if (slices.length === 0 || scrollEl.scrollTop <= 2) {
+    const scrollTop = scrollEl.scrollTop;
+    if (slices.length === 0 || scrollTop <= 2) {
       setStuckTurnId(null);
       setStickyPushY(0);
       return;
     }
     const containerTop = scrollEl.getBoundingClientRect().top;
+    const barH = stickyShellEl?.offsetHeight || 48;
+    const effectiveBarH = barH > 0 ? barH : 44;
     const editingIdx = t.editingMsgIdx();
+
+    const checkSlice = (slice: TurnSlice): StickyTurnResult | null => {
+      const userBlock = slice.userBlock;
+      if (!userBlock) return null;
+      const sectionEl = sectionEls.get(slice.id);
+      const userEl = userPromptEls.get(slice.id);
+      if (!sectionEl || !userEl) return null;
+      const sectionBottomRel = sectionEl.getBoundingClientRect().bottom - containerTop;
+      if (sectionBottomRel <= 8) return null;
+      const userBottomRel = userEl.getBoundingClientRect().bottom - containerTop;
+      if (userBottomRel > 4) return null;
+      const rawIdx = t.blockRawIdx(userBlock);
+      const eligible = editingIdx !== rawIdx && cachedStickyPromptPreview(userBlock.msg) !== "";
+      if (!eligible) return null;
+      const pushY = sectionBottomRel < effectiveBarH ? Math.round(sectionBottomRel - effectiveBarH) : 0;
+      return { turnId: slice.id, pushY };
+    };
+
+    // Fast O(1) check: since turns are non-overlapping in vertical flow, at most
+    // one turn can satisfy (userBottomRel <= 4 && sectionBottomRel > 8). Check
+    // the currently stuck turn and the last turn (when pinned) before scanning.
+    const curId = stuckTurnId();
+    if (curId) {
+      const curSlice = turnSliceMap().get(curId);
+      if (curSlice) {
+        const hit = checkSlice(curSlice);
+        if (hit) {
+          setStuckTurnId(hit.turnId);
+          setStickyPushY(hit.pushY);
+          return;
+        }
+      }
+    }
+    if (t.transcriptScroll.isPinned()) {
+      const lastSlice = findLastUserSlice(slices);
+      if (lastSlice && lastSlice.id !== curId) {
+        const hit = checkSlice(lastSlice);
+        if (hit) {
+          setStuckTurnId(hit.turnId);
+          setStickyPushY(hit.pushY);
+          return;
+        }
+      }
+    }
+
     const metrics: StickyTurnMetrics[] = [];
     for (let i = 0; i < slices.length; i++) {
       const slice = slices[i]!;
@@ -271,26 +368,56 @@ export function TranscriptView(props: {
       const sectionEl = sectionEls.get(slice.id);
       const userEl = userPromptEls.get(slice.id);
       if (!sectionEl || !userEl) continue;
-      const rawIdx = t.blockRawIdx(userBlock);
-      const preview = formatStickyPromptPreview(messageText(userBlock.msg), userBlock.msg.attachments);
-      const eligible = preview !== "" && editingIdx !== rawIdx;
-      const userRect = userEl.getBoundingClientRect();
       const sectionRect = sectionEl.getBoundingClientRect();
+      const sectionBottomRel = sectionRect.bottom - containerTop;
+      if (sectionBottomRel <= 8) continue;
+      const userRect = userEl.getBoundingClientRect();
+      // Turns are in vertical DOM order: once a user prompt starts below the
+      // sticky bar region, neither it nor any subsequent turn can be stuck.
+      if (userRect.top > containerTop + effectiveBarH) break;
+      const userBottomRel = userRect.bottom - containerTop;
+      if (userBottomRel > 4) break;
+      const rawIdx = t.blockRawIdx(userBlock);
+      const preview = cachedStickyPromptPreview(userBlock.msg);
+      const eligible = preview !== "" && editingIdx !== rawIdx;
       metrics.push({
         id: slice.id,
-        userBottomRel: userRect.bottom - containerTop,
-        sectionBottomRel: sectionRect.bottom - containerTop,
+        userBottomRel,
+        sectionBottomRel,
         eligible,
       });
     }
-    const barH = stickyShellEl?.offsetHeight || 48;
-    const next = resolveStickyTurnState(metrics, barH, scrollEl.scrollTop);
+    const next = resolveStickyTurnState(metrics, barH, scrollTop);
     setStuckTurnId(next.turnId);
     setStickyPushY(next.pushY);
   };
 
-  const scheduleStickySync = () => {
-    if (stickyFrame || typeof requestAnimationFrame !== "function") return;
+  const scheduleStickySync = (reason: "default" | "content" = "default") => {
+    if (typeof requestAnimationFrame !== "function") return;
+    if (reason === "content") {
+      // While pinned at bottom and the current tail turn is already solidly stuck,
+      // content growth below the viewport cannot change which turn is stuck;
+      // throttle ResizeObserver checks instead of running getBoundingClientRect every frame.
+      if (t.transcriptScroll.isPinned() && stickyPushY() === 0) {
+        const lastUser = findLastUserSlice(turnSlices());
+        if (lastUser && stuckTurnId() === lastUser.id) {
+          const elapsed = performance.now() - lastStickySyncAt;
+          if (elapsed < STICKY_CONTENT_RESIZE_THROTTLE_MS) {
+            if (stickyContentTimer === undefined && !stickyFrame) {
+              stickyContentTimer = setTimeout(() => {
+                stickyContentTimer = undefined;
+                scheduleStickySync("default");
+              }, STICKY_CONTENT_RESIZE_THROTTLE_MS - elapsed);
+            }
+            return;
+          }
+        }
+      }
+    } else if (stickyContentTimer !== undefined) {
+      clearTimeout(stickyContentTimer);
+      stickyContentTimer = undefined;
+    }
+    if (stickyFrame) return;
     stickyFrame = requestAnimationFrame(() => {
       stickyFrame = 0;
       syncStickyPrompt();
@@ -298,6 +425,10 @@ export function TranscriptView(props: {
   };
 
   onCleanup(() => {
+    if (stickyContentTimer !== undefined) {
+      clearTimeout(stickyContentTimer);
+      stickyContentTimer = undefined;
+    }
     if (stickyFrame && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(stickyFrame);
       stickyFrame = 0;
@@ -325,7 +456,7 @@ export function TranscriptView(props: {
     const slice = turnSliceMap().get(id);
     if (!slice?.userBlock) return null;
     if (t.editingMsgIdx() === t.blockRawIdx(slice.userBlock)) return null;
-    const preview = formatStickyPromptPreview(messageText(slice.userBlock.msg), slice.userBlock.msg.attachments);
+    const preview = cachedStickyPromptPreview(slice.userBlock.msg);
     if (!preview) return null;
     return {
       id,
@@ -482,7 +613,7 @@ export function TranscriptView(props: {
             <Show
               when={isEditing()}
               fallback={
-                <Show when={textOf().trim()}>
+                <Show when={hasNonWhitespace(textOf())}>
                   <div class="rc-user-bubble bg-surface-muted border border-border text-fg px-4 py-2.5 rounded-panel">
                     <p class="whitespace-pre-wrap break-words text-sm leading-relaxed">{renderUserText(textOf())}</p>
                   </div>
@@ -582,7 +713,7 @@ export function TranscriptView(props: {
                 canFork={(() => { const b = getBlock(); return (b.kind === "series" ? b.extras.at(-1) || b.msg : b.msg).srcIdx != null; })()}
                 showFork={!isChildView() && !isKilledChild() && !isAppBuilder()}
                 showEdit={!isKilledChild()}
-                showCopy={textOf().trim() !== ""}
+                showCopy={hasNonWhitespace(textOf())}
                 copied={t.copiedMsgId() === msg().id}
                 timestamp={blockTimestamp(getBlock())}
                 now={relativeNow}
@@ -624,7 +755,7 @@ export function TranscriptView(props: {
                 canFork={(() => { const b = getBlock(); return (b.kind === "series" ? b.textMsg || b.extras.at(-1) || b.msg : b.msg).srcIdx != null; })()}
                 showFork={!isChildView() && !isKilledChild() && !isAppBuilder()}
                 showRegenerate={!isKilledChild()}
-                showCopy={textOf().trim() !== ""}
+                showCopy={hasNonWhitespace(textOf())}
                 copied={t.copiedMsgId() === (() => { const b = getBlock(); return b.kind === "series" && b.textMsg ? b.textMsg.id : b.msg.id; })()}
                 onFork={() => t.forkMessage(getBlock())}
                 onCopy={() => { const b = getBlock(); t.copyMsg(b.kind === "series" && b.textMsg ? b.textMsg.id : b.msg.id, textOf()); }}
@@ -695,7 +826,7 @@ export function TranscriptView(props: {
     scrollEl = el;
     t.setChatContainerRef(el);
     if (typeof ResizeObserver !== "undefined") {
-      const ro = new ResizeObserver(() => scheduleStickySync());
+      const ro = new ResizeObserver(() => scheduleStickySync("default"));
       ro.observe(el);
       onCleanup(() => ro.disconnect());
     }
@@ -774,7 +905,7 @@ export function TranscriptView(props: {
   ref={(el) => {
     t.setChatContentRef(el);
     if (typeof ResizeObserver !== "undefined") {
-      const ro = new ResizeObserver(() => scheduleStickySync());
+      const ro = new ResizeObserver(() => scheduleStickySync("content"));
       ro.observe(el);
       onCleanup(() => ro.disconnect());
     }

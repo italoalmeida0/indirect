@@ -105,6 +105,24 @@ export function withGenerativeUiSegmentIds(
 
 const FENCE_OPEN_RE = /^( {0,3})(`{3,})\s*(\S*)\s*$/;
 
+/** Fast scan without line-splitting: returns true only if a ```generative_ui / ```genui fence may exist. */
+function mayContainGenerativeUiFence(text: string): boolean {
+  let idx = text.indexOf("```");
+  while (idx !== -1) {
+    let end = idx + 3;
+    while (end < text.length && text.charCodeAt(end) === 96 /* ` */) end++;
+    while (end < text.length && (text.charCodeAt(end) === 32 || text.charCodeAt(end) === 9)) end++;
+    const ch = text.charCodeAt(end);
+    if (ch === 103 /* g */ || ch === 71 /* G */) {
+      const nl = text.indexOf("\n", end);
+      const lang = (nl === -1 ? text.slice(end) : text.slice(end, nl)).trim().toLowerCase();
+      if (GENERATIVE_UI_LANGS.has(lang)) return true;
+    }
+    idx = text.indexOf("```", end);
+  }
+  return false;
+}
+
 /**
  * Splits markdown into text runs and generative_ui widget runs. Fences of
  * other languages are kept inside the text runs untouched (TarnavMarkdown
@@ -112,8 +130,10 @@ const FENCE_OPEN_RE = /^( {0,3})(`{3,})\s*(\S*)\s*$/;
  * becomes an open widget segment (the placeholder renders while it streams).
  */
 export function splitGenerativeUiSegments(text: string): GenerativeUiSegment[] {
+  if (!text) return [];
+  if (!mayContainGenerativeUiFence(text)) return [{ kind: "md", text }];
   const out: GenerativeUiSegment[] = [];
-  const lines = (text || "").split("\n");
+  const lines = text.split("\n");
   let md: string[] = [];
   let i = 0;
   const flushMd = () => {

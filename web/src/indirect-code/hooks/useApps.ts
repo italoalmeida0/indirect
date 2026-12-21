@@ -1,5 +1,5 @@
 import { batch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
-import type { DaemonCommand } from "../daemon-protocol";
+import type { DaemonCommand, WireSessionOptions } from "../daemon-protocol";
 import { normalizeApp } from "../store/sessions";
 import type {
   AppBackendMode,
@@ -13,7 +13,10 @@ import type {
   AppPhase,
   AppRecord,
   AppRuntimeStatus,
+  GoalState,
 } from "../types";
+import { normalizeGoalState } from "../utils/goalEvents";
+import type { GoalMutationResult } from "./useGoal";
 
 const REQUEST_TIMEOUT_MS = 25_000;
 const BUNDLE_TIMEOUT_MS = 30_000;
@@ -33,6 +36,14 @@ interface PendingPrompt {
   hostId: string;
   sessionId: string;
   resolve: () => void;
+  reject: (err: Error & { code?: string }) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface PendingAppGoal {
+  hostId: string;
+  sessionId: string;
+  resolve: (goal: GoalState | null) => void;
   reject: (err: Error & { code?: string }) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -197,10 +208,20 @@ export function createApps(opts: {
   apps: () => AppRecord[];
   toast: (message: string, kind?: "ok" | "err") => void;
   ensureSecretsUnlocked?: (text: string) => Promise<boolean>;
+  startGoal?: (params: {
+    sessionId: string;
+    prompt: string;
+    timeSpec?: string;
+    replace?: boolean;
+    model?: string;
+    options?: WireSessionOptions;
+    silentError?: boolean;
+  }) => Promise<GoalMutationResult>;
 }) {
   const pendingRequests = new Map<string, PendingRequest>();
   const pendingRpcs = new Map<string, PendingAppRpc>();
   const pendingPrompts = new Map<string, PendingPrompt>();
+  const pendingGoals = new Map<string, PendingAppGoal>();
   const subscribers = new Map<string, Set<(ev: AppRealtimeEvent) => void>>();
 
   const [optimisticPatches, setOptimisticPatches] = createSignal<Record<string, OptimisticAppPatch>>({});
@@ -453,6 +474,11 @@ export function createApps(opts: {
       clearTimeout(p.timer);
       pendingPrompts.delete(id);
       p.reject(new Error(reason));
+    }
+    for (const [id, g] of pendingGoals.entries()) {
+      clearTimeout(g.timer);
+      pendingGoals.delete(id);
+      g.reject(new Error(reason));
     }
   }
 
@@ -726,6 +752,74 @@ export function createApps(opts: {
       });
     });
     return { accepted: true };
+  }
+
+  async function startAppGoal(
+    sessionId: string,
+    prompt: string,
+    goalOpts: {
+      timeSpec: string;
+      model?: string;
+      effort?: string;
+    },
+  ): Promise<{ accepted: boolean; cancelled?: boolean; goal?: GoalState | null }> {
+    const clean = prompt.trim();
+    const timeSpec = (goalOpts.timeSpec || "").trim();
+    if (!sessionId || !clean || !timeSpec) {
+      throw new Error("Could not start timed build.");
+    }
+    if (opts.ensureSecretsUnlocked) {
+      const unlocked = await opts.ensureSecretsUnlocked(clean);
+      if (!unlocked) return { accepted: false, cancelled: true };
+    }
+    const hostId = ensureOnline();
+    const model = (goalOpts.model || "").trim();
+    const effort = (goalOpts.effort || "").trim() || "medium";
+    const options: WireSessionOptions = {
+      effort,
+      mode: "agentic",
+      skills: [{ name: "app_builder" }],
+      access: "auto",
+    };
+
+    if (opts.startGoal) {
+      const res = await opts.startGoal({
+        sessionId,
+        prompt: clean,
+        timeSpec,
+        replace: true,
+        ...(model ? { model } : {}),
+        options,
+        silentError: true,
+      });
+      if (!res.ok) {
+        const err = new Error(res.error || "Could not start timed build.") as Error & { code?: string };
+        if (res.code) err.code = res.code;
+        throw err;
+      }
+      return { accepted: true, goal: res.goal ?? null };
+    }
+
+    const requestId = crypto.randomUUID();
+    const goal = await new Promise<GoalState | null>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingGoals.delete(requestId);
+        reject(new Error("Could not confirm your timed build. Please check the session and try again."));
+      }, PROMPT_ACK_TIMEOUT_MS);
+      pendingGoals.set(requestId, { hostId, sessionId, resolve, reject, timer });
+      sendRaw({
+        type: "set_goal",
+        requestId,
+        sessionId,
+        prompt: clean,
+        timeSpec,
+        replace: true,
+        ...(model ? { model } : {}),
+        yolo: false,
+        options,
+      });
+    });
+    return { accepted: true, goal };
   }
 
   function callRpc(
@@ -1057,9 +1151,35 @@ export function createApps(opts: {
       return true;
     }
 
+    if (type === "goal_data") {
+      const reqId = typeof msg.requestId === "string" ? msg.requestId.trim() : "";
+      const pending = reqId ? pendingGoals.get(reqId) : undefined;
+      if (!pending) return false;
+      if (msg.hostId && msg.hostId !== pending.hostId) return false;
+      pendingGoals.delete(reqId);
+      clearTimeout(pending.timer);
+      pending.resolve(normalizeGoalState(msg.goal));
+      return true;
+    }
+
     if (type === "error") {
       if (resolvePendingRequest(msg)) return true;
       const reqId = String(msg.reqId ?? msg.requestId ?? "").trim();
+      if (reqId && pendingGoals.has(reqId)) {
+        const pending = pendingGoals.get(reqId)!;
+        if (!msg.hostId || msg.hostId === pending.hostId) {
+          pendingGoals.delete(reqId);
+          clearTimeout(pending.timer);
+          const errText =
+            typeof (msg.message ?? msg.error) === "string" && String(msg.message ?? msg.error).trim()
+              ? String(msg.message ?? msg.error).trim()
+              : "Could not start timed build";
+          const err = new Error(errText) as Error & { code?: string };
+          if (typeof msg.code === "string" && msg.code) err.code = msg.code;
+          pending.reject(err);
+          return true;
+        }
+      }
       if (reqId && pendingPrompts.has(reqId)) {
         const pending = pendingPrompts.get(reqId)!;
         if (!msg.hostId || msg.hostId === pending.hostId) {
@@ -1141,6 +1261,7 @@ export function createApps(opts: {
     fetchBundle,
     markAppBuilding,
     sendAppPrompt,
+    startAppGoal,
     callRpc,
     subscribeApp,
     handleMessage,

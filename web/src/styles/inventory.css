@@ -814,7 +814,8 @@ button.rc-status-pill {
   }
   .rc-app-launcher-tile:hover .rc-app-tile-menu-btn,
   .rc-app-launcher-tile:focus-within .rc-app-tile-menu-btn,
-  .rc-app-tile-menu-btn[aria-expanded="true"] {
+  .rc-app-tile-menu-btn[aria-expanded="true"],
+  .rc-app-tile-menu-btn[data-running="true"] {
     opacity: 1;
   }
 }

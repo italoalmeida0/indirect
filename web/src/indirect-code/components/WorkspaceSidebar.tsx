@@ -420,11 +420,7 @@ export function WorkspaceSidebar() {
       ref={press}
       data-nav="apps"
       aria-current={ui.appsView?.() ? "page" : undefined}
-      aria-label={
-        apps && apps.runningCount() > 0
-          ? `Apps (${apps.runningCount()} running)`
-          : "Apps"
-      }
+      aria-label="Apps"
       onClick={() => {
         ui.openAppsView?.();
         ui.closeSidebarOnMobile();
@@ -444,34 +440,6 @@ export function WorkspaceSidebar() {
       </Show>
       <Show when={apps && apps.pendingApprovalCount() === 0 && apps.buildingCount() > 0}>
         <RadialSpokeSpinner size={12} class="text-accent" />
-      </Show>
-      <Show
-        when={
-          apps &&
-          apps.pendingApprovalCount() === 0 &&
-          apps.buildingCount() === 0 &&
-          apps.runningCount() > 0
-        }
-      >
-        <span class="inline-flex shrink-0 items-center gap-1.5">
-          <span class="rc-status-beacon" aria-hidden="true" />
-          <span class="font-mono text-2xs text-fg-muted tabular-nums">
-            {apps!.runningCount()}
-          </span>
-        </span>
-      </Show>
-      <Show
-        when={
-          apps &&
-          apps.pendingApprovalCount() === 0 &&
-          apps.buildingCount() === 0 &&
-          apps.runningCount() === 0 &&
-          apps.apps().length > 0
-        }
-      >
-        <span class="shrink-0 font-mono text-2xs text-fg-muted tabular-nums">
-          {apps!.apps().length}
-        </span>
       </Show>
     </button>
   </nav>

@@ -33,7 +33,7 @@ import { archiveEntries, detectArchiveFormat } from "../archive";
 
 /** Pinned release. Bumping the version requires refreshing the hashes; the
  *  verifier below refuses an asset whose digest does not match. */
-export const OBSCURA_VERSION = "0.2.5";
+export const OBSCURA_VERSION = "0.2.9";
 const RELEASE_BASE = `https://github.com/h4ckf0r0day/obscura/releases/download/v${OBSCURA_VERSION}`;
 
 interface ReleaseAsset {
@@ -51,27 +51,27 @@ interface ReleaseAsset {
 export const OBSCURA_ASSETS: Record<string, ReleaseAsset> = {
   "linux-x64": {
     file: "obscura-x86_64-linux-stealth.tar.gz",
-    sha256: "d9175cf7573d0243fc303a6f1a3b68affc757af0b5549cacb018e9670988316c",
+    sha256: "4404ed0ca6f96152a1f57aae2dc3dd41e138da16ac5182d03cdec97a2de28d2f",
     binary: "obscura",
   },
   "linux-arm64": {
     file: "obscura-aarch64-linux-stealth.tar.gz",
-    sha256: "e28ed5ff2dbabe8d820c7b1ef56e6005399aff15912c7774777719e66a021a32",
+    sha256: "9095f97a6d6c6dfed88a95bc8ee2eb91d2a7d002dbe9f25d64d511a7cc7657ea",
     binary: "obscura",
   },
   "darwin-x64": {
     file: "obscura-x86_64-macos-stealth.tar.gz",
-    sha256: "95ace7af8bb3eecbaa6c64b4869be2eaf421b8ced0a25c3b9981e18f8e681de6",
+    sha256: "5631003d84d03a572804bb7e2396d141b1512d09c2571ed83ad8368cf8a9fa34",
     binary: "obscura",
   },
   "darwin-arm64": {
     file: "obscura-aarch64-macos-stealth.tar.gz",
-    sha256: "9baab9b1d2e0862adb70ce2c81903b5a799bee026038130b9141fab597874100",
+    sha256: "6b45f77a990d68713b5bbc3b36e0e2624cd5b67db8e3f7374b63983e58be0f75",
     binary: "obscura",
   },
   "win32-x64": {
     file: "obscura-x86_64-windows-stealth.zip",
-    sha256: "33c15a57c2c09e1bd8738bbb5d757107bded9749827d4248b7234d4bb5ed7303",
+    sha256: "be01f311fa7cd534d1d3eee4233868f856d3d24238d9f44f4a5c6a0a09b61646",
     binary: "obscura.exe",
   },
 };
@@ -200,6 +200,22 @@ async function installLocalArchive(archivePath: string): Promise<string> {
   return installArchive(raw, installDir(), asset);
 }
 
+function matchesPinnedVersion(binaryPath: string): boolean {
+  const stampPath = path.join(path.dirname(binaryPath), ".version");
+  if (existsSync(stampPath)) {
+    try {
+      if (readFileSync(stampPath, "utf8").trim() === OBSCURA_VERSION) return true;
+    } catch {}
+  }
+  try {
+    const probe = Bun.spawnSync([binaryPath, "--version"]);
+    if (probe.exitCode === 0 && probe.stdout.toString().includes(OBSCURA_VERSION)) {
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 async function doEnsure(): Promise<string> {
   const asset = releaseAsset();
   const override = process.env.OBSCURA_PATH?.trim();
@@ -208,23 +224,44 @@ async function doEnsure(): Promise<string> {
   const localArchive = process.env.OBSCURA_ARCHIVE?.trim();
   if (localArchive && existsSync(localArchive)) return installLocalArchive(localArchive);
 
+  let staleCandidate: string | null = null;
   for (const candidate of candidatePaths(asset.binary)) {
-    if (existsSync(candidate)) return accept(candidate);
+    if (!existsSync(candidate)) continue;
+    if (matchesPinnedVersion(candidate)) return accept(candidate);
+    if (!staleCandidate) staleCandidate = candidate;
   }
 
   // PATH lookup as the last static option (sync check only — spawn probe).
   const which = Bun.spawnSync([process.platform === "win32" ? "where" : "which", asset.binary]);
   if (which.exitCode === 0) {
     const found = which.stdout.toString().split(/\r?\n/)[0]!.trim();
-    if (found && existsSync(found)) return accept(found);
+    if (found && existsSync(found)) {
+      if (matchesPinnedVersion(found)) return accept(found);
+      if (!staleCandidate) staleCandidate = found;
+    }
   }
 
   const url = `${RELEASE_BASE}/${asset.file}`;
   const dir = installDir();
   mkdirSync(dir, { recursive: true });
   console.log(`[gen-ui] downloading obscura ${OBSCURA_VERSION} lint browser → ${dir}`);
-  const res = await fetch(url, { redirect: "follow" });
-  if (!res.ok) throw new Error(`obscura download failed: HTTP ${res.status} from ${url}`);
+  let res: Response;
+  try {
+    res = await fetch(url, { redirect: "follow" });
+  } catch (err) {
+    if (staleCandidate) {
+      console.warn(`[gen-ui] obscura ${OBSCURA_VERSION} download failed; keeping existing binary at ${staleCandidate}`);
+      return accept(staleCandidate);
+    }
+    throw err;
+  }
+  if (!res.ok) {
+    if (staleCandidate) {
+      console.warn(`[gen-ui] obscura ${OBSCURA_VERSION} download returned HTTP ${res.status}; keeping existing binary at ${staleCandidate}`);
+      return accept(staleCandidate);
+    }
+    throw new Error(`obscura download failed: HTTP ${res.status} from ${url}`);
+  }
   const packed = new Uint8Array(await res.arrayBuffer());
   const digest = sha256(packed);
   if (digest !== asset.sha256) {
@@ -234,6 +271,7 @@ async function doEnsure(): Promise<string> {
     );
   }
   const binaryPath = await installArchive(packed, dir, asset);
+  try { writeFileSync(path.join(path.resolve(dir), ".version"), `${OBSCURA_VERSION}\n`); } catch {}
   const files = readdirSync(dir).filter((name) => !name.startsWith("."));
   console.log(`[gen-ui] obscura ${OBSCURA_VERSION} ready (${(packed.length / 1_000_000).toFixed(0)} MB archive, ${files.length} files)`);
   return binaryPath;

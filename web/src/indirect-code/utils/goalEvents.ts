@@ -88,6 +88,7 @@ export function normalizeGoalState(raw: unknown): GoalState | null {
 
   const revision = nonNegInt(r.revision) ?? 0;
   const rawPaused = r.pausedByHuman ?? r.paused_by_human;
+  const rawAppBuilder = r.appBuilder ?? r.app_builder;
   const rawWrapUp = r.wrapUpRequested ?? r.wrap_up_requested;
   const rawClaimed = r.agentClaimedComplete ?? r.agent_claimed_complete;
   const rawNeedsHuman = r.agentBlockedNeedsHuman ?? r.agent_blocked_needs_human;
@@ -115,6 +116,10 @@ export function normalizeGoalState(raw: unknown): GoalState | null {
     revision,
     phase,
     ...(typeof rawPaused === "boolean" ? { pausedByHuman: rawPaused } : {}),
+    ...(typeof rawAppBuilder === "boolean" ? { appBuilder: rawAppBuilder } : {}),
+    ...(posInt(r.periodicIntervalMs ?? r.periodic_interval_ms)
+      ? { periodicIntervalMs: posInt(r.periodicIntervalMs ?? r.periodic_interval_ms) }
+      : {}),
     ...(str(r.rawPrompt, r.raw_prompt) ? { rawPrompt: str(r.rawPrompt, r.raw_prompt) } : {}),
     ...(str(r.objective) ? { objective: str(r.objective) } : {}),
     ...(completionCriteria ? { completionCriteria } : {}),
@@ -363,21 +368,26 @@ function parseJudgeContinue(rawText: string, meta: Record<string, string>): Goal
 }
 
 function parseMilestone(rawText: string, meta: Record<string, string>): GoalDeliveryEvent {
-  // If multiple reminders were concatenated, inspect the most recent [Goal Time Reminder — ...] block.
-  const blocks = rawText.split(/\[Goal Time Reminder\s*(?:—|--|-)\s*/i);
+  // If multiple reminders were concatenated, inspect the most recent reminder block.
+  const blocks = rawText.split(/\[(?:Goal Time Reminder|App Builder Time Check)\s*(?:—|--|-)\s*/i);
   const lastSegment = blocks.length > 1 ? blocks[blocks.length - 1]! : rawText;
   const clean = stripGoalReminderXml(lastSegment);
 
   const keyFromText = /^([^\]\r\n]+)\]/.exec(clean)?.[1]?.trim();
   const milestoneKey = (meta.goal_milestone || keyFromText || "").trim() || undefined;
-  const remMatch = /Remaining time:\s*([^(\r\n.]+)/i.exec(clean);
+  const remMatch = /Remaining(?: time)?:\s*([^(\r\n.]+)/i.exec(clean);
   const remaining = remMatch?.[1]?.trim() || undefined;
   const guidance = matchLine(clean, "Guidance");
   const objective = matchLine(clean, "Objective");
 
+  const keyLower = (milestoneKey || "").toLowerCase();
   let title: string;
-  if (milestoneKey === "final2m") {
-    title = remaining ? `Final countdown · ${remaining} left` : "Final 2 minutes remaining";
+  if (keyLower === "final2m" || keyLower.startsWith("app_final_")) {
+    title = remaining ? `Final countdown · ${remaining} left` : "Final countdown";
+  } else if (keyLower === "app_wrap_up") {
+    title = remaining ? `Wrap-up window · ${remaining} left` : "Wrap-up window";
+  } else if (keyLower.startsWith("tick_")) {
+    title = remaining ? `Time check · ${remaining} left` : "Time check";
   } else if (milestoneKey) {
     title = remaining
       ? `${milestoneKey} time remaining · ${remaining} left`
@@ -423,7 +433,7 @@ function parseBootRecover(rawText: string): GoalDeliveryEvent {
 }
 
 function parseUpdated(rawText: string): GoalDeliveryEvent {
-  const isMidTurnActivation = /\[Goal Mode Active\]/i.test(rawText);
+  const isMidTurnActivation = /\[(?:Goal Mode|App Builder(?: Timed)? Goal) Active\]/i.test(rawText);
   // Mid-turn activation steer concatenates `<system-reminder>...</system-reminder>\n\n<rawPrompt>`.
   const withoutReminderBlocks = rawText
     .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, "")
@@ -501,6 +511,35 @@ export const GOAL_TIME_PRESETS = [
 ] as const;
 
 export type GoalTimePresetId = (typeof GOAL_TIME_PRESETS)[number]["id"];
+
+export const APP_GOAL_TIME_PRESETS = ["quick", "15m", "30m", "1h", "custom"] as const;
+
+export type AppGoalTimePresetId = (typeof APP_GOAL_TIME_PRESETS)[number];
+
+export function appGoalPresetLabel(preset: AppGoalTimePresetId): string {
+  switch (preset) {
+    case "quick":
+      return "Quick";
+    case "custom":
+      return "Custom";
+    default:
+      return preset;
+  }
+}
+
+export function appGoalPresetHint(preset: AppGoalTimePresetId): string {
+  switch (preset) {
+    case "quick":
+      return "Fast direct build without a time budget.";
+    case "15m":
+      return "Plans requirements first and uses the full 15 min to build, test, and polish.";
+    case "30m":
+      return "Deep multi-pass build — uses the full 30 min for complex apps and thorough polish.";
+    case "1h":
+    case "custom":
+      return "Plans requirements first and uses the full allocated time to build and refine.";
+  }
+}
 
 export type GoalTimeValidation =
   | {

@@ -1770,6 +1770,7 @@ export default function IndirectCodePage() {
     apps: () => mirror.apps(),
     toast: notice.toast,
     ensureSecretsUnlocked,
+    startGoal: goal.startSessionGoal,
   });
 
   const activeAppRecord = createMemo(() => {
@@ -1937,6 +1938,7 @@ export default function IndirectCodePage() {
     hosts: () => hosts.hosts(),
     sessions: () => mirror.sessions(),
     sessionsForHost: (hid) => mirror.sessionsForHost(hid),
+    sessionById: (hid, sid) => mirror.sessionById(hid, sid),
     lookupSkill: (name, hostId) => {
       const targetHost = hostId || hosts.activeHostId();
       if (targetHost && targetHost !== hosts.activeHostId()) {

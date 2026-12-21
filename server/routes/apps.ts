@@ -508,6 +508,18 @@ export async function handleAppsRoute(
     const meta = body?.meta && typeof body.meta === "object" && !Array.isArray(body.meta)
       ? (body.meta as Record<string, unknown>)
       : undefined;
+    const screenshot = typeof body?.screenshot === "boolean" ? body.screenshot : undefined;
+    const theme: "dark" | "light" | undefined =
+      body?.theme === "light" ? "light" : body?.theme === "dark" ? "dark" : undefined;
+    let viewport: { width?: number; height?: number } | undefined;
+    if (body?.viewport && typeof body.viewport === "object" && !Array.isArray(body.viewport)) {
+      const vp = body.viewport as Record<string, unknown>;
+      const width = typeof vp.width === "number" && Number.isFinite(vp.width) ? vp.width : undefined;
+      const height = typeof vp.height === "number" && Number.isFinite(vp.height) ? vp.height : undefined;
+      if (width !== undefined || height !== undefined) {
+        viewport = { width, height };
+      }
+    }
 
     if (!files || typeof files !== "object" || Array.isArray(files) || Object.keys(files).length === 0) {
       return err(400, "files map is required", req);
@@ -527,6 +539,9 @@ export async function handleAppsRoute(
         test,
         mockRpc,
         meta,
+        screenshot,
+        theme,
+        viewport,
         signal: req.signal,
       });
       return json(result, { req });

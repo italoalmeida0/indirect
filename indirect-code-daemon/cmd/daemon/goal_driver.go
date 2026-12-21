@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"indirect/indirect-code-daemon/packages/agent/tools"
+	"indirect/indirect-code-daemon/packages/apps"
 	"indirect/indirect-code-daemon/packages/core"
 	"indirect/indirect-code-daemon/packages/provider"
 )
@@ -68,6 +69,21 @@ func (a *sessionActor) hasGoalInProgress() bool {
 		return false
 	}
 	return a.hasActiveGoal() || a.goalPendingAct != nil || a.goalPendingWrapUp || a.goalInWrapUpTurn || a.goalJudgeInFlight
+}
+
+// settleAppBuilderIfIdle reconciles an undeployed app_builder draft stuck in
+// PhaseBuilding once its goal settles into a non-active state (paused, cleared,
+// blocked, time_limited, or complete) while idle. Deployed apps in PhaseReady
+// are unaffected (appsSupervisor.OnBuilderTurnFinished is a no-op outside
+// PhaseBuilding).
+func (a *sessionActor) settleAppBuilderIfIdle(ok bool, cancelReason, errMsg string) {
+	if a == nil || a.closing || a.rec == nil || !isAppBuilderRecord(a.rec) || a.rec.AppID == "" || a.appsSup == nil {
+		return
+	}
+	if a.state != stateIdle || a.hasGoalInProgress() {
+		return
+	}
+	a.appsSup.OnBuilderTurnFinished(a.rec.AppID, ok, cancelReason, errMsg)
 }
 
 func (a *sessionActor) nextGoalOpID() uint64 {
@@ -325,6 +341,7 @@ func (a *sessionActor) onGoalCmd(m goalCmdMsg) {
 			a.emit(map[string]any{"type": "question_resolved", "hostId": a.hostID(), "sessionId": a.id, "questionId": qid})
 		}
 		a.pauseGoalByHuman("goal_pause_cmd")
+		a.settleAppBuilderIfIdle(false, "user", "")
 		msg := "Goal paused. Run `/goal resume` to continue."
 		if m.FromSlash && a.state == stateIdle {
 			a.appendGoalSlashReply(m.SlashRaw, msg)
@@ -352,6 +369,7 @@ func (a *sessionActor) onGoalCmd(m goalCmdMsg) {
 			a.replyGoalCmd(m.Reply, goalCmdResult{Error: err.Error()})
 			return
 		}
+		a.settleAppBuilderIfIdle(false, "user", "")
 		msg := "Goal cleared."
 		if m.FromSlash && a.state == stateIdle {
 			a.appendGoalSlashReply(m.SlashRaw, msg)
@@ -460,9 +478,17 @@ func (a *sessionActor) onGoalSetCmd(m goalCmdMsg, now time.Time) {
 	}
 
 	// Determine whether this is a live edit of an existing goal or a brand-new goal.
-	isEdit := a.rec.Goal != nil &&
+	// When m.Replace is true, ALWAYS start a brand-new goal (never merge into a
+	// prior paused/blocked/time_limited/complete goal). On App Builder sessions,
+	// starting a prompted `/goal <spec> <prompt>` after a prior time_limited goal
+	// also starts a fresh build pass (while pure deadline extension with empty
+	// prompt remains a live edit, and regular work-mode goals stay unchanged).
+	isAppBuilder := isAppBuilderRecord(a.rec)
+	isEdit := !m.Replace &&
+		a.rec.Goal != nil &&
 		strings.TrimSpace(a.rec.Goal.Objective) != "" &&
-		a.rec.Goal.Phase != core.GoalPhaseComplete
+		a.rec.Goal.Phase != core.GoalPhaseComplete &&
+		!(isAppBuilder && a.rec.Goal.Phase == core.GoalPhaseTimeLimited && rawPrompt != "")
 
 	if !isEdit && rawPrompt == "" {
 		a.replyGoalCmd(m.Reply, goalCmdResult{Error: "Goal description is required (e.g. /goal <objective> or /goal 1h <objective>)"})
@@ -481,21 +507,33 @@ func (a *sessionActor) onGoalSetCmd(m goalCmdMsg, now time.Time) {
 	// update deadline cleanly without calling the distiller.
 	if isEdit && rawPrompt == "" && (hasDeadlineUpdate || m.ClearDeadline) {
 		a.cancelGoalOp()
+		a.goalPendingWrapUp = false
+		a.goalInWrapUpTurn = false
+		a.goalPendingReminders = nil
 		g := a.rec.Goal
 		if m.ClearDeadline {
 			g.DeadlineAt = 0
 			g.TotalDurationMs = 0
+			g.PeriodicIntervalMs = 0
 			g.FiredMilestones = nil
 		} else if hasDeadlineUpdate {
 			g.DeadlineAt = deadlineAt
 			g.TotalDurationMs = totalDurMs
 			g.FiredMilestones = nil
+			if g.AppBuilder && totalDurMs > 0 {
+				_, g.PeriodicIntervalMs = core.ComputeAppBuilderGoalMilestones(deadlineAt-totalDurMs, deadlineAt, totalDurMs)
+			}
 		}
 		g.PausedByHuman = false
 		g.Phase = core.GoalPhaseActive
 		g.WrapUpRequested = false
 		g.StallRounds = 0
 		g.ConsecutiveBlockAttempts = 0
+		g.AgentClaimedComplete = false
+		g.AgentCompleteSummary = ""
+		g.AgentBlockedReason = ""
+		g.AgentBlockedNeedsHuman = false
+		g.LastMissingSignature = ""
 		g.BumpRevision(nowMs)
 		if err := a.persistGoalLocked(false); err != nil {
 			a.replyGoalCmd(m.Reply, goalCmdResult{Error: err.Error()})
@@ -519,6 +557,13 @@ func (a *sessionActor) onGoalSetCmd(m goalCmdMsg, now time.Time) {
 		return
 	}
 
+	if m.Replace || !isEdit {
+		a.clearGoalTimers()
+		a.goalPendingWrapUp = false
+		a.goalInWrapUpTurn = false
+		a.goalPendingReminders = nil
+		a.goalInitReminder = ""
+	}
 	a.cancelGoalOp()
 	opID := a.nextGoalOpID()
 
@@ -553,24 +598,34 @@ func (a *sessionActor) onGoalSetCmd(m goalCmdMsg, now time.Time) {
 		if a.rec.Compaction != nil {
 			compRev = a.rec.Compaction.Count
 		}
+		var periodicIntervalMs int64
+		if isAppBuilder && totalDurMs > 0 && deadlineAt > 0 {
+			_, periodicIntervalMs = core.ComputeAppBuilderGoalMilestones(deadlineAt-totalDurMs, deadlineAt, totalDurMs)
+		}
 		a.rec.Goal = &core.GoalState{
-			ID:                "goal_" + randomID8(),
-			Revision:          1,
-			Phase:             core.GoalPhaseClarifying,
-			RawPrompt:         rawPrompt,
-			CreatedAt:         nowMs,
-			UpdatedAt:         nowMs,
-			TotalDurationMs:   totalDurMs,
-			DeadlineAt:        deadlineAt,
-			MaxJudgeRounds:    core.DefaultMaxGoalJudgeRounds,
-			LastCompactionRev: compRev,
-			LastJudgeMsgIdx:   a.rec.globalMsgCount(),
+			ID:                 "goal_" + randomID8(),
+			Revision:           1,
+			Phase:              core.GoalPhaseClarifying,
+			RawPrompt:          rawPrompt,
+			CreatedAt:          nowMs,
+			UpdatedAt:          nowMs,
+			TotalDurationMs:    totalDurMs,
+			DeadlineAt:         deadlineAt,
+			MaxJudgeRounds:     core.DefaultMaxGoalJudgeRounds,
+			LastCompactionRev:  compRev,
+			LastJudgeMsgIdx:    a.rec.globalMsgCount(),
+			AppBuilder:         isAppBuilder,
+			PeriodicIntervalMs: periodicIntervalMs,
 		}
 		if err := a.persistGoalLocked(false); err != nil {
 			a.goalPendingAct = nil
 			a.replyGoalCmd(m.Reply, goalCmdResult{Error: err.Error()})
 			return
 		}
+	}
+
+	if isAppBuilder && a.rec.AppID != "" && a.appsSup != nil {
+		a.appsSup.MarkBuilding(a.rec.AppID, apps.BuildStageManifest, "Planning your app...")
 	}
 
 	allowClarify := a.state == stateIdle
@@ -606,6 +661,13 @@ func (a *sessionActor) startGoalDistillLocked(act *pendingGoalActivation, allowC
 		deadlineSummary = fmt.Sprintf("remaining %s (deadline %s)", core.FormatGoalRemaining(act.priorGoal.RemainingMs(a.goalNow().UnixMilli())), time.UnixMilli(act.priorGoal.DeadlineAt).UTC().Format(time.RFC3339))
 	}
 
+	isAppBuilder := isAppBuilderRecord(a.rec)
+	appContext := ""
+	if isAppBuilder && a.rec != nil && a.rec.AppID != "" && a.appsSup != nil {
+		liveStatus, liveErr, _ := a.appsSup.RuntimeSnapshot(a.rec.AppID)
+		appContext = buildAppBuilderContext(a.appsSup.store, a.rec.AppID, liveStatus, liveErr)
+	}
+
 	in := goalDistillInput{
 		RawPrompt:          act.rawPrompt,
 		PriorGoal:          act.priorGoal.Clone(),
@@ -613,6 +675,8 @@ func (a *sessionActor) startGoalDistillLocked(act *pendingGoalActivation, allowC
 		AllowClarification: allowClarify,
 		HasDeadline:        hasDeadline,
 		DeadlineSummary:    deadlineSummary,
+		IsAppBuilder:       isAppBuilder,
+		AppContext:         appContext,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -693,6 +757,7 @@ func (a *sessionActor) onGoalDistillResult(m goalDistillResultMsg) {
 			RawPrompt:      act.rawPrompt,
 			PriorGoal:      act.priorGoal,
 			Clarifications: act.clarifications,
+			IsAppBuilder:   isAppBuilderRecord(a.rec),
 		})
 	}
 	a.finalizeGoalActivation(act, def)
@@ -770,6 +835,7 @@ func (a *sessionActor) finalizeGoalActivation(act *pendingGoalActivation, def *g
 	g.Phase = core.GoalPhaseActive
 	g.PausedByHuman = false
 	g.WrapUpRequested = false
+	g.AppBuilder = isAppBuilderRecord(a.rec)
 	g.RawPrompt = act.rawPrompt
 	g.Objective = def.Objective
 	g.CompletionCriteria = append([]string(nil), def.CompletionCriteria...)
@@ -789,11 +855,24 @@ func (a *sessionActor) finalizeGoalActivation(act *pendingGoalActivation, def *g
 	if act.clearDeadline {
 		g.DeadlineAt = 0
 		g.TotalDurationMs = 0
+		g.PeriodicIntervalMs = 0
 		g.FiredMilestones = nil
 	} else if act.hasTimeSpec && act.deadlineAt > 0 {
 		g.DeadlineAt = act.deadlineAt
 		g.TotalDurationMs = act.totalDurationMs
+		// For relative-duration App Builder goals, anchor the budget when
+		// execution actually activates so clarification time doesn't consume the build timer.
+		if g.AppBuilder && act.totalDurationMs > 0 && strings.TrimSpace(act.timeSpec) != "" {
+			if _, derr := core.ParseGoalDuration(act.timeSpec); derr == nil {
+				g.DeadlineAt = nowMs + act.totalDurationMs
+			}
+		}
 		g.FiredMilestones = nil
+	}
+	if g.AppBuilder && g.HasDeadline() && g.TotalDurationMs > 0 {
+		_, g.PeriodicIntervalMs = core.ComputeAppBuilderGoalMilestones(g.DeadlineAt-g.TotalDurationMs, g.DeadlineAt, g.TotalDurationMs)
+	} else if !g.HasDeadline() {
+		g.PeriodicIntervalMs = 0
 	}
 	g.BumpRevision(nowMs)
 
@@ -830,6 +909,9 @@ func (a *sessionActor) finalizeGoalActivation(act *pendingGoalActivation, def *g
 	}
 
 	initReminder := core.FormatGoalActivationReminder(g, now, clarifySummary)
+	if g.AppBuilder {
+		initReminder = core.FormatAppBuilderGoalActivationReminder(g, now, clarifySummary, g.PeriodicIntervalMs)
+	}
 	if a.state == stateIdle {
 		if t := instantTitle(act.rawPrompt); t != "" && needsAutoTitle(a.rec) && (a.rec.Title == "" || a.rec.Title == "New conversation") {
 			a.rec.Title = t
@@ -922,6 +1004,22 @@ func (a *sessionActor) onGoalTool(m goalToolReqMsg) {
 		if g.HasDeadline() {
 			details["deadline_at"] = time.UnixMilli(g.DeadlineAt).UTC().Format(time.RFC3339)
 			details["remaining"] = core.FormatGoalRemaining(g.RemainingMs(nowMs))
+			if g.AppBuilder && g.TotalDurationMs > 0 {
+				elapsedMs := g.ElapsedMs(nowMs)
+				pct := int((elapsedMs * 100) / g.TotalDurationMs)
+				if pct < 0 {
+					pct = 0
+				}
+				if pct > 100 {
+					pct = 100
+				}
+				details["total_budget"] = core.FormatGoalRemaining(g.TotalDurationMs)
+				details["elapsed"] = core.FormatGoalElapsed(elapsedMs)
+				details["elapsed_pct"] = pct
+				if g.PeriodicIntervalMs > 0 {
+					details["periodic_interval"] = core.FormatGoalRemaining(g.PeriodicIntervalMs)
+				}
+			}
 		}
 		if len(g.JudgeHistory) > 0 {
 			last := g.JudgeHistory[len(g.JudgeHistory)-1]
@@ -1061,6 +1159,9 @@ func (a *sessionActor) onGoalTimerFire(m goalTimerFireMsg) {
 		_ = a.persistGoalLocked(false)
 
 		reminderText := core.FormatGoalMilestoneReminder(g, latest, now)
+		if g.AppBuilder {
+			reminderText = core.FormatAppBuilderGoalMilestoneReminder(g, latest, now)
+		}
 		if a.state == stateRunning || a.state == stateAwaitAppr || a.state == stateAwaitQ {
 			a.enqueueDeferredNotice(deferredNotice{
 				kind: "goal",
@@ -1076,9 +1177,10 @@ func (a *sessionActor) onGoalTimerFire(m goalTimerFireMsg) {
 				st := a.swarms.SwarmGoalStatus(a.id)
 				swarmParked = st.HasSwarm && st.IsOpen && st.WorkingWorkers > 0
 			}
-			if swarmParked && !latest.Urgent {
+			if (swarmParked && !latest.Urgent) || a.goalJudgeInFlight {
 				// Early milestone while Coordinator is zero-token parked on active
-				// workers: queue passively so it rides the next natural wake.
+				// workers, or while the Goal Judge is actively evaluating the turn:
+				// queue passively so it rides the next natural wake or Judge continue.
 				a.appendPendingGoalReminder(reminderText)
 			} else {
 				// Urgent milestone (or solo idle session): wake actively now.
@@ -1121,6 +1223,7 @@ func (a *sessionActor) onGoalDeadlineExpired() {
 		g.BumpRevision(a.goalNow().UnixMilli())
 		a.markGoalTerminalAttentionLocked(g.Phase)
 		_ = a.persistGoalLocked(false)
+		a.settleAppBuilderIfIdle(true, "", "")
 		return
 	}
 
@@ -1192,6 +1295,9 @@ func (a *sessionActor) launchGoalWrapUpTurn() {
 		return
 	}
 	directive := core.FormatGoalWrapUpDirective(a.rec.Goal, a.goalNow())
+	if a.rec.Goal.AppBuilder {
+		directive = core.FormatAppBuilderGoalWrapUpDirective(a.rec.Goal, a.goalNow())
+	}
 	a.goalInWrapUpTurn = true
 	if err := a.startTurnWithMetaOpts(directive, nil, "", map[string]string{"goal_delivery": "wrap_up"}, false); err != nil {
 		a.goalInWrapUpTurn = false
@@ -1201,6 +1307,7 @@ func (a *sessionActor) launchGoalWrapUpTurn() {
 		g.BumpRevision(a.goalNow().UnixMilli())
 		a.markGoalTerminalAttentionLocked(g.Phase)
 		_ = a.persistGoalLocked(false)
+		a.settleAppBuilderIfIdle(false, "", err.Error())
 	}
 }
 
@@ -1221,6 +1328,7 @@ func (a *sessionActor) onGoalTurnFinished(ok bool, cancelReason, turnErr string)
 	if a.goalInWrapUpTurn {
 		a.goalInWrapUpTurn = false
 		a.clearGoalTimers()
+		a.goalPendingReminders = nil
 		if !g.PausedByHuman {
 			g.Phase = core.GoalPhaseTimeLimited
 			g.WrapUpRequested = true
@@ -1355,6 +1463,28 @@ func (a *sessionActor) startGoalJudgeLocked(swarmSummary string) {
 		agentSummary = a.secrets.RedactText(agentSummary)
 	}
 	sensitiveReadPol, shellPipePol := a.guardPolicies()
+	now := a.goalNow()
+	nowMs := now.UnixMilli()
+	isAppBuilder := isAppBuilderRecord(a.rec)
+	var elapsedMs, remainingMs, totalDurationMs int64
+	if goalSnap.HasDeadline() && goalSnap.TotalDurationMs > 0 {
+		totalDurationMs = goalSnap.TotalDurationMs
+		remainingMs = goalSnap.RemainingMs(nowMs)
+		elapsedMs = goalSnap.ElapsedMs(nowMs)
+	}
+	appDeployed := false
+	if isAppBuilder && a.rec.AppID != "" && a.appsSup != nil {
+		if appRec, err := a.appsSup.store.LoadApp(a.rec.AppID); err == nil && appRec != nil {
+			if appRec.Phase == apps.PhaseReady && strings.TrimSpace(appRec.BuildHash) != "" {
+				appDeployed = true
+				if appDir, derr := a.appsSup.store.AppDir(a.rec.AppID); derr != nil {
+					appDeployed = false
+				} else if curHash, herr := computeAppBuildHash(appDir); herr != nil || curHash == "" || curHash != appRec.BuildHash {
+					appDeployed = false
+				}
+			}
+		}
+	}
 	judgeIn := goalJudgeInput{
 		Goal:                         goalSnap,
 		AgentSummary:                 agentSummary,
@@ -1367,9 +1497,14 @@ func (a *sessionActor) startGoalJudgeLocked(swarmSummary string) {
 		ExtraRO:                      extraRO,
 		SensitiveDaemonReadPolicy:    sensitiveReadPol,
 		ShellPipeToInterpreterPolicy: shellPipePol,
-		Now:                          a.goalNow(),
+		Now:                          now,
 		RedactText:                   redactText,
 		RedactToolResult:             redactToolResult,
+		IsAppBuilder:                 isAppBuilder,
+		ElapsedMs:                    elapsedMs,
+		RemainingMs:                  remainingMs,
+		TotalDurationMs:              totalDurationMs,
+		AppDeployed:                  appDeployed,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1383,6 +1518,12 @@ func (a *sessionActor) startGoalJudgeLocked(swarmSummary string) {
 	go func() {
 		defer cancel()
 		client, modelInfo, resolvedModel := a.resolveGoalProvider(ctx, cfg, clientFn, modelID)
+		if isAppBuilder && judgeIn.ResolveInspectProvider == nil && client != nil {
+			c, m, id := client, modelInfo, resolvedModel
+			judgeIn.ResolveInspectProvider = func() (provider.Client, provider.Model, string) {
+				return c, m, id
+			}
+		}
 		verdict, err := runGoalJudge(ctx, client, modelInfo, resolvedModel, sid, judgeIn)
 		if ctx.Err() != nil {
 			return
@@ -1467,8 +1608,10 @@ func (a *sessionActor) onGoalJudgeResult(m goalJudgeResultMsg) {
 		g.Phase = core.GoalPhaseComplete
 		g.StallRounds = 0
 		a.clearGoalTimers()
+		a.goalPendingReminders = nil
 		a.markGoalTerminalAttentionLocked(g.Phase)
 		_ = a.persistGoalLocked(false)
+		a.settleAppBuilderIfIdle(true, "", "")
 		return
 
 	case "wait":
@@ -1479,6 +1622,7 @@ func (a *sessionActor) onGoalJudgeResult(m goalJudgeResultMsg) {
 	case "blocked":
 		g.Phase = core.GoalPhaseBlocked
 		a.clearGoalTimers()
+		a.goalPendingReminders = nil
 		a.markGoalTerminalAttentionLocked(g.Phase)
 		_ = a.persistGoalLocked(false)
 		a.emit(map[string]any{
@@ -1487,6 +1631,7 @@ func (a *sessionActor) onGoalJudgeResult(m goalJudgeResultMsg) {
 			"sessionId": a.id,
 			"text":      fmt.Sprintf("Goal blocked (Judge round %d): %s", rec.Round, strings.TrimSpace(rec.Reason)),
 		})
+		a.settleAppBuilderIfIdle(false, "", strings.TrimSpace(rec.Reason))
 		return
 
 	default: // "continue"
@@ -1515,6 +1660,7 @@ func (a *sessionActor) onGoalJudgeResult(m goalJudgeResultMsg) {
 		if g.StallRounds >= core.DefaultGoalStallThreshold || g.JudgeRounds >= maxRounds {
 			g.Phase = core.GoalPhaseBlocked
 			a.clearGoalTimers()
+			a.goalPendingReminders = nil
 			g.BumpRevision(nowMs)
 			a.markGoalTerminalAttentionLocked(g.Phase)
 			_ = a.persistGoalLocked(false)
@@ -1536,6 +1682,7 @@ func (a *sessionActor) onGoalJudgeResult(m goalJudgeResultMsg) {
 				"sessionId": a.id,
 				"text":      reason,
 			})
+			a.settleAppBuilderIfIdle(false, "", reason)
 			return
 		}
 

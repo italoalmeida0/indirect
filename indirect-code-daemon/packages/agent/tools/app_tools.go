@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"math"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -46,13 +47,29 @@ type AppFrontendLintError struct {
 	Column  int    `json:"column,omitempty"`
 }
 
-// AppFrontendLintResult summarizes a frontend build, smoke-render, and test lint pass.
+// AppFrontendLintOptions configures a frontend lint, smoke-render, test, and screenshot run.
+type AppFrontendLintOptions struct {
+	Test           string
+	MockRPC        json.RawMessage
+	Screenshot     *bool  // default true
+	ScreenshotName string // default "latest"
+	Theme          string // "dark" | "light", default "dark"
+	ViewportWidth  int
+	ViewportHeight int
+}
+
+// AppFrontendLintResult summarizes a frontend build, smoke-render, test, and screenshot lint pass.
 type AppFrontendLintResult struct {
-	OK         bool                   `json:"ok"`
-	Errors     []AppFrontendLintError `json:"errors,omitempty"`
-	Warnings   []string               `json:"warnings,omitempty"`
-	Output     string                 `json:"output,omitempty"`
-	DurationMs int64                  `json:"durationMs"`
+	OK               bool                   `json:"ok"`
+	Errors           []AppFrontendLintError `json:"errors,omitempty"`
+	Warnings         []string               `json:"warnings,omitempty"`
+	Output           string                 `json:"output,omitempty"`
+	DurationMs       int64                  `json:"durationMs"`
+	ScreenshotBase64 string                 `json:"screenshotBase64,omitempty"`
+	ScreenshotPath   string                 `json:"screenshotPath,omitempty"`
+	ScreenshotWidth  int                    `json:"screenshotWidth,omitempty"`
+	ScreenshotHeight int                    `json:"screenshotHeight,omitempty"`
+	Theme            string                 `json:"theme,omitempty"`
 }
 
 // AppDeployResult reports the outcome of snapshotting and launching/restarting the app.
@@ -69,7 +86,7 @@ type AppToolBridge interface {
 	UpdateStage(ctx context.Context, in AppStageInput) error
 	SetManifest(ctx context.Context, in AppManifestInput) (summary string, pendingApproval bool, err error)
 	TestBackend(ctx context.Context, testCode string) (AppBackendTestResult, error)
-	LintFrontend(ctx context.Context, testCode string, mockRPC json.RawMessage) (AppFrontendLintResult, error)
+	LintFrontend(ctx context.Context, opts AppFrontendLintOptions) (AppFrontendLintResult, error)
 	Deploy(ctx context.Context) (AppDeployResult, error)
 	ReadLogs(ctx context.Context, tail int) ([]string, error)
 }
@@ -99,9 +116,44 @@ const (
 )
 
 var (
-	svgDangerousEventRe = regexp.MustCompile(`(?i)\bon[a-z]+\s*=`)
-	svgDangerousProtoRe = regexp.MustCompile(`(?i)(?:javascript|vbscript|data\s*:\s*text/html)\s*:`)
+	svgDangerousEventRe  = regexp.MustCompile(`(?i)\bon[a-z]+\s*=`)
+	svgDangerousProtoRe  = regexp.MustCompile(`(?i)(?:javascript|vbscript|data\s*:\s*text/html)\s*:`)
+	appScreenshotNameRe  = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,48}$`)
 )
+
+// SanitizeAppScreenshotName converts an arbitrary screenshot_name into a safe
+// file stem matching [a-zA-Z0-9_-]{1,48}, defaulting to "latest".
+func SanitizeAppScreenshotName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 4 && strings.EqualFold(s[len(s)-4:], ".png") {
+		s = s[:len(s)-4]
+	}
+	if s == "" {
+		return "latest"
+	}
+	if appScreenshotNameRe.MatchString(s) {
+		return s
+	}
+	var b strings.Builder
+	prevSep := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+			prevSep = false
+		} else if !prevSep && b.Len() > 0 {
+			b.WriteByte('-')
+			prevSep = true
+		}
+		if b.Len() >= 48 {
+			break
+		}
+	}
+	cleaned := strings.Trim(b.String(), "-_")
+	if cleaned == "" || !appScreenshotNameRe.MatchString(cleaned) {
+		return "latest"
+	}
+	return cleaned
+}
 
 func unmarshalAppArgsStrict(raw json.RawMessage, target any, allowEmpty bool) error {
 	trimmed := bytes.TrimSpace(raw)
@@ -488,11 +540,11 @@ func NewAppFrontendLintTool(b AppToolBridge) *AppFrontendLintTool {
 func (*AppFrontendLintTool) Name() string { return "app_frontend_lint" }
 
 func (*AppFrontendLintTool) Description() string {
-	return "Compile, audit, and smoke-render frontend/App.tsx (and imported modules) with optional 'mock_rpc' responses and an async JavaScript 'test' snippet. In 'test', `assert(cond, msg)` and `setInputValue(el, value)` (for controlled React inputs/textareas/selects) are pre-bound globals. Reports original file/line/column diagnostics and interactive warnings."
+	return "Compile, audit, smoke-render, and visually capture frontend/App.tsx (and imported modules) in a real headless browser with optional 'mock_rpc' responses and an async JavaScript 'test' snippet. By default (screenshot: true), renders and saves a PNG screenshot to _preview/<screenshot_name>.png (default _preview/latest.png) capturing either the initial screen or the exact post-'test' interactive state, which you can inspect visually via inspect_images. Supports 'theme' ('dark' | 'light'), optional 'viewport' ({ width, height }) for mobile/tablet layout checks, and screenshot: false to run the full unmount resource-leak audit. In 'test', `assert(cond, msg)` and `setInputValue(el, value)` (for controlled React inputs/textareas/selects) are pre-bound globals."
 }
 
 func (*AppFrontendLintTool) Schema() json.RawMessage {
-	return json.RawMessage(`{"type":"object","properties":{"test":{"type":"string","description":"Optional JavaScript/TypeScript test snippet asserting on rendered UI and interactive flows. Pre-bound globals: assert(cond, msg) and setInputValue(el, value)."},"mock_rpc":{"type":"object","description":"Optional map of RPC method names to mock JSON return values used during smoke render and tests."}},"additionalProperties":false}`)
+	return json.RawMessage(`{"type":"object","properties":{"test":{"type":"string","description":"Optional JavaScript/TypeScript test snippet asserting on rendered UI and interactive flows. Pre-bound globals: assert(cond, msg) and setInputValue(el, value). When screenshot is true, the captured PNG reflects the UI state after test finishes."},"mock_rpc":{"type":"object","description":"Optional map of RPC method names to mock JSON return values used during smoke render and tests."},"screenshot":{"type":"boolean","default":true,"description":"When true (default), captures a real headless-browser PNG screenshot to _preview/<screenshot_name>.png in the same run. Set false to skip screenshot capture and run the full unmount resource-leak audit."},"screenshot_name":{"type":"string","description":"Optional safe slug for the saved preview PNG under _preview/ (e.g. 'home', 'combat', 'inventory', 'mobile'; defaults to 'latest')."},"theme":{"type":"string","enum":["dark","light"],"default":"dark","description":"Theme mode applied during render and screenshot capture ('dark' or 'light', default 'dark')."},"viewport":{"type":"object","description":"Optional explicit container dimensions for responsive/mobile/tablet layout previews (width clamped to 320..1920, height clamped to 320..1440).","properties":{"width":{"type":"integer","minimum":320,"maximum":1920},"height":{"type":"integer","minimum":320,"maximum":1440}},"additionalProperties":false}},"additionalProperties":false}`)
 }
 
 func (*AppFrontendLintTool) ToolConcurrencyClass(json.RawMessage) string {
@@ -549,7 +601,30 @@ func renderAppFrontendLintText(res AppFrontendLintResult) string {
 		}
 		fmt.Fprintf(&b, "FRONTEND LINT FAILED (%d error%s, %dms)\n", len(res.Errors), pluralS(len(res.Errors)), res.DurationMs)
 	}
+	if p := strings.TrimSpace(res.ScreenshotPath); p != "" {
+		theme := strings.TrimSpace(res.Theme)
+		if theme == "" {
+			theme = "dark"
+		}
+		var metaParts []string
+		if res.ScreenshotWidth > 0 && res.ScreenshotHeight > 0 {
+			metaParts = append(metaParts, fmt.Sprintf("%dx%d", res.ScreenshotWidth, res.ScreenshotHeight))
+		}
+		metaParts = append(metaParts, theme)
+		fmt.Fprintf(&b, "Screenshot saved: %s (%s) — call inspect_images({ paths: [%q], prompt: \"...\" }) to visually inspect the rendered UI, layout, canvas graphics, contrast, and polish.\n",
+			p, strings.Join(metaParts, ", "), p)
+	}
 	return b.String()
+}
+
+func clampIntRange(v, minVal, maxVal int) int {
+	if v < minVal {
+		return minVal
+	}
+	if v > maxVal {
+		return maxVal
+	}
+	return v
 }
 
 func (t *AppFrontendLintTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
@@ -557,8 +632,15 @@ func (t *AppFrontendLintTool) Execute(ctx context.Context, raw json.RawMessage, 
 		return core.ToolResult{}, err
 	}
 	var args struct {
-		Test    string          `json:"test"`
-		MockRPC json.RawMessage `json:"mock_rpc"`
+		Test           string          `json:"test"`
+		MockRPC        json.RawMessage `json:"mock_rpc"`
+		Screenshot     *bool           `json:"screenshot"`
+		ScreenshotName string          `json:"screenshot_name"`
+		Theme          string          `json:"theme"`
+		Viewport       *struct {
+			Width  *float64 `json:"width"`
+			Height *float64 `json:"height"`
+		} `json:"viewport"`
 	}
 	if err := unmarshalAppArgsStrict(raw, &args, true); err != nil {
 		return core.ToolResult{}, err
@@ -572,13 +654,61 @@ func (t *AppFrontendLintTool) Execute(ctx context.Context, raw json.RawMessage, 
 	} else {
 		mockRPC = nil
 	}
+	theme := strings.ToLower(strings.TrimSpace(args.Theme))
+	switch theme {
+	case "", "dark":
+		theme = "dark"
+	case "light":
+	default:
+		return core.ToolResult{}, fmt.Errorf("invalid theme %q: must be 'dark' or 'light'", args.Theme)
+	}
+	var vpW, vpH int
+	if args.Viewport != nil {
+		if args.Viewport.Width != nil {
+			w := *args.Viewport.Width
+			if math.IsNaN(w) || math.IsInf(w, 0) || w <= 0 {
+				return core.ToolResult{}, fmt.Errorf("viewport.width must be a positive number")
+			}
+			if w >= 1920 {
+				vpW = 1920
+			} else if w <= 320 {
+				vpW = 320
+			} else {
+				vpW = clampIntRange(int(math.Round(w)), 320, 1920)
+			}
+		}
+		if args.Viewport.Height != nil {
+			h := *args.Viewport.Height
+			if math.IsNaN(h) || math.IsInf(h, 0) || h <= 0 {
+				return core.ToolResult{}, fmt.Errorf("viewport.height must be a positive number")
+			}
+			if h >= 1440 {
+				vpH = 1440
+			} else if h <= 320 {
+				vpH = 320
+			} else {
+				vpH = clampIntRange(int(math.Round(h)), 320, 1440)
+			}
+		}
+	}
 	if t == nil || t.Bridge == nil {
 		return core.ToolResult{}, fmt.Errorf("app builder bridge unavailable")
 	}
-	res, err := t.Bridge.LintFrontend(ctx, args.Test, mockRPC)
+	opts := AppFrontendLintOptions{
+		Test:           args.Test,
+		MockRPC:        mockRPC,
+		Screenshot:     args.Screenshot,
+		ScreenshotName: SanitizeAppScreenshotName(args.ScreenshotName),
+		Theme:          theme,
+		ViewportWidth:  vpW,
+		ViewportHeight: vpH,
+	}
+	res, err := t.Bridge.LintFrontend(ctx, opts)
 	if err != nil {
 		return core.ToolResult{}, err
 	}
+	// Never allow raw PNG base64 bytes to leak into tool content, details, or transcript.
+	res.ScreenshotBase64 = ""
 	text := renderAppFrontendLintText(res)
 	if progress != nil {
 		progress(text)
@@ -587,6 +717,9 @@ func (t *AppFrontendLintTool) Execute(ctx context.Context, raw json.RawMessage, 
 	attrs := []core.Attr{
 		{Key: "ok", Value: fmt.Sprintf("%t", res.OK)},
 		{Key: "duration_ms", Value: fmt.Sprintf("%d", res.DurationMs)},
+	}
+	if p := strings.TrimSpace(res.ScreenshotPath); p != "" {
+		attrs = append(attrs, core.Attr{Key: "screenshot", Value: p})
 	}
 	if !res.OK {
 		attrs = append(attrs, core.Attr{Key: "warning", Value: fmt.Sprintf("frontend lint failed (%d error%s)", len(res.Errors), pluralS(len(res.Errors)))})

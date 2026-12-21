@@ -597,6 +597,7 @@ type goalCmdMsg struct {
 	TimeSpec        string
 	HasTimeSpec     bool
 	ClearDeadline   bool
+	Replace         bool
 	DeadlineAt      int64 // optional explicit unix ms (for direct WS API callers)
 	TotalDurationMs int64
 	AttachmentIDs   []string

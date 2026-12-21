@@ -18,6 +18,7 @@ import { useToolUnitModel } from "./tool/toolUnitModel";
 import { ToolUnitHeader } from "./tool/ToolUnitHeader";
 import { ToolBody } from "./tool/ToolBody";
 import { sharedBlobUrlCache } from "../utils/blobUrlCache";
+import { hasNonWhitespace } from "../live";
 import type { LightboxItem, LightboxOpenOptions } from "../hooks/useImageLightbox";
 
 
@@ -320,7 +321,7 @@ function renderTurnAggregate(
                 // the tail is still thinking AND the clock is actually on.
                 const live = () => tail() && tailIsThinking() && running() && entry.isNewest &&
                   entry.msg.id === lastTurnId() && ctx.thinkingStart() !== null;
-                const content = () => (entry.block.reasoning || "").trim() !== "";
+                const content = () => hasNonWhitespace(entry.block.reasoning);
                 return renderThinkingRow(ctx, entry, () => (live() && content()) || (open() && onlyThinking()), thinkingHidden, live, live, running, singleThinking, allowAutoCollapse);
               }
               const siblingImages = () =>
@@ -350,11 +351,20 @@ export function AssistantTurnContent(props: { ctx: TranscriptRenderCtx; block: R
             {(textMsg) => {
               const siblingImages = () => textMsg().blocks.filter((b) => b.type === "image");
               return (
-                <For each={textMsg().blocks.filter((b) => b.type === "image" || (b.type === "text" && !!b.text?.trim()))}>
-                  {(block) => block.type === "image" ? renderImageBlock(props.ctx, block, siblingImages) : (
-                    <div class="rc-markdown w-full text-sm leading-relaxed break-words overflow-x-auto">
-                      <StreamingMarkdown streaming={textMsg().streaming} sessionId={props.ctx.activeSessionId?.()}>{block.text}</StreamingMarkdown>
-                    </div>
+                <For each={textMsg().blocks}>
+                  {(block) => (
+                    <Show
+                      when={block.type === "image"}
+                      fallback={
+                        <Show when={block.type === "text" && hasNonWhitespace(block.text)}>
+                          <div class="rc-markdown w-full text-sm leading-relaxed break-words overflow-x-auto">
+                            <StreamingMarkdown streaming={textMsg().streaming} sessionId={props.ctx.activeSessionId?.()}>{block.text}</StreamingMarkdown>
+                          </div>
+                        </Show>
+                      }
+                    >
+                      {renderImageBlock(props.ctx, block, siblingImages)}
+                    </Show>
                   )}
                 </For>
               );
@@ -371,11 +381,20 @@ function renderSingleAssistant(ctx: TranscriptRenderCtx, msg: ChatMessage) {
   const siblingImages = () => msg.blocks.filter((b) => b.type === "image");
   return (
     <div data-assistant-message={msg.id} class="w-full min-w-0 space-y-2.5">
-      <For each={msg.blocks.filter((b) => b.type === "image" || (b.type === "text" && !!b.text?.trim()))}>
-        {(block) => block.type === "image" ? renderImageBlock(ctx, block, siblingImages) : (
-          <div class="rc-markdown w-full text-sm leading-relaxed break-words overflow-x-auto">
-            <StreamingMarkdown streaming={msg.streaming} sessionId={ctx.activeSessionId?.()}>{block.text}</StreamingMarkdown>
-          </div>
+      <For each={msg.blocks}>
+        {(block) => (
+          <Show
+            when={block.type === "image"}
+            fallback={
+              <Show when={block.type === "text" && hasNonWhitespace(block.text)}>
+                <div class="rc-markdown w-full text-sm leading-relaxed break-words overflow-x-auto">
+                  <StreamingMarkdown streaming={msg.streaming} sessionId={ctx.activeSessionId?.()}>{block.text}</StreamingMarkdown>
+                </div>
+              </Show>
+            }
+          >
+            {renderImageBlock(ctx, block, siblingImages)}
+          </Show>
         )}
       </For>
     </div>

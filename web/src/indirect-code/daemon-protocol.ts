@@ -117,6 +117,7 @@ export type DaemonCommand = CommandBase &
       text?: string;
       timeSpec?: string;
       time?: string;
+      replace?: boolean;
       clearDeadline?: boolean;
       deadlineAt?: number;
       totalDurationMs?: number;

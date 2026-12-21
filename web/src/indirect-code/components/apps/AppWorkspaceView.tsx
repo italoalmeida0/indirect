@@ -3,8 +3,10 @@ import {
   createMemo,
   createSignal,
   For,
+  onCleanup,
   Show,
   untrack,
+  useContext,
 } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { Button } from "../../../ds/components/button";
@@ -12,6 +14,7 @@ import { Progress, Spinner } from "../../../ds/components/controls";
 import { SegmentedControl } from "../../../ds/components/segmented";
 import { press } from "../../../ds/motion/press";
 import {
+  GoalCtx,
   useAppsCtx,
   useComposerCtx,
   useHost,
@@ -25,9 +28,21 @@ import type {
   AppFsAccessMode,
   AppFsPathRule,
   AppRecord,
+  GoalState,
+  GoalSummary,
 } from "../../types";
 import type { EffortLevel } from "../../utils/effortSpec";
 import { formatEffort } from "../../utils/format";
+import {
+  APP_GOAL_TIME_PRESETS,
+  appGoalPresetHint,
+  appGoalPresetLabel,
+  formatGoalRemaining,
+  isGoalDeadlineWarning,
+  isGoalLivePhase,
+  validateGoalTimeSpec,
+  type AppGoalTimePresetId,
+} from "../../utils/goalEvents";
 import { ApprovalCard } from "../ApprovalCard";
 import { EffortPickerBody } from "../EffortPickerBody";
 import { FloatMenu } from "../FloatMenu";
@@ -102,7 +117,19 @@ const BUILD_STEPS: Array<{ id: Exclude<AppBuildStageId, "ready">; label: string;
 ];
 
 const JARGON_PATTERN =
-  /\b(?:manifest|slot|app_stage|app_manifest_set|app_backend_test|app_frontend_lint|app_deploy|app_server_logs|app_backend_set|app_frontend_set|sqlite|ipc|ndjson|obscura|sucrase|supervisor|quickjs|qjs|rpc|sse|daemon|sandbox|runtime|btdby4|gen-ui|unish|db\.bt4|ast|iframe|worker)\b/i;
+  /\b(?:manifest|slot|app_stage|app_manifest_set|app_backend_test|app_frontend_lint|app_deploy|app_server_logs|app_backend_set|app_frontend_set|app_builder|sqlite|ipc|ndjson|obscura|sucrase|supervisor|quickjs|qjs|rpc|sse|daemon|sandbox|runtime|btdby4|gen-ui|unish|db\.bt4|ast|iframe|worker|distiller|sessionkind|judge_continue|goal_judge|goal\s+judge|skill\s+policy|round\s+\d+)\b/i;
+
+const EXTEND_15M_MS = 15 * 60_000;
+
+function isPresetMono(preset: AppGoalTimePresetId): boolean {
+  return preset === "15m" || preset === "30m" || preset === "1h";
+}
+
+function sanitizeHumanNote(raw: string | undefined, fallback: string): string {
+  const trimmed = (raw || "").trim();
+  if (trimmed && !JARGON_PATTERN.test(trimmed)) return trimmed;
+  return fallback;
+}
 
 function stageOrder(stage?: AppBuildStageId): number {
   switch (stage) {
@@ -176,6 +203,7 @@ export function AppWorkspaceView(props: {
   draftSeed?: { nonce: number; prompt: string; fsMode: AppFsAccessMode; category?: AppCategory };
   fullscreen: boolean;
   onExitFullscreen: () => void;
+  initialEditOpen?: boolean;
 }) {
   const apps = useAppsCtx();
   const h = useHost();
@@ -183,14 +211,18 @@ export function AppWorkspaceView(props: {
   const t = useTranscriptCtx();
   const c = useComposerCtx();
   const ui = useUI();
+  const goal = useContext(GoalCtx);
 
-  // Draft studio state
+  // Draft studio state (all signals declared strictly ABOVE createMemo to prevent Solid TDZ)
   const [draftPrompt, setDraftPrompt] = createSignal("");
   const [draftFsMode, setDraftFsMode] = createSignal<AppFsAccessMode>("sandbox");
   const [draftFsPaths, setDraftFsPaths] = createSignal<AppFsPathRule[]>([]);
   const [draftCategory, setDraftCategory] = createSignal<AppCategory | undefined>(undefined);
   const [draftFolderInput, setDraftFolderInput] = createSignal("");
   const [draftFolderAccess, setDraftFolderAccess] = createSignal<"read" | "read-write">("read-write");
+  const [draftTimePreset, setDraftTimePreset] = createSignal<AppGoalTimePresetId>("15m");
+  const [draftCustomDuration, setDraftCustomDuration] = createSignal("");
+  const [draftCustomTouched, setDraftCustomTouched] = createSignal(false);
   const [creating, setCreating] = createSignal(false);
   const [draftModel, setDraftModel] = createSignal(untrack(c.activeModel));
   const [draftEffort, setDraftEffort] = createSignal(untrack(c.effort) || "medium");
@@ -201,16 +233,22 @@ export function AppWorkspaceView(props: {
   let draftModelBtn: HTMLButtonElement | undefined;
   let draftEffortBtn: HTMLButtonElement | undefined;
   let draftTextarea: HTMLTextAreaElement | undefined;
+  let draftCustomInput: HTMLInputElement | undefined;
 
   // Ready mode collapsible bottom edit bar state
-  const [editOpen, setEditOpen] = createSignal(false);
+  const [editOpen, setEditOpen] = createSignal(untrack(() => Boolean(props.initialEditOpen)));
   const [editPrompt, setEditPrompt] = createSignal("");
+  const [editTimePreset, setEditTimePreset] = createSignal<AppGoalTimePresetId>("quick");
+  const [editCustomDuration, setEditCustomDuration] = createSignal("");
+  const [editCustomTouched, setEditCustomTouched] = createSignal(false);
   const [sendingEdit, setSendingEdit] = createSignal(false);
   const [approvingPerms, setApprovingPerms] = createSignal(false);
-  const [frameHasRuntimeError, setFrameHasRuntimeError] = createSignal(false);
+  const [nowMs, setNowMs] = createSignal(Date.now());
   let editTextarea: HTMLTextAreaElement | undefined;
+  let editCustomInput: HTMLInputElement | undefined;
 
   const hostOnline = () => h.activeHost?.()?.status === "online" && h.wsOpen();
+  const goalBusy = () => Boolean(goal?.pendingOp?.());
 
   const draftModels = () => c.models?.() ?? [];
   const filteredDraftModels = createMemo(() => {
@@ -233,6 +271,70 @@ export function AppWorkspaceView(props: {
     return id.split("/").pop() || id;
   });
 
+  const draftCustomValidation = createMemo(() =>
+    validateGoalTimeSpec(draftCustomDuration(), nowMs()),
+  );
+  const draftShowCustomError = createMemo(() => {
+    if (draftTimePreset() !== "custom") return false;
+    const raw = draftCustomDuration().trim();
+    if (!raw) return draftCustomTouched();
+    return !draftCustomValidation().ok;
+  });
+  const draftCustomErrorText = createMemo(() => {
+    const v = draftCustomValidation();
+    return v.ok ? "" : v.error;
+  });
+  const draftCustomValidLabel = createMemo(() => {
+    const v = draftCustomValidation();
+    return v.ok ? formatGoalRemaining(v.durationMs) : "";
+  });
+  const draftResolvedTimeSpec = createMemo(() => {
+    const preset = draftTimePreset();
+    if (preset === "quick") return "";
+    if (preset === "custom") {
+      const v = draftCustomValidation();
+      return v.ok ? v.normalized : "";
+    }
+    return preset;
+  });
+  const draftCanSubmit = createMemo(() => {
+    if (!draftPrompt().trim() || !hostOnline()) return false;
+    if (draftTimePreset() === "custom" && !draftCustomValidation().ok) return false;
+    return true;
+  });
+
+  const editCustomValidation = createMemo(() =>
+    validateGoalTimeSpec(editCustomDuration(), nowMs()),
+  );
+  const editShowCustomError = createMemo(() => {
+    if (editTimePreset() !== "custom") return false;
+    const raw = editCustomDuration().trim();
+    if (!raw) return editCustomTouched();
+    return !editCustomValidation().ok;
+  });
+  const editCustomErrorText = createMemo(() => {
+    const v = editCustomValidation();
+    return v.ok ? "" : v.error;
+  });
+  const editCustomValidLabel = createMemo(() => {
+    const v = editCustomValidation();
+    return v.ok ? formatGoalRemaining(v.durationMs) : "";
+  });
+  const editResolvedTimeSpec = createMemo(() => {
+    const preset = editTimePreset();
+    if (preset === "quick") return "";
+    if (preset === "custom") {
+      const v = editCustomValidation();
+      return v.ok ? v.normalized : "";
+    }
+    return preset;
+  });
+  const editCanSubmit = createMemo(() => {
+    if (!editPrompt().trim() || !hostOnline()) return false;
+    if (editTimePreset() === "custom" && !editCustomValidation().ok) return false;
+    return true;
+  });
+
   // Keep draft model seeded once catalog loads if user hasn't picked one yet.
   createEffect(() => {
     const cur = c.activeModel();
@@ -251,6 +353,9 @@ export function AppWorkspaceView(props: {
     setDraftCategory(seed?.category);
     setDraftFsPaths([]);
     setDraftFolderInput("");
+    setDraftTimePreset("15m");
+    setDraftCustomDuration("");
+    setDraftCustomTouched(false);
     setDraftModel(untrack(c.activeModel));
     setDraftEffort(untrack(c.effort) || "medium");
     setDraftModelFilter("");
@@ -258,11 +363,17 @@ export function AppWorkspaceView(props: {
   });
 
   // Reset edit composer & frame error state when switching apps.
+  let lastAppId = untrack(() => props.app?.id ?? "");
   createEffect(() => {
-    void props.app?.id;
-    setEditOpen(false);
-    setEditPrompt("");
-    setFrameHasRuntimeError(false);
+    const nextId = props.app?.id ?? "";
+    if (nextId !== lastAppId) {
+      lastAppId = nextId;
+      setEditOpen(false);
+      setEditPrompt("");
+      setEditTimePreset("quick");
+      setEditCustomDuration("");
+      setEditCustomTouched(false);
+    }
   });
 
   const isLinkedSessionActive = createMemo(() => {
@@ -273,6 +384,84 @@ export function AppWorkspaceView(props: {
   const isLinkedSessionRunning = createMemo(
     () => isLinkedSessionActive() && t.sessionStatus() === "running",
   );
+
+  const activeGoal = createMemo<GoalState | GoalSummary | null>(() => {
+    const sid = props.app?.sessionId || "";
+    if (!sid) return null;
+    if (goal) {
+      if (typeof goal.goalForSession === "function") {
+        return goal.goalForSession(sid);
+      }
+      if (isLinkedSessionActive()) {
+        const live = goal.visibleGoal?.() ?? goal.activeGoal?.() ?? null;
+        if (live) return live;
+        const map = goal.goalBySession?.();
+        if (map && sid in map) return null;
+      } else {
+        const mirrored = s.sessions?.().find((x) => x.id === sid)?.goal;
+        const sum = goal.goalSummaryFor?.(sid, mirrored);
+        if (sum) return sum;
+      }
+    }
+    const activeSess = s.activeSession?.();
+    if (activeSess?.id === sid && activeSess.goal) return activeSess.goal;
+    return s.sessions?.().find((x) => x.id === sid)?.goal ?? null;
+  });
+
+  const activeGoalPhase = createMemo(() => activeGoal()?.phase ?? null);
+  const isLinkedGoalLive = createMemo(() => isGoalLivePhase(activeGoalPhase()));
+  const isClarifyingGoal = createMemo(() => activeGoalPhase() === "clarifying");
+  const isGoalPaused = createMemo(() => activeGoalPhase() === "paused");
+  const isGoalRecoveryPhase = createMemo(() => {
+    const p = activeGoalPhase();
+    return p === "paused" || p === "time_limited" || p === "blocked";
+  });
+  const isGoalWrappingUp = createMemo(() => {
+    const g = activeGoal();
+    return Boolean(g && "wrapUpRequested" in g && g.wrapUpRequested);
+  });
+  const hasGoalDeadline = createMemo(() => {
+    const g = activeGoal();
+    return Boolean(g && typeof g.deadlineAt === "number" && g.deadlineAt > 0);
+  });
+  const hasLiveGoalDeadline = createMemo(() => {
+    const g = activeGoal();
+    return Boolean(
+      g &&
+        isGoalLivePhase(g.phase) &&
+        !("wrapUpRequested" in g && g.wrapUpRequested) &&
+        typeof g.deadlineAt === "number" &&
+        g.deadlineAt > 0,
+    );
+  });
+  const goalRemainingMs = createMemo(() => {
+    const dl = activeGoal()?.deadlineAt;
+    return typeof dl === "number" && dl > 0 ? Math.max(0, dl - nowMs()) : 0;
+  });
+  const goalDeadlineWarning = createMemo(() => {
+    const g = activeGoal();
+    if (!g?.deadlineAt || g.deadlineAt <= 0) return false;
+    if (g.phase === "time_limited" || ("wrapUpRequested" in g && g.wrapUpRequested)) return true;
+    return isGoalDeadlineWarning(g.deadlineAt, g.totalDurationMs, nowMs());
+  });
+  const showBuildGoalBar = createMemo(() => hasGoalDeadline() && isLinkedGoalLive());
+
+  // Sync clock immediately on goal transitions and run 1s tick ONLY while active/clarifying with a deadline.
+  createEffect(() => {
+    const g = activeGoal();
+    void g?.id;
+    void g?.phase;
+    void g?.deadlineAt;
+    void g?.revision;
+    setNowMs(Date.now());
+  });
+
+  createEffect(() => {
+    if (!hasLiveGoalDeadline()) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    onCleanup(() => clearInterval(timer));
+  });
 
   const pendingQuestion = createMemo(() =>
     isLinkedSessionActive() ? t.pendingQuestion() : null,
@@ -300,6 +489,45 @@ export function AppWorkspaceView(props: {
     setDraftFolderInput("");
   };
 
+  const selectDraftPreset = (preset: AppGoalTimePresetId) => {
+    setDraftTimePreset(preset);
+    if (preset !== "custom") {
+      setDraftCustomTouched(false);
+    } else if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => draftCustomInput?.focus());
+    }
+  };
+
+  const selectEditPreset = (preset: AppGoalTimePresetId) => {
+    setEditTimePreset(preset);
+    if (preset !== "custom") {
+      setEditCustomTouched(false);
+    } else if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => editCustomInput?.focus());
+    }
+  };
+
+  const handlePauseGoal = async () => {
+    const sid = props.app?.sessionId;
+    if (!sid || !goal || goalBusy() || !hostOnline()) return;
+    const res = await goal.pauseGoal(sid);
+    if (!res.ok && res.error) ui.toast(res.error, "err");
+  };
+
+  const handleResumeGoal = async () => {
+    const sid = props.app?.sessionId;
+    if (!sid || !goal || goalBusy() || !hostOnline()) return;
+    const res = await goal.resumeGoal(sid);
+    if (!res.ok && res.error) ui.toast(res.error, "err");
+  };
+
+  const handleExtendGoal = async () => {
+    const sid = props.app?.sessionId;
+    if (!sid || !goal || goalBusy() || !hostOnline()) return;
+    const res = await goal.extendGoal(EXTEND_15M_MS, sid);
+    if (!res.ok && res.error) ui.toast(res.error, "err");
+  };
+
   const handleCreateSubmit = async () => {
     const text = draftPrompt().trim();
     if (!text || creating()) return;
@@ -307,8 +535,14 @@ export function AppWorkspaceView(props: {
       ui.toast("Reconnect your PC before creating an app.", "err");
       return;
     }
+    if (draftTimePreset() === "custom" && !draftCustomValidation().ok) {
+      setDraftCustomTouched(true);
+      draftCustomInput?.focus();
+      return;
+    }
     const chosenModel = effectiveDraftModel();
     const chosenEffort = draftEffort() || c.effort() || "medium";
+    const timeSpec = draftResolvedTimeSpec();
     if (!chosenModel) {
       ui.toast("Select a model before creating an app.", "err");
       return;
@@ -346,16 +580,24 @@ export function AppWorkspaceView(props: {
         if (s.activeSessionId() !== existingDraft.sessionId) {
           s.selectSession(existingDraft.sessionId, undefined, { preserveView: true });
         }
-        apps.markAppBuilding(existingDraft.id);
-        const res = await apps.sendAppPrompt(existingDraft.sessionId, text, chosenModel);
+        const res = timeSpec
+          ? await apps.startAppGoal(existingDraft.sessionId, text, {
+              timeSpec,
+              model: chosenModel,
+              effort: chosenEffort,
+            })
+          : await apps.sendAppPrompt(existingDraft.sessionId, text, chosenModel);
         if (res.accepted) {
+          apps.markAppBuilding(existingDraft.id);
           setDraftPrompt("");
         }
         return;
       }
 
+      const draftDescription =
+        text.length > 480 ? `${text.slice(0, 477).trimEnd()}...` : text;
       const { app, sessionId } = await apps.createApp({
-        description: text,
+        description: draftDescription,
         category: draftCategory(),
         fsMode: draftFsMode(),
         fsPaths: draftFsMode() === "folders" ? effectiveFsPaths : undefined,
@@ -373,7 +615,13 @@ export function AppWorkspaceView(props: {
         draftNew: false,
       });
       if (sessionId) {
-        const res = await apps.sendAppPrompt(sessionId, text, chosenModel);
+        const res = timeSpec
+          ? await apps.startAppGoal(sessionId, text, {
+              timeSpec,
+              model: chosenModel,
+              effort: chosenEffort,
+            })
+          : await apps.sendAppPrompt(sessionId, text, chosenModel);
         if (res.accepted) {
           setDraftPrompt("");
         }
@@ -399,15 +647,31 @@ export function AppWorkspaceView(props: {
       ui.toast("Reconnect your PC before requesting changes.", "err");
       return;
     }
+    if (editTimePreset() === "custom" && !editCustomValidation().ok) {
+      setEditCustomTouched(true);
+      editCustomInput?.focus();
+      return;
+    }
     const chosenModel = c.activeModel();
+    const chosenEffort = c.effort() || "medium";
+    const timeSpec = editResolvedTimeSpec();
     setSendingEdit(true);
     try {
       if (s.activeSessionId() !== current.sessionId) {
         s.selectSession(current.sessionId, undefined, { preserveView: true });
       }
-      const res = await apps.sendAppPrompt(current.sessionId, text, chosenModel);
+      const res = timeSpec
+        ? await apps.startAppGoal(current.sessionId, text, {
+            timeSpec,
+            model: chosenModel,
+            effort: chosenEffort,
+          })
+        : await apps.sendAppPrompt(current.sessionId, text, chosenModel);
       if (res.accepted) {
         setEditPrompt("");
+        setEditTimePreset("quick");
+        setEditCustomDuration("");
+        setEditCustomTouched(false);
         if (editTextarea) editTextarea.style.height = "auto";
         setEditOpen(false);
       }
@@ -481,6 +745,109 @@ export function AppWorkspaceView(props: {
     return props.app ?? lastValidApp!;
   };
 
+  const buildGoalStatusLabel = () => {
+    const p = activeGoalPhase();
+    if (p === "clarifying") return "Planning";
+    if (p === "paused") return "Paused";
+    if (p === "time_limited") return "Time reached";
+    if (p === "blocked") return "Needs input";
+    if (isGoalWrappingUp() || props.app?.buildProgress?.stage === "verify") return "Refining";
+    return "Building";
+  };
+
+  const recoveryHeading = () => {
+    const p = activeGoalPhase();
+    if (p === "time_limited") return "Time reached";
+    if (p === "blocked") return "Needs your input";
+    return "Build paused";
+  };
+
+  const recoveryDescription = () => {
+    const p = activeGoalPhase();
+    if (p === "time_limited") {
+      return "Your build reached its time budget. Add 15 minutes to keep refining, or inspect the session.";
+    }
+    if (p === "blocked") {
+      const g = activeGoal();
+      const rawReason = g && "agentBlockedReason" in g ? g.agentBlockedReason : undefined;
+      return sanitizeHumanNote(
+        rawReason,
+        "Open the session to reply, or resume building whenever you are ready.",
+      );
+    }
+    return "Resume whenever you are ready, or add more time to continue refining your app.";
+  };
+
+  const renderGoalRecoveryBar = () => (
+    <div
+      data-app-goal-recovery={activeGoalPhase() ?? undefined}
+      class={`rounded-panel border p-4 flex flex-wrap items-center justify-between gap-3 ${
+        activeGoalPhase() === "paused"
+          ? "border-border-strong bg-surface-subtle"
+          : "border-warning/40 bg-warning-subtle/50"
+      }`}
+    >
+      <div class="flex items-start gap-2.5 min-w-0 flex-1">
+        <Iconify
+          icon={
+            activeGoalPhase() === "time_limited"
+              ? "iconoven:clock-alert"
+              : activeGoalPhase() === "blocked"
+                ? "iconoven:alert-circle"
+                : "iconoven:pause-circle"
+          }
+          size={16}
+          class={`shrink-0 mt-0.5 ${
+            activeGoalPhase() === "paused" ? "text-fg-secondary" : "text-warning"
+          }`}
+        />
+        <div class="min-w-0 space-y-0.5">
+          <div class="flex flex-wrap items-center gap-2">
+            <p class="text-xs font-medium text-fg">{recoveryHeading()}</p>
+            <Show when={activeGoalPhase() === "paused" && hasGoalDeadline()}>
+              <span
+                data-app-goal-countdown
+                class="inline-flex items-center gap-1 rounded-pill border border-border bg-surface px-2 py-px font-mono text-2xs tabular-nums text-fg-secondary"
+              >
+                <Iconify icon="iconoven:timer" size={11} class="text-fg-muted shrink-0" />
+                <span>{formatGoalRemaining(goalRemainingMs())} left</span>
+              </span>
+            </Show>
+          </div>
+          <p class="text-2xs text-fg-secondary leading-relaxed">{recoveryDescription()}</p>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+        <Show when={(activeGoalPhase() === "paused" || activeGoalPhase() === "blocked") && Boolean(goal)}>
+          <Button
+            variant="primary"
+            size="xs"
+            disabled={goalBusy() || !hostOnline()}
+            data-app-goal-resume
+            onClick={() => void handleResumeGoal()}
+          >
+            <Iconify icon="iconoven:play" size={11} />
+            <span>Resume</span>
+          </Button>
+        </Show>
+        <Show when={Boolean(goal)}>
+          <Button
+            variant={activeGoalPhase() === "time_limited" ? "primary" : "secondary"}
+            size="xs"
+            disabled={goalBusy() || !hostOnline()}
+            data-app-goal-extend
+            onClick={() => void handleExtendGoal()}
+          >
+            <span>+15m</span>
+          </Button>
+        </Show>
+        <Button variant="ghost" size="xs" onClick={openSessionView}>
+          <span>View session</span>
+        </Button>
+      </div>
+    </div>
+  );
+
   return (
     <div
       class={
@@ -504,6 +871,11 @@ export function AppWorkspaceView(props: {
                 </p>
               </div>
             </div>
+
+            {/* Recovery bar if an existing draft app has a paused / time-reached / blocked build */}
+            <Show when={Boolean(props.app) && isGoalRecoveryPhase()}>
+              {renderGoalRecoveryBar()}
+            </Show>
 
             {/* Starter chips */}
             <div class="flex flex-wrap items-center justify-center gap-2">
@@ -639,6 +1011,112 @@ export function AppWorkspaceView(props: {
                 </Show>
               </div>
 
+              {/* Build depth & time budget selector */}
+              <div
+                data-app-draft-time-budget
+                class="border-t border-border-subtle bg-surface-subtle/40 px-3.5 sm:px-4 py-3 space-y-2"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5 text-xs text-fg-secondary">
+                    <Iconify icon="iconoven:timer" size={13} class="text-fg-muted shrink-0" />
+                    <span>Build time budget</span>
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-label="Build time budget"
+                    class="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5"
+                  >
+                    <For each={APP_GOAL_TIME_PRESETS}>
+                      {(preset) => {
+                        const active = () => draftTimePreset() === preset;
+                        return (
+                          <button
+                            type="button"
+                            ref={press}
+                            role="radio"
+                            aria-checked={active()}
+                            disabled={creating()}
+                            data-app-draft-time-preset={preset}
+                            onClick={() => selectDraftPreset(preset)}
+                            class={`inline-flex h-6 items-center justify-center rounded-md border px-2 text-2xs transition-colors cursor-pointer select-none disabled:opacity-40 disabled:cursor-not-allowed ${
+                              isPresetMono(preset) ? "font-mono tabular-nums" : ""
+                            } ${
+                              active()
+                                ? "border-accent/30 bg-accent-subtle text-accent font-medium"
+                                : "border-transparent text-fg-secondary hover:bg-surface-muted hover:text-fg"
+                            }`}
+                          >
+                            {appGoalPresetLabel(preset)}
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </div>
+
+                <Show when={draftTimePreset() === "custom"}>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={(el) => {
+                        draftCustomInput = el;
+                      }}
+                      type="text"
+                      spellcheck={false}
+                      autocomplete="off"
+                      aria-label="Custom build duration"
+                      aria-invalid={draftShowCustomError() ? "true" : undefined}
+                      placeholder="e.g. 20m, 45m, 1h30m"
+                      value={draftCustomDuration()}
+                      disabled={creating()}
+                      data-app-draft-custom-duration
+                      onInput={(e) => {
+                        setDraftCustomDuration(e.currentTarget.value);
+                        if (!draftCustomTouched() && e.currentTarget.value.trim().length > 0) {
+                          setDraftCustomTouched(true);
+                        }
+                      }}
+                      onBlur={() => setDraftCustomTouched(true)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.isComposing) {
+                          e.preventDefault();
+                          void handleCreateSubmit();
+                        }
+                      }}
+                      class="h-7 w-44 rounded-lg border border-border bg-surface px-2.5 font-mono text-2xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
+                    />
+                    <Show
+                      when={draftShowCustomError()}
+                      fallback={
+                        <Show when={Boolean(draftCustomValidLabel())}>
+                          <span
+                            data-app-draft-duration-valid
+                            class="inline-flex items-center gap-1 font-mono text-2xs text-accent tabular-nums"
+                          >
+                            <Iconify icon="iconoven:check" size={11} class="shrink-0" />
+                            <span>{draftCustomValidLabel()}</span>
+                          </span>
+                        </Show>
+                      }
+                    >
+                      <span
+                        role="alert"
+                        data-app-draft-duration-error
+                        class="text-2xs text-danger"
+                      >
+                        {draftCustomErrorText()}
+                      </span>
+                    </Show>
+                  </div>
+                </Show>
+
+                <p
+                  data-app-draft-time-hint
+                  class="text-2xs text-fg-muted leading-relaxed"
+                >
+                  {appGoalPresetHint(draftTimePreset())}
+                </p>
+              </div>
+
               {/* Footer toolbar: model / effort + Create app */}
               <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle px-3.5 sm:px-4 py-2.5">
                 <div class="flex items-center gap-1 min-w-0">
@@ -729,7 +1207,7 @@ export function AppWorkspaceView(props: {
                   variant="primary"
                   size="sm"
                   loading={creating()}
-                  disabled={!draftPrompt().trim() || !hostOnline()}
+                  disabled={!draftCanSubmit()}
                   onClick={() => void handleCreateSubmit()}
                   class="rounded-lg"
                 >
@@ -748,7 +1226,15 @@ export function AppWorkspaceView(props: {
           const currentApp = safeApp;
           const currentStepIdx = () => stageOrder(currentApp().buildProgress?.stage);
           const pct = () => progressPercentFor(currentApp());
-          const latestUpdate = () => humanizeBuildUpdate(currentApp());
+          const latestUpdate = () => {
+            if (isClarifyingGoal()) {
+              return sanitizeHumanNote(
+                currentApp().buildProgress?.label,
+                "Planning your app and preparing quick questions...",
+              );
+            }
+            return humanizeBuildUpdate(currentApp());
+          };
 
           return (
             <div class="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
@@ -760,14 +1246,117 @@ export function AppWorkspaceView(props: {
                     <h2 class="text-lg font-medium text-fg">
                       {currentApp().name || "Building your app"}
                     </h2>
-                    <p class="max-w-md text-xs sm:text-[13px] text-fg-secondary leading-relaxed">
-                      {currentApp().description || "Putting everything together privately on your PC."}
-                    </p>
+                    <Show
+                      when={isClarifyingGoal()}
+                      fallback={
+                        <p class="max-w-md text-xs sm:text-[13px] text-fg-secondary leading-relaxed">
+                          {currentApp().description || "Putting everything together privately on your PC."}
+                        </p>
+                      }
+                    >
+                      <p
+                        data-app-build-stage-subtitle
+                        class="max-w-md text-xs sm:text-[13px] text-accent font-medium leading-relaxed"
+                      >
+                        Planning your app…
+                      </p>
+                    </Show>
                   </div>
                 </div>
 
+                {/* Recovery bar when paused / time reached / blocked */}
+                <Show when={isGoalRecoveryPhase()}>
+                  {renderGoalRecoveryBar()}
+                </Show>
+
                 {/* Progress bar + 4 human build steps */}
                 <div class="rounded-panel border border-border bg-surface p-5 space-y-4">
+                  {/* Timed build countdown & compact controls */}
+                  <Show when={showBuildGoalBar()}>
+                    <div
+                      data-app-build-goal-bar
+                      class="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-border-subtle"
+                    >
+                      <div class="flex flex-wrap items-center gap-2 min-w-0">
+                        <span
+                          class={`inline-flex items-center gap-1.5 rounded-pill border px-2 py-0.5 text-2xs font-medium ${
+                            isGoalPaused()
+                              ? "border-border bg-surface-subtle text-fg-secondary"
+                              : "border-accent/30 bg-accent-subtle text-accent"
+                          }`}
+                        >
+                          <Iconify
+                            icon={
+                              isClarifyingGoal()
+                                ? "iconoven:sparkles"
+                                : isGoalPaused()
+                                  ? "iconoven:pause-circle"
+                                  : "iconoven:timer"
+                            }
+                            size={11}
+                            class="shrink-0"
+                          />
+                          <span>{buildGoalStatusLabel()}</span>
+                        </span>
+                        <span
+                          data-app-goal-countdown
+                          class={`inline-flex items-center gap-1 rounded-pill border px-2 py-0.5 font-mono text-2xs font-medium tabular-nums ${
+                            goalDeadlineWarning()
+                              ? "border-warning/35 bg-warning-subtle text-warning"
+                              : "border-border-subtle bg-surface-subtle text-fg-secondary"
+                          }`}
+                        >
+                          <Iconify
+                            icon="iconoven:timer"
+                            size={11}
+                            class={goalDeadlineWarning() ? "text-warning shrink-0" : "text-accent shrink-0"}
+                          />
+                          <span>{formatGoalRemaining(goalRemainingMs())} left</span>
+                        </span>
+                      </div>
+
+                      <Show when={Boolean(goal)}>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                          <Show
+                            when={isGoalPaused()}
+                            fallback={
+                              <Button
+                                variant="ghost"
+                                size="xs"
+                                disabled={goalBusy() || !hostOnline()}
+                                data-app-goal-pause
+                                onClick={() => void handlePauseGoal()}
+                              >
+                                <Iconify icon="iconoven:pause" size={11} />
+                                <span>Pause</span>
+                              </Button>
+                            }
+                          >
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              disabled={goalBusy() || !hostOnline()}
+                              data-app-goal-resume
+                              onClick={() => void handleResumeGoal()}
+                            >
+                              <Iconify icon="iconoven:play" size={11} />
+                              <span>Resume</span>
+                            </Button>
+                          </Show>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            disabled={goalBusy() || !hostOnline()}
+                            data-app-goal-extend
+                            onClick={() => void handleExtendGoal()}
+                          >
+                            <span>+15m</span>
+                          </Button>
+                        </div>
+                      </Show>
+                    </div>
+                  </Show>
+
                   <Progress value={pct()} label="App build progress" />
 
                   <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -789,7 +1378,7 @@ export function AppWorkspaceView(props: {
                               when={completed()}
                               fallback={
                                 <Show
-                                  when={active()}
+                                  when={active() && !isGoalRecoveryPhase()}
                                   fallback={
                                     <span
                                       aria-hidden="true"
@@ -812,9 +1401,28 @@ export function AppWorkspaceView(props: {
 
                   {/* Latest human update */}
                   <div class="rounded-xl border border-border-subtle bg-surface-subtle px-3.5 py-2.5 flex items-center gap-2.5">
-                    <RadialSpokeSpinner size={13} class="text-accent shrink-0" />
+                    <Show
+                      when={isLinkedSessionRunning() || isLinkedGoalLive() || !isGoalRecoveryPhase()}
+                      fallback={
+                        <Iconify
+                          icon={
+                            activeGoalPhase() === "time_limited"
+                              ? "iconoven:clock-alert"
+                              : activeGoalPhase() === "blocked"
+                                ? "iconoven:alert-circle"
+                                : "iconoven:pause-circle"
+                          }
+                          size={14}
+                          class="text-fg-muted shrink-0"
+                        />
+                      }
+                    >
+                      <RadialSpokeSpinner size={13} class="text-accent shrink-0" />
+                    </Show>
                     <div class="min-w-0 flex-1">
-                      <p class="text-2xs text-fg-muted">Latest update</p>
+                      <p class="text-2xs text-fg-muted">
+                        {isClarifyingGoal() ? "Planning" : "Latest update"}
+                      </p>
                       <p class="text-xs text-fg truncate">{latestUpdate()}</p>
                     </div>
                   </div>
@@ -858,13 +1466,24 @@ export function AppWorkspaceView(props: {
                   {(qid) => {
                     const req = cachedPendingQuestion();
                     return req ? (
-                      <QuestionPanel
-                        request={{ ...req, id: qid }}
-                        connected={hostOnline()}
-                        submitting={t.questionSubmitting()}
-                        error={t.questionError()}
-                        onSubmit={t.answerQuestion}
-                      />
+                      <div class="space-y-1.5">
+                        <Show when={isClarifyingGoal()}>
+                          <p
+                            data-app-clarifying-caption
+                            class="flex items-center gap-1.5 px-1 text-xs font-medium text-accent"
+                          >
+                            <Iconify icon="iconoven:sparkles" size={12} class="shrink-0" />
+                            <span>Quick questions to tailor your app</span>
+                          </p>
+                        </Show>
+                        <QuestionPanel
+                          request={{ ...req, id: qid }}
+                          connected={hostOnline()}
+                          submitting={t.questionSubmitting()}
+                          error={t.questionError()}
+                          onSubmit={t.answerQuestion}
+                        />
+                      </div>
                     ) : null;
                   }}
                 </Show>
@@ -921,27 +1540,127 @@ export function AppWorkspaceView(props: {
               </div>
             </Show>
 
-            {/* Non-intrusive live update strip when editing the app */}
-            <Show when={isLinkedSessionRunning()}>
-              <div class="shrink-0 border-b border-border bg-surface-subtle px-4 py-2 flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-2 min-w-0">
-                  <RadialSpokeSpinner size={12} class="text-accent shrink-0" />
-                  <span class="text-xs font-medium text-fg shrink-0">Updating your app</span>
-                  <span class="text-xs text-fg-muted truncate hidden sm:inline">
-                    {humanizeBuildUpdate(currentApp())}
+            {/* Non-intrusive live update strip when editing or refining the app */}
+            <Show when={isLinkedSessionRunning() || isLinkedGoalLive() || isGoalRecoveryPhase()}>
+              <div
+                data-app-ready-update-strip
+                class={`shrink-0 border-b border-border px-4 py-2 flex flex-wrap items-center justify-between gap-2 ${
+                  !isLinkedSessionRunning() && !isLinkedGoalLive() && activeGoalPhase() !== "paused"
+                    ? "bg-warning-subtle/40"
+                    : "bg-surface-subtle"
+                }`}
+              >
+                <div class="flex flex-wrap items-center gap-2 min-w-0">
+                  <Show
+                    when={isLinkedSessionRunning() || isLinkedGoalLive()}
+                    fallback={
+                      <Iconify
+                        icon={
+                          activeGoalPhase() === "time_limited"
+                            ? "iconoven:clock-alert"
+                            : activeGoalPhase() === "blocked"
+                              ? "iconoven:alert-circle"
+                              : "iconoven:pause-circle"
+                        }
+                        size={13}
+                        class={`shrink-0 ${
+                          activeGoalPhase() === "paused" ? "text-fg-muted" : "text-warning"
+                        }`}
+                      />
+                    }
+                  >
+                    <RadialSpokeSpinner size={12} class="text-accent shrink-0" />
+                  </Show>
+                  <span class="text-xs font-medium text-fg shrink-0">
+                    {isLinkedSessionRunning() || isLinkedGoalLive()
+                      ? "Updating your app"
+                      : activeGoalPhase() === "time_limited"
+                        ? "Time reached"
+                        : activeGoalPhase() === "blocked"
+                          ? "Update needs your input"
+                          : "Update paused"}
                   </span>
+                  <Show when={hasGoalDeadline() && (isLinkedGoalLive() || isGoalPaused())}>
+                    <span
+                      data-app-goal-countdown
+                      class={`inline-flex items-center gap-1 rounded-pill border px-2 py-px font-mono text-2xs font-medium tabular-nums shrink-0 ${
+                        goalDeadlineWarning()
+                          ? "border-warning/35 bg-warning-subtle text-warning"
+                          : "border-border bg-surface text-fg-secondary"
+                      }`}
+                    >
+                      <Iconify
+                        icon="iconoven:timer"
+                        size={11}
+                        class={goalDeadlineWarning() ? "text-warning shrink-0" : "text-accent shrink-0"}
+                      />
+                      <span>{formatGoalRemaining(goalRemainingMs())}</span>
+                    </span>
+                  </Show>
+                  <Show when={isLinkedSessionRunning() || isLinkedGoalLive()}>
+                    <span class="text-xs text-fg-muted truncate hidden sm:inline">
+                      {isClarifyingGoal()
+                        ? "Planning your update…"
+                        : isGoalWrappingUp()
+                          ? "Finishing up…"
+                          : humanizeBuildUpdate(currentApp())}
+                    </span>
+                  </Show>
                 </div>
-                <div class="flex items-center gap-1.5 shrink-0">
+                <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <Show when={isLinkedGoalLive() && Boolean(goal)}>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      disabled={goalBusy() || !hostOnline()}
+                      data-app-goal-pause
+                      onClick={() => void handlePauseGoal()}
+                    >
+                      <Iconify icon="iconoven:pause" size={11} />
+                      <span>Pause</span>
+                    </Button>
+                  </Show>
+                  <Show
+                    when={
+                      !isLinkedGoalLive() &&
+                      (activeGoalPhase() === "paused" || activeGoalPhase() === "blocked") &&
+                      Boolean(goal)
+                    }
+                  >
+                    <Button
+                      variant="primary"
+                      size="xs"
+                      disabled={goalBusy() || !hostOnline()}
+                      data-app-goal-resume
+                      onClick={() => void handleResumeGoal()}
+                    >
+                      <Iconify icon="iconoven:play" size={11} />
+                      <span>Resume</span>
+                    </Button>
+                  </Show>
+                  <Show when={(isLinkedGoalLive() || isGoalRecoveryPhase()) && Boolean(goal)}>
+                    <Button
+                      variant={activeGoalPhase() === "time_limited" ? "primary" : "ghost"}
+                      size="xs"
+                      disabled={goalBusy() || !hostOnline()}
+                      data-app-goal-extend
+                      onClick={() => void handleExtendGoal()}
+                    >
+                      <span>+15m</span>
+                    </Button>
+                  </Show>
                   <Button variant="ghost" size="xs" onClick={openSessionView}>
                     View session
                   </Button>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    onClick={() => t.cancelCurrentTurn()}
-                  >
-                    Stop
-                  </Button>
+                  <Show when={isLinkedSessionRunning()}>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => t.cancelCurrentTurn()}
+                    >
+                      Stop
+                    </Button>
+                  </Show>
                 </div>
               </div>
             </Show>
@@ -953,44 +1672,55 @@ export function AppWorkspaceView(props: {
                 fullscreen={props.fullscreen}
                 onExitFullscreen={props.onExitFullscreen}
                 onRequestFix={currentApp().sessionId ? handleRequestFix : undefined}
-                onRuntimeErrorChange={setFrameHasRuntimeError}
               />
 
-              {/* Fullscreen floating exit button (below z-50 modals/drawers) */}
+              {/* Fullscreen floating exit icon button — hidden by default, reveals on top-right corner hover (below z-50 modals/drawers) */}
               <Show when={props.fullscreen}>
-                <div class="pointer-events-none fixed top-3 right-3 z-[45]">
+                <div
+                  data-app-fullscreen-exit-zone
+                  class="group fixed top-0 right-0 z-[45] pt-2.5 pr-2.5 pb-2 pl-2"
+                >
                   <button
                     type="button"
                     ref={press}
                     onClick={props.onExitFullscreen}
                     aria-label="Exit full screen"
-                    class="pointer-events-auto inline-flex items-center gap-1.5 rounded-pill border border-border bg-surface-raised/95 px-3 py-1.5 text-xs font-medium text-fg shadow-floating backdrop-blur-sm hover:bg-surface-muted transition-colors cursor-pointer"
+                    data-rc-tip="Exit full screen"
+                    data-rc-tip-placement="left"
+                    data-app-fullscreen-exit
+                    class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface-raised/95 text-fg-secondary shadow-floating backdrop-blur-sm opacity-0 scale-95 transition-all duration-150 group-hover:opacity-100 group-hover:scale-100 hover:bg-surface-muted hover:text-fg focus-visible:opacity-100 focus-visible:scale-100 [@media(hover:none)]:opacity-60 cursor-pointer"
                   >
-                    <Iconify icon="iconoven:minimize" size={12} />
-                    <span>Exit full screen</span>
+                    <Iconify icon="iconoven:minimize" size={14} />
                   </button>
                 </div>
               </Show>
 
               {/* Floating clarifying question / approval card while running */}
               <Show when={pendingQuestion() || pendingApproval()}>
-                <div
-                  class={`pointer-events-none absolute inset-x-0 z-30 flex justify-center px-4 ${
-                    editOpen() || frameHasRuntimeError() ? "bottom-3" : "bottom-14"
-                  }`}
-                >
+                <div class="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex justify-center px-4">
                   <div class="pointer-events-auto w-full max-w-xl max-h-[55dvh] overflow-y-auto rounded-panel bg-background/95 shadow-floating backdrop-blur-sm p-1">
                     <Show when={pendingQuestion()?.id} keyed>
                       {(qid) => {
                         const req = cachedPendingQuestion();
                         return req ? (
-                          <QuestionPanel
-                            request={{ ...req, id: qid }}
-                            connected={hostOnline()}
-                            submitting={t.questionSubmitting()}
-                            error={t.questionError()}
-                            onSubmit={t.answerQuestion}
-                          />
+                          <div class="space-y-1.5">
+                            <Show when={isClarifyingGoal()}>
+                              <p
+                                data-app-clarifying-caption
+                                class="flex items-center gap-1.5 px-2 pt-1 text-xs font-medium text-accent"
+                              >
+                                <Iconify icon="iconoven:sparkles" size={12} class="shrink-0" />
+                                <span>Quick questions to tailor your app</span>
+                              </p>
+                            </Show>
+                            <QuestionPanel
+                              request={{ ...req, id: qid }}
+                              connected={hostOnline()}
+                              submitting={t.questionSubmitting()}
+                              error={t.questionError()}
+                              onSubmit={t.answerQuestion}
+                            />
+                          </div>
                         ) : null;
                       }}
                     </Show>
@@ -1005,76 +1735,168 @@ export function AppWorkspaceView(props: {
                   </div>
                 </div>
               </Show>
-
-              {/* Floating "Edit app" pill (hidden when fullscreen, expanded, no linked session, or runtime error banner is visible) */}
-              <Show when={!props.fullscreen && !editOpen() && !frameHasRuntimeError() && Boolean(currentApp().sessionId)}>
-                <div class="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-4">
-                  <button
-                    type="button"
-                    ref={press}
-                    onClick={() => {
-                      setEditOpen(true);
-                      requestAnimationFrame(() => editTextarea?.focus());
-                    }}
-                    class="pointer-events-auto inline-flex items-center gap-1.5 rounded-pill border border-border bg-surface-raised/95 px-3.5 py-1.5 text-xs font-medium text-fg-secondary shadow-floating backdrop-blur-sm hover:border-border-strong hover:text-fg transition-colors cursor-pointer"
-                  >
-                    <Iconify icon="iconoven:sparkles" size={12} class="text-accent shrink-0" />
-                    <span>Edit app</span>
-                  </button>
-                </div>
-              </Show>
             </div>
 
             {/* Expanded bottom Edit composer sits strictly below the frame viewport so overlays never overlap */}
             <Show when={!props.fullscreen && editOpen() && Boolean(currentApp().sessionId)}>
               <div class="shrink-0 border-t border-border bg-background px-4 py-2.5">
-                <div class="mx-auto flex w-full max-w-2xl items-end gap-2 rounded-xl border border-border-strong bg-surface px-3 py-2 focus-within:border-accent transition-colors">
-                  <textarea
-                    ref={(el) => {
-                      editTextarea = el;
-                    }}
-                    rows={1}
-                    aria-label="Ask for changes to this app"
-                    placeholder="Ask for a new feature, layout tweak, or fix..."
-                    value={editPrompt()}
-                    onInput={(e) => {
-                      setEditPrompt(e.currentTarget.value);
-                      const el = e.currentTarget;
-                      el.style.height = "auto";
-                      el.style.height = `${Math.min(120, el.scrollHeight)}px`;
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-                        e.preventDefault();
-                        void handleSendEdit();
-                      } else if (e.key === "Escape") {
-                        e.preventDefault();
-                        setEditOpen(false);
+                <div class="mx-auto flex w-full max-w-2xl flex-col gap-2 rounded-xl border border-border-strong bg-surface px-3 py-2 focus-within:border-accent transition-colors">
+                  <div class="flex items-end gap-2">
+                    <textarea
+                      ref={(el) => {
+                        editTextarea = el;
+                      }}
+                      rows={1}
+                      aria-label="Ask for changes to this app"
+                      placeholder="Ask for a new feature, layout tweak, or fix..."
+                      value={editPrompt()}
+                      onInput={(e) => {
+                        setEditPrompt(e.currentTarget.value);
+                        const el = e.currentTarget;
+                        el.style.height = "auto";
+                        el.style.height = `${Math.min(120, el.scrollHeight)}px`;
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+                          e.preventDefault();
+                          void handleSendEdit();
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          setEditOpen(false);
+                        }
+                      }}
+                      class="max-h-[120px] min-h-[1.75rem] flex-1 resize-none bg-transparent py-1 text-xs sm:text-[13px] text-fg placeholder:text-fg-muted focus:outline-none leading-relaxed"
+                    />
+                    <button
+                      type="button"
+                      ref={press}
+                      onClick={() => setEditOpen(false)}
+                      aria-label="Collapse edit bar"
+                      data-rc-tip="Hide"
+                      class="ui-icon-button h-7 w-7 shrink-0 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
+                    >
+                      <Iconify icon="iconoven:chevron-down" size={14} />
+                    </button>
+                    <Button
+                      variant="primary"
+                      size="xs"
+                      loading={sendingEdit()}
+                      disabled={!editCanSubmit()}
+                      onClick={() => void handleSendEdit()}
+                      class="rounded-lg shrink-0"
+                    >
+                      <Iconify icon="iconoven:send" size={12} />
+                      <span>Send</span>
+                    </Button>
+                  </div>
+
+                  {/* Compact time-budget pill strip for follow-up edits */}
+                  <div
+                    data-app-edit-time-budget
+                    class="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-1.5"
+                  >
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="inline-flex items-center gap-1 text-2xs text-fg-muted select-none">
+                        <Iconify icon="iconoven:timer" size={11} class="shrink-0" />
+                        <span>Time budget</span>
+                      </span>
+                      <div
+                        role="radiogroup"
+                        aria-label="Edit time budget"
+                        class="inline-flex items-center gap-0.5 rounded-lg border border-border-subtle bg-surface-subtle p-0.5"
+                      >
+                        <For each={APP_GOAL_TIME_PRESETS}>
+                          {(preset) => {
+                            const active = () => editTimePreset() === preset;
+                            return (
+                              <button
+                                type="button"
+                                ref={press}
+                                role="radio"
+                                aria-checked={active()}
+                                disabled={sendingEdit()}
+                                data-app-edit-time-preset={preset}
+                                onClick={() => selectEditPreset(preset)}
+                                class={`inline-flex h-5 items-center justify-center rounded-md border px-1.5 text-2xs transition-colors cursor-pointer select-none disabled:opacity-40 disabled:cursor-not-allowed ${
+                                  isPresetMono(preset) ? "font-mono tabular-nums" : ""
+                                } ${
+                                  active()
+                                    ? "border-accent/30 bg-accent-subtle text-accent font-medium"
+                                    : "border-transparent text-fg-secondary hover:bg-surface-muted hover:text-fg"
+                                }`}
+                              >
+                                {appGoalPresetLabel(preset)}
+                              </button>
+                            );
+                          }}
+                        </For>
+                      </div>
+
+                      <Show when={editTimePreset() === "custom"}>
+                        <input
+                          ref={(el) => {
+                            editCustomInput = el;
+                          }}
+                          type="text"
+                          spellcheck={false}
+                          autocomplete="off"
+                          aria-label="Custom edit duration"
+                          aria-invalid={editShowCustomError() ? "true" : undefined}
+                          placeholder="e.g. 20m, 45m"
+                          value={editCustomDuration()}
+                          disabled={sendingEdit()}
+                          data-app-edit-custom-duration
+                          onInput={(e) => {
+                            setEditCustomDuration(e.currentTarget.value);
+                            if (!editCustomTouched() && e.currentTarget.value.trim().length > 0) {
+                              setEditCustomTouched(true);
+                            }
+                          }}
+                          onBlur={() => setEditCustomTouched(true)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.isComposing) {
+                              e.preventDefault();
+                              void handleSendEdit();
+                            }
+                          }}
+                          class="h-6 w-28 rounded-md border border-border bg-surface px-2 font-mono text-2xs text-fg placeholder:font-sans placeholder:text-fg-muted focus:border-accent focus:outline-none"
+                        />
+                      </Show>
+                    </div>
+
+                    <Show
+                      when={editShowCustomError()}
+                      fallback={
+                        <Show
+                          when={editTimePreset() === "custom" && Boolean(editCustomValidLabel())}
+                          fallback={
+                            <span
+                              data-app-edit-time-hint
+                              class="text-2xs text-fg-muted hidden sm:inline truncate"
+                            >
+                              {appGoalPresetHint(editTimePreset())}
+                            </span>
+                          }
+                        >
+                          <span
+                            data-app-edit-duration-valid
+                            class="inline-flex items-center gap-1 font-mono text-2xs text-accent tabular-nums"
+                          >
+                            <Iconify icon="iconoven:check" size={11} class="shrink-0" />
+                            <span>{editCustomValidLabel()}</span>
+                          </span>
+                        </Show>
                       }
-                    }}
-                    class="max-h-[120px] min-h-[1.75rem] flex-1 resize-none bg-transparent py-1 text-xs sm:text-[13px] text-fg placeholder:text-fg-muted focus:outline-none leading-relaxed"
-                  />
-                  <button
-                    type="button"
-                    ref={press}
-                    onClick={() => setEditOpen(false)}
-                    aria-label="Collapse edit bar"
-                    data-rc-tip="Hide"
-                    class="ui-icon-button h-7 w-7 shrink-0 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg"
-                  >
-                    <Iconify icon="iconoven:chevron-down" size={14} />
-                  </button>
-                  <Button
-                    variant="primary"
-                    size="xs"
-                    loading={sendingEdit()}
-                    disabled={!editPrompt().trim() || !hostOnline()}
-                    onClick={() => void handleSendEdit()}
-                    class="rounded-lg shrink-0"
-                  >
-                    <Iconify icon="iconoven:send" size={12} />
-                    <span>Send</span>
-                  </Button>
+                    >
+                      <span
+                        role="alert"
+                        data-app-edit-duration-error
+                        class="text-2xs text-danger"
+                      >
+                        {editCustomErrorText()}
+                      </span>
+                    </Show>
+                  </div>
                 </div>
               </div>
             </Show>

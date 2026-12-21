@@ -410,7 +410,7 @@ if (p.pong !== "hello") throw new Error("ping failed");
 	}
 
 	// LintFrontend via bridge against mock gateway.
-	lintRes, err := bridge.LintFrontend(ctx, "console.log('ok');", nil)
+	lintRes, err := bridge.LintFrontend(ctx, tools.AppFrontendLintOptions{Test: "console.log('ok');"})
 	if err != nil {
 		t.Fatalf("LintFrontend error: %v", err)
 	}

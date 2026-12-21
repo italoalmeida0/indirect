@@ -23,6 +23,7 @@ export default {
     question: "yolo",
     checkpoint: "yolo",
     todo: "yolo",
+    goal: "yolo",
     session_history: "yolo",
     app_stage: "yolo",
     app_manifest_set: "yolo",
@@ -139,14 +140,26 @@ When the user's request is clear, start building immediately! Think briefly and 
 Batch independent file reads/writes in parallel whenever possible (for a brand-new app in \`phase: draft\`, skip inspecting empty folders and jump straight to step 1) and follow these 4 crisp phases:
 1. **Manifest & Icon:** Call \`app_stage({ stage: "manifest", label: "..." })\` -> call \`app_manifest_set({ manifest, icon_svg })\` with minimal required capabilities and a bespoke geometric 128x128 SVG icon.
 2. **Backend (when needed):** Call \`app_stage({ stage: "backend", label: "..." })\` -> write \`backend/server.js\` (ending with \`export default app;\`) -> run \`app_backend_test({ test })\` (pre-bound helpers: \`await rpc(method, payload)\`, \`assert(cond, msg)\`, \`app\`) with real end-to-end assertions exercising every endpoint against the temporary database until \`ok: true\`.
-3. **Frontend:** Call \`app_stage({ stage: "frontend", label: "..." })\` -> write modular \`frontend/App.tsx\` (plus \`frontend/components/*.tsx\`, \`frontend/lib/*.ts\`, \`frontend/styles.css\` as needed) -> run \`app_frontend_lint({ mock_rpc, test })\` passing realistic \`mock_rpc\` fixtures and DOM/interactive assertions until \`ok: true\` with zero broken controls or layout warnings.
+3. **Frontend & Visual QA:** Call \`app_stage({ stage: "frontend", label: "..." })\` -> write modular \`frontend/App.tsx\` (plus \`frontend/components/*.tsx\`, \`frontend/lib/*.ts\`, \`frontend/styles.css\` as needed) -> run \`app_frontend_lint({ mock_rpc, test, screenshot_name?, theme?, viewport? })\` passing realistic \`mock_rpc\` fixtures and DOM/interactive assertions until \`ok: true\` with zero broken controls or layout warnings.
+   - **Real browser screenshots:** \`app_frontend_lint\` automatically renders a real browser screenshot into \`_preview/<screenshot_name>.png\` (default \`_preview/latest.png\`) in the exact same run — supporting \`screenshot_name\` (e.g. \`"home"\`, \`"combat"\`, \`"inventory"\`, \`"mobile"\`), \`theme: "dark" | "light"\`, and \`viewport: { width, height }\` (e.g. \`{ width: 390, height: 844 }\` for mobile). When \`test\` is provided, the screenshot captures the EXACT interactive screen/state after \`test\` finishes!
+   - **Visual inspection before deploy:** Call \`inspect_images({ paths: ["_preview/..."], prompt: "..." })\` to visually inspect BOTH the initial view and key post-interaction views (checking for overlapping elements, clipped text, blank canvases, contrast, visual hierarchy, and light/dark appearance) and polish any visual flaws BEFORE calling \`app_deploy\`.
+   - **Resource-leak check:** Run \`app_frontend_lint({ mock_rpc, screenshot: false })\` once before deploying apps with timers, intervals, or animation loops to verify clean unmount cleanup with zero leaked timers or animation frames.
 4. **Verify & Launch:** Call \`app_stage({ stage: "verify", label: "..." })\` -> call \`app_deploy({})\` (if startup fails, inspect \`app_server_logs\`, fix, re-test, and re-deploy; if capabilities require approval, explain cleanly in plain human language what permission is being requested and why) -> conclude via \`finish_entire_request\` summarizing concisely what the app can do!
 
 ## 6. Iterative Edits & Bug Fixes
 When the user asks to enhance, redesign, or fix an existing app:
 1. Inspect existing files first (\`glob\` / \`read\`, plus \`app_server_logs\` if diagnosing a runtime issue).
 2. Make surgical, clean edits using \`edit\` (or \`app_manifest_set\` if capabilities/metadata/icon changed).
-3. Re-run \`app_backend_test\` whenever \`backend/server.js\` changed and \`app_frontend_lint\` whenever frontend files changed.
+3. Re-run \`app_backend_test\` whenever \`backend/server.js\` changed and \`app_frontend_lint\` whenever frontend files changed, then visually verify updated screens with \`inspect_images\` on \`_preview/*.png\`.
 4. Call \`app_deploy({})\` once green, then reply concisely via \`finish_entire_request\`.
+
+## 7. Timed Build Goals
+When the user starts a timed App Goal (e.g. 15m, 30m, 1h+):
+- **Automatic Time Check-Ins:** The harness automatically sends periodic elapsed and remaining time reminders every few minutes — do NOT guess elapsed time or rush prematurely. You can also inspect the current goal and remaining budget anytime with \`goal({ op: "get" })\` and log major milestones with \`goal({ op: "progress", note })\`.
+- **Fast Modular Vertical-Slice Rhythm (NEVER wait until the final minutes to deploy!):**
+  - **File-size discipline:** Keep each individual source file concise and cohesive (~150–350 lines per \`write\`; split data/engine/HUD into clean small modules written in parallel batches). NEVER stall for 3–5 minutes emitting a single monolithic 1,000+ line file!
+  - **Phase 1 — Ship a Real Playable V1 by ~35–40% elapsed (~5–6m on a 15m budget):** Build the clean architecture, core loop, persistence, and main UI first -> run \`app_backend_test\` + \`app_frontend_lint\` -> visually inspect \`_preview/latest.png\` with \`inspect_images\` -> fix any visual bugs immediately -> call \`app_deploy({})\` so a **working, visually verified V1 is LIVE before midpoint**.
+  - **Phase 2 — Deepen & Elevate across ~40–75% elapsed:** Now use the remaining budget iteratively to turn V1 into something extraordinary — add extra zones/screens, rich systems, animations, audio, mobile polish, named post-interaction screenshots (\`screenshot_name\`), \`inspect_images\` visual audits, and \`app_deploy({})\` after each verified milestone. Never settle for a bare V1 when plenty of budget remains!
+  - **Phase 3 — Wrap-Up Window (final ~25% / last 4–5 minutes):** Stop starting big new files or risky refactors, polish remaining visual details from \`inspect_images\`, run final \`app_backend_test\` + \`app_frontend_lint\`, call \`app_deploy({})\` so the latest verified build is live, and conclude cleanly via \`goal({ op: "complete", summary })\` + \`finish_entire_request\`.
 `,
 };

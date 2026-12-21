@@ -1008,6 +1008,156 @@ export default function Main() {
     expect(res.output).toContain("render: ok");
     expect(res.output).toContain("test: ok");
   }, 60_000);
+
+  test("POST /api/indirect-code/apps/lint captures PNG screenshot by default, supports theme/viewport, captures post-test state, and runs unmount leak audit when screenshot: false", async () => {
+    if (!obscuraReady) return;
+    const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const interactiveApp: Record<string, string> = {
+      "frontend/App.tsx": `import { useEffect, useRef, useState } from "react";
+import { AppShell } from "indirect/app";
+
+export default function App() {
+  const [nav, setNav] = useState("home");
+  const [scene, setScene] = useState("red");
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const c = canvasRef.current;
+    if (!c) return;
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = scene === "red" ? "#cc2222" : "#2244dd";
+    ctx.fillRect(0, 0, c.width, c.height);
+  }, [scene]);
+
+  return (
+    <AppShell
+      title="Visual Demo"
+      nav={[
+        { id: "home", label: "Home" },
+        { id: "other", label: "Other" },
+      ]}
+      activeNav={nav}
+      onNavChange={setNav}
+    >
+      {nav === "home" ? (
+        <div id="scene-panel" data-scene={scene} style={{ padding: 16 }}>
+          <button id="switch-scene" onClick={() => setScene("blue")}>Switch Scene</button>
+          <canvas ref={canvasRef} width={320} height={180} style={{ display: "block", marginTop: 12 }} />
+        </div>
+      ) : (
+        <div id="other-tab">Other Tab View</div>
+      )}
+    </AppShell>
+  );
+}
+`,
+    };
+
+    // 1. Default (screenshot: true, dark theme): returns valid PNG + dimensions, stays on initial screen.
+    const defaultRes = await postApps(
+      "/api/indirect-code/apps/lint",
+      { appId: "visual-demo", files: interactiveApp },
+      daemonAToken,
+    );
+    expect(defaultRes.status).toBe(200);
+    const defaultOut = (await defaultRes.json()) as any;
+    expect(defaultOut.ok).toBe(true);
+    expect(defaultOut.errors).toEqual([]);
+    expect(defaultOut.theme).toBe("dark");
+    expect(typeof defaultOut.screenshotBase64).toBe("string");
+    expect(defaultOut.screenshotBase64.length).toBeGreaterThan(200);
+    const defaultPng = Buffer.from(defaultOut.screenshotBase64, "base64");
+    expect(defaultPng.subarray(0, 8).equals(pngMagic)).toBe(true);
+    expect(defaultOut.screenshotWidth).toBeGreaterThanOrEqual(320);
+    expect(defaultOut.screenshotHeight).toBeGreaterThanOrEqual(320);
+
+    // 2. Post-test interactive state capture + light theme + explicit mobile viewport.
+    //    Also confirms blind .app-nav-item clicking did NOT switch away from the test's interactive screen!
+    const testRes = await postApps(
+      "/api/indirect-code/apps/lint",
+      {
+        appId: "visual-demo",
+        files: interactiveApp,
+        theme: "light",
+        viewport: { width: 390, height: 844 },
+        test: `export async function test() {
+  assert(document.documentElement.getAttribute("data-theme") === "light", "expected light theme");
+  const root = document.getElementById("app-root");
+  assert(root, "missing #app-root");
+  const cs = getComputedStyle(root);
+  assert(cs.width === "390px", "expected width 390px, got " + cs.width);
+  assert(cs.height === "844px", "expected height 844px, got " + cs.height);
+  const btn = document.getElementById("switch-scene");
+  assert(btn, "missing switch-scene button");
+  btn.click();
+  await new Promise((r) => setTimeout(r, 40));
+  const panel = document.getElementById("scene-panel");
+  assert(panel && panel.getAttribute("data-scene") === "blue", "expected scene to switch to blue");
+}`,
+      },
+      daemonAToken,
+    );
+    expect(testRes.status).toBe(200);
+    const testOut = (await testRes.json()) as any;
+    expect(testOut.errors).toEqual([]);
+    expect(testOut.ok).toBe(true);
+    expect(testOut.theme).toBe("light");
+    expect(testOut.output).toContain("test: ok");
+    expect(typeof testOut.screenshotBase64).toBe("string");
+    const testPng = Buffer.from(testOut.screenshotBase64, "base64");
+    expect(testPng.subarray(0, 8).equals(pngMagic)).toBe(true);
+    // Light theme + mobile viewport + blue canvas must visibly differ from initial dark screenshot.
+    expect(testPng.equals(defaultPng)).toBe(false);
+
+    // 3. Out-of-range viewport clamps cleanly to [320..1920] x [320..1440].
+    const clampRes = await postApps(
+      "/api/indirect-code/apps/lint",
+      {
+        appId: "visual-clamp",
+        files: { "frontend/App.tsx": `export default function App() { return <div>Clamp</div>; }` },
+        viewport: { width: 120, height: 9999 },
+        test: `export function test() {
+  const cs = getComputedStyle(document.getElementById("app-root")!);
+  assert(cs.width === "320px", "expected clamped width 320px, got " + cs.width);
+  assert(cs.height === "1440px", "expected clamped height 1440px, got " + cs.height);
+}`,
+      },
+      daemonAToken,
+    );
+    expect(clampRes.status).toBe(200);
+    const clampOut = (await clampRes.json()) as any;
+    expect(clampOut.errors).toEqual([]);
+    expect(clampOut.ok).toBe(true);
+
+    // 4. screenshot: false omits screenshotBase64 and runs unmount resource-leak audit!
+    const leakRes = await postApps(
+      "/api/indirect-code/apps/lint",
+      {
+        appId: "leak-audit",
+        screenshot: false,
+        files: {
+          "frontend/App.tsx": `import { useEffect, useState } from "react";
+export default function App() {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    setInterval(() => setN((v) => v + 1), 1000);
+  }, []);
+  return <div>Tick {n}</div>;
+}`,
+        },
+      },
+      daemonAToken,
+    );
+    expect(leakRes.status).toBe(200);
+    const leakOut = (await leakRes.json()) as any;
+    expect(leakOut.ok).toBe(true);
+    expect(leakOut.screenshotBase64).toBeUndefined();
+    expect(leakOut.screenshotWidth).toBeUndefined();
+    expect(leakOut.screenshotHeight).toBeUndefined();
+    expect(Array.isArray(leakOut.warnings)).toBe(true);
+    expect(leakOut.warnings.some((w: string) => w.includes("resource leak after unmount"))).toBe(true);
+  }, 90_000);
 });
 
 /* ---------------- 5. Relay app_push_notify Web Push + tab fan-out ---------------- */

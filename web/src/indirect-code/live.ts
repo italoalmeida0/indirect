@@ -92,44 +92,146 @@ export function stripLeadingSystemPrompt(text: string): string {
   return cur;
 }
 
+/** O(1) zero-allocation check for non-whitespace content (stops at first non-whitespace char). */
+export function hasNonWhitespace(s?: string | null): boolean {
+  if (!s) return false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c > 32) {
+      if (c < 0x00a0) return true;
+      if (!/\s/.test(s[i]!)) return true;
+    } else if (c !== 32 && (c < 9 || c > 13)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** True when a tool_result payload is a daemon checkpoint-gate refusal meant solely for the model. */
 export function isCheckpointGateToolResult(text?: string | null): boolean {
-  if (!text) return false;
+  if (!text || text.length >= 1024 || !text.includes("Blocked: a progress checkpoint")) return false;
   const stripped = text.replace(/^<tool_result\b[^>]*>/i, "").replace(/<\/tool_result>\s*$/i, "").trim();
   return stripped.startsWith(CHECKPOINT_GATE_BLOCK_PREFIX);
 }
 
+interface ContinueNudgeOutEntry {
+  blockedFlags: boolean[];
+  out: ChatMessage | null;
+}
+
+interface ContinueNudgeMeta {
+  isNudge: boolean;
+  ownBlockedIds: string[];
+  toolIds: string[];
+  outEntry: ContinueNudgeOutEntry | null;
+}
+
+const continueNudgeMetaCache = new WeakMap<ChatMessage, ContinueNudgeMeta>();
+
+function getContinueNudgeMeta(m: ChatMessage): ContinueNudgeMeta {
+  const cached = continueNudgeMetaCache.get(m);
+  if (cached) return cached;
+  let ownBlockedIds: string[] | null = null;
+  let toolIds: string[] | null = null;
+  let userText = "";
+  const isUser = m.role === "user";
+  for (let i = 0; i < m.blocks.length; i++) {
+    const b = m.blocks[i]!;
+    if (isUser && b.type === "text" && b.text) {
+      userText += b.text;
+    } else if (b.type === "tool_result") {
+      if (b.toolId) {
+        if (!toolIds) toolIds = [b.toolId];
+        else if (!toolIds.includes(b.toolId)) toolIds.push(b.toolId);
+        if (isCheckpointGateToolResult(b.toolResult)) {
+          if (!ownBlockedIds) ownBlockedIds = [b.toolId];
+          else if (!ownBlockedIds.includes(b.toolId)) ownBlockedIds.push(b.toolId);
+        }
+      }
+    } else if (b.type === "tool_call" && b.toolId) {
+      if (!toolIds) toolIds = [b.toolId];
+      else if (!toolIds.includes(b.toolId)) toolIds.push(b.toolId);
+    }
+  }
+  const meta: ContinueNudgeMeta = {
+    isNudge: isUser ? isSyntheticNudge(userText) : false,
+    ownBlockedIds: ownBlockedIds ?? EMPTY_STRINGS,
+    toolIds: toolIds ?? EMPTY_STRINGS,
+    outEntry: null,
+  };
+  continueNudgeMetaCache.set(m, meta);
+  return meta;
+}
+
+const EMPTY_STRINGS: string[] = [];
+
 export function withoutContinueNudges(messages: ChatMessage[]): ChatMessage[] {
-  const blockedCallIds = new Set<string>();
-  for (const m of messages) {
-    for (const b of m.blocks) {
-      if (b.type === "tool_result" && b.toolId && isCheckpointGateToolResult(b.toolResult)) {
-        blockedCallIds.add(b.toolId);
+  if (messages.length === 0) return [];
+  const metas = new Array<ContinueNudgeMeta>(messages.length);
+  let blockedCallIds: Set<string> | null = null;
+  for (let i = 0; i < messages.length; i++) {
+    const meta = getContinueNudgeMeta(messages[i]!);
+    metas[i] = meta;
+    if (meta.ownBlockedIds.length > 0) {
+      if (!blockedCallIds) blockedCallIds = new Set<string>();
+      for (let j = 0; j < meta.ownBlockedIds.length; j++) {
+        blockedCallIds.add(meta.ownBlockedIds[j]!);
       }
     }
   }
-  return messages
-    .filter((m) => {
-      if (m.role !== "user") return true;
-      const text = m.blocks
-        .filter((b) => b.type === "text")
-        .map((b) => b.text ?? "")
-        .join("");
-      return !isSyntheticNudge(text);
-    })
-    .map((m) => {
-      if (blockedCallIds.size === 0) return m;
+
+  const out: ChatMessage[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!;
+    const meta = metas[i]!;
+    if (meta.isNudge) continue;
+    if (!blockedCallIds || meta.toolIds.length === 0) {
+      if (m.blocks.length > 0 || m.streaming) out.push(m);
+      continue;
+    }
+    const cachedOut = meta.outEntry;
+    if (cachedOut) {
+      let valid = true;
+      for (let k = 0; k < meta.toolIds.length; k++) {
+        if (blockedCallIds.has(meta.toolIds[k]!) !== cachedOut.blockedFlags[k]) {
+          valid = false;
+          break;
+        }
+      }
+      if (valid) {
+        if (cachedOut.out) out.push(cachedOut.out);
+        continue;
+      }
+    }
+    const blockedFlags = new Array<boolean>(meta.toolIds.length);
+    let anyBlocked = false;
+    for (let k = 0; k < meta.toolIds.length; k++) {
+      const blocked = blockedCallIds.has(meta.toolIds[k]!);
+      blockedFlags[k] = blocked;
+      if (blocked) anyBlocked = true;
+    }
+    let resolved: ChatMessage | null;
+    if (!anyBlocked) {
+      resolved = m.blocks.length > 0 || m.streaming ? m : null;
+    } else {
       const nextBlocks = m.blocks.filter(
         (b) =>
           !(
             (b.type === "tool_call" || b.type === "tool_result") &&
             b.toolId &&
-            blockedCallIds.has(b.toolId)
+            blockedCallIds!.has(b.toolId)
           ),
       );
-      return nextBlocks.length === m.blocks.length ? m : { ...m, blocks: nextBlocks };
-    })
-    .filter((m) => m.blocks.length > 0 || m.streaming);
+      if (nextBlocks.length === m.blocks.length) {
+        resolved = m.blocks.length > 0 || m.streaming ? m : null;
+      } else {
+        resolved = nextBlocks.length > 0 || m.streaming ? { ...m, blocks: nextBlocks } : null;
+      }
+    }
+    meta.outEntry = { blockedFlags, out: resolved };
+    if (resolved) out.push(resolved);
+  }
+  return out;
 }
 interface TodoActivityPassthroughEntry {
   kind: "passthrough";

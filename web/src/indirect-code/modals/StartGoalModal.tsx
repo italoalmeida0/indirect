@@ -59,6 +59,17 @@ function formatCustomDeadlineHint(deadlineAt: number, nowMs: number): string {
   return formatted ? `Until ${formatted}` : "";
 }
 
+const APP_BUILDER_GOAL_PRESETS = [
+  { id: "none", label: "No limit", mono: false },
+  { id: "15m", label: "15m", mono: true },
+  { id: "30m", label: "30m", mono: true },
+  { id: "1h", label: "1h", mono: true },
+  { id: "2h", label: "2h", mono: true },
+  { id: "custom", label: "Custom", mono: false },
+] as const;
+
+type ModalTimePresetId = GoalTimePresetId | "15m";
+
 const AUTONOMOUS_PILLARS = [
   { icon: "iconoven:compass", label: "Refines criteria" },
   { icon: "iconoven:refresh", label: "Self-corrects" },
@@ -78,9 +89,13 @@ export function StartGoalModal() {
 
   // Signals & helpers declared strictly ABOVE createMemo (Solid TDZ discipline).
   const open = () => Boolean(goalCtx?.startModalOpen());
+  const isAppBuilderSession = () => s.activeSession?.()?.kind === "app_builder";
+  const timePresets = () => (isAppBuilderSession() ? APP_BUILDER_GOAL_PRESETS : GOAL_TIME_PRESETS);
   const initialDraft = readPrefillableDraft(untrack(() => c.inputPrompt()));
   const [objective, setObjective] = createSignal(initialDraft);
-  const [timePreset, setTimePreset] = createSignal<GoalTimePresetId>("none");
+  const [timePreset, setTimePreset] = createSignal<ModalTimePresetId>(
+    untrack(() => (isAppBuilderSession() ? "15m" : "none")),
+  );
   const [customDuration, setCustomDuration] = createSignal("");
   const [customTouched, setCustomTouched] = createSignal(false);
   const [submitting, setSubmitting] = createSignal(false);
@@ -175,7 +190,7 @@ export function StartGoalModal() {
         const draft = readPrefillableDraft(c.inputPrompt());
         prefilledDraft = draft || undefined;
         setObjective(draft);
-        setTimePreset("none");
+        setTimePreset(isAppBuilderSession() ? "15m" : "none");
         setCustomDuration("");
         setCustomTouched(false);
         setSubmitting(false);
@@ -200,7 +215,7 @@ export function StartGoalModal() {
     goalCtx?.closeStartModal();
   }
 
-  function selectPreset(id: GoalTimePresetId) {
+  function selectPreset(id: ModalTimePresetId) {
     if (isBusy()) return;
     setTimePreset(id);
     if (id !== "custom") {
@@ -213,7 +228,8 @@ export function StartGoalModal() {
   }
 
   function handlePresetKeyDown(e: KeyboardEvent, idx: number) {
-    const count = GOAL_TIME_PRESETS.length;
+    const presets = timePresets();
+    const count = presets.length;
     let nextIdx = -1;
     if (e.key === "ArrowRight" || e.key === "ArrowDown") {
       nextIdx = (idx + 1) % count;
@@ -226,7 +242,7 @@ export function StartGoalModal() {
     }
     if (nextIdx < 0) return;
     e.preventDefault();
-    const target = GOAL_TIME_PRESETS[nextIdx]!;
+    const target = presets[nextIdx]!;
     selectPreset(target.id);
     const radios = presetGroupRef?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
     radios?.[nextIdx]?.focus({ preventScroll: true });
@@ -450,7 +466,7 @@ export function StartGoalModal() {
               aria-labelledby={timeLimitLabelId}
               class="grid grid-cols-3 sm:grid-cols-6 gap-1 rounded-panel border border-border-subtle bg-surface-subtle p-1"
             >
-              <For each={GOAL_TIME_PRESETS}>
+              <For each={timePresets()}>
                 {(preset, idx) => {
                   const active = () => timePreset() === preset.id;
                   return (

@@ -1906,10 +1906,11 @@ func (s *appsSupervisor) allocateAppID(name string) (string, error) {
 
 func (s *appsSupervisor) CreateApp(ctx context.Context, req appCreateRequest) (*apps.AppRecord, string, error) {
 	_ = ctx
-	name := strings.TrimSpace(req.Name)
+	name := truncateGoalText(req.Name, 78)
 	if name == "" {
 		name = "Untitled App"
 	}
+	draftDescription := truncateGoalText(req.Description, 480)
 	appID, err := s.allocateAppID(name)
 	if err != nil {
 		return nil, "", err
@@ -1939,7 +1940,7 @@ func (s *appsSupervisor) CreateApp(ctx context.Context, req appCreateRequest) (*
 		SchemaVersion: apps.CurrentManifestSchemaVersion,
 		ID:            appID,
 		Name:          name,
-		Description:   strings.TrimSpace(req.Description),
+		Description:   draftDescription,
 		Category:      normalizeIncomingAppCategory(req.Category),
 		Icon:          "icon.svg",
 		Version:       "1.0.0",

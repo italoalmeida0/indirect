@@ -274,3 +274,226 @@ func (c *stubCompactClient) Stream(_ context.Context, _ provider.Request) (<-cha
 	close(ch)
 	return ch, nil
 }
+
+func TestFormatGoalElapsed(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		ms   int64
+		want string
+	}{
+		{ms: -100, want: "0s"},
+		{ms: 0, want: "0s"},
+		{ms: 45_000, want: "45s"},
+		{ms: 3 * 60_000, want: "3m"},
+		{ms: 3*60_000 + 30_000, want: "3m30s"},
+		{ms: 15 * 60_000, want: "15m"},
+		{ms: 65 * 60_000, want: "1h5m"},
+	}
+	for _, tc := range cases {
+		if got := FormatGoalElapsed(tc.ms); got != tc.want {
+			t.Errorf("FormatGoalElapsed(%d) = %q, want %q", tc.ms, got, tc.want)
+		}
+	}
+}
+
+func TestComputeAppBuilderGoalMilestonesAcrossDurations(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	assertSchedule := func(t *testing.T, dur time.Duration, wantInterval time.Duration, wantKeys []string) []GoalMilestone {
+		t.Helper()
+		startMs := base.UnixMilli()
+		dlMs := base.Add(dur).UnixMilli()
+		ms, intervalMs := ComputeAppBuilderGoalMilestones(startMs, dlMs, dur.Milliseconds())
+		if intervalMs != wantInterval.Milliseconds() {
+			t.Fatalf("dur=%v: intervalMs=%d, want %d", dur, intervalMs, wantInterval.Milliseconds())
+		}
+		gotKeys := make([]string, len(ms))
+		for i, m := range ms {
+			gotKeys[i] = m.Key
+		}
+		if len(gotKeys) != len(wantKeys) {
+			t.Fatalf("dur=%v: milestones=%v, want %v", dur, gotKeys, wantKeys)
+		}
+		var prevFire int64
+		for i, m := range ms {
+			if m.Key != wantKeys[i] {
+				t.Fatalf("dur=%v: idx %d key=%q, want %q (all=%v)", dur, i, m.Key, wantKeys[i], gotKeys)
+			}
+			if m.FireAt <= startMs || m.FireAt >= dlMs {
+				t.Fatalf("dur=%v: milestone %q out of bounds (%d not in (%d, %d))", dur, m.Key, m.FireAt, startMs, dlMs)
+			}
+			if m.FireAt <= prevFire {
+				t.Fatalf("dur=%v: milestones not strictly monotonic at %q (%d <= %d)", dur, m.Key, m.FireAt, prevFire)
+			}
+			if m.RemainingMs != dlMs-m.FireAt {
+				t.Fatalf("dur=%v: milestone %q RemainingMs=%d, want %d", dur, m.Key, m.RemainingMs, dlMs-m.FireAt)
+			}
+			prevFire = m.FireAt
+		}
+		return ms
+	}
+
+	// 15m: 3m periodic ticks (3m, 6m, 9m) + 4m wrap-up (11m) + 2m urgent (13m) + 1m final (14m).
+	ms15 := assertSchedule(t, 15*time.Minute, 3*time.Minute, []string{
+		"tick_3m", "tick_6m", "tick_9m", "app_wrap_up", "app_final_2m", "app_final_1m",
+	})
+	// Verify phase-specific vertical-slice guidance on 15m schedule.
+	if !strings.Contains(ms15[0].Guidance, "abundant time") || !strings.Contains(ms15[0].Guidance, "every 3m") {
+		t.Fatalf("tick_3m missing <35%% guidance: %q", ms15[0].Guidance)
+	}
+	if !strings.Contains(ms15[1].Guidance, "app_frontend_lint") || !strings.Contains(ms15[1].Guidance, "inspect_images") {
+		t.Fatalf("tick_6m (40%%) should use mid-budget vertical-slice + visual inspection guidance, got: %q", ms15[1].Guidance)
+	}
+	if !ms15[3].Urgent || !strings.Contains(ms15[3].Guidance, "app_deploy") || ms15[3].RemainingMs != (4*time.Minute).Milliseconds() {
+		t.Fatalf("app_wrap_up unexpected: %+v", ms15[3])
+	}
+	if !ms15[4].Urgent || ms15[4].RemainingMs != (2*time.Minute).Milliseconds() {
+		t.Fatalf("app_final_2m unexpected: %+v", ms15[4])
+	}
+	if !ms15[5].Urgent || ms15[5].RemainingMs != time.Minute.Milliseconds() {
+		t.Fatalf("app_final_1m unexpected: %+v", ms15[5])
+	}
+
+	// 30m: 5m periodic ticks (5m, 10m, 15m, 20m) + 5m wrap-up (25m) + 2m urgent (28m) + 1m final (29m).
+	ms30 := assertSchedule(t, 30*time.Minute, 5*time.Minute, []string{
+		"tick_5m", "tick_10m", "tick_15m", "tick_20m", "app_wrap_up", "app_final_2m", "app_final_1m",
+	})
+	if ms30[4].RemainingMs != (5 * time.Minute).Milliseconds() {
+		t.Fatalf("30m app_wrap_up should fire at 5m remaining, got %dms", ms30[4].RemainingMs)
+	}
+	if ms30[5].RemainingMs != (2 * time.Minute).Milliseconds() {
+		t.Fatalf("30m app_final_2m should fire at 2m remaining, got %dms", ms30[5].RemainingMs)
+	}
+
+	// 1h: 8m periodic ticks + 15% (9m) wrap-up + 3m final + 1m final.
+	ms60 := assertSchedule(t, 60*time.Minute, 8*time.Minute, []string{
+		"tick_8m", "tick_16m", "tick_24m", "tick_32m", "tick_40m", "tick_48m", "app_wrap_up", "app_final_3m", "app_final_1m",
+	})
+	if ms60[6].RemainingMs != (9 * time.Minute).Milliseconds() {
+		t.Fatalf("1h app_wrap_up should fire at 15%% (9m) remaining, got %dms", ms60[6].RemainingMs)
+	}
+	if ms60[7].RemainingMs != (3 * time.Minute).Milliseconds() {
+		t.Fatalf("1h app_final_3m should fire at 3m remaining, got %dms", ms60[7].RemainingMs)
+	}
+
+	// Huge duration (4h): scaled interval caps total reminders well below 20.
+	ms4h, int4h := ComputeAppBuilderGoalMilestones(base.UnixMilli(), base.Add(4*time.Hour).UnixMilli(), (4 * time.Hour).Milliseconds())
+	if int4h != (20 * time.Minute).Milliseconds() {
+		t.Fatalf("4h interval=%dms, want 20m", int4h)
+	}
+	if len(ms4h) > 20 || len(ms4h) < 10 {
+		t.Fatalf("4h milestone count=%d out of reasonable non-spam range", len(ms4h))
+	}
+
+	// Short durations: 5m -> tick_3m + app_wrap_up; 2m -> app_wrap_up.
+	assertSchedule(t, 5*time.Minute, 3*time.Minute, []string{"tick_3m", "app_wrap_up"})
+	assertSchedule(t, 2*time.Minute, 3*time.Minute, []string{"app_wrap_up"})
+
+	// Verify regular work-mode ComputeGoalMilestones is 100% unchanged!
+	reg15 := ComputeGoalMilestones(base.Add(15*time.Minute).UnixMilli(), (15 * time.Minute).Milliseconds())
+	if len(reg15) != 3 || reg15[0].Key != "50%" || reg15[1].Key != "25%" || reg15[2].Key != "final2m" {
+		t.Fatalf("regular work-mode ComputeGoalMilestones drifted: %+v", reg15)
+	}
+
+	// Verify NextPendingGoalMilestone and CollectDueGoalMilestones branch on g.AppBuilder.
+	appGoal := &GoalState{
+		ID:                 "g_app",
+		Phase:              GoalPhaseActive,
+		AppBuilder:         true,
+		TotalDurationMs:    (15 * time.Minute).Milliseconds(),
+		DeadlineAt:         base.Add(15 * time.Minute).UnixMilli(),
+		PeriodicIntervalMs: (3 * time.Minute).Milliseconds(),
+	}
+	next, ok := NextPendingGoalMilestone(appGoal)
+	if !ok || next.Key != "tick_3m" {
+		t.Fatalf("expected appGoal next milestone tick_3m, got %+v (ok=%v)", next, ok)
+	}
+	due := CollectDueGoalMilestones(appGoal, base.Add(6*time.Minute).UnixMilli())
+	if len(due) != 2 || due[0].Key != "tick_3m" || due[1].Key != "tick_6m" {
+		t.Fatalf("expected due [tick_3m, tick_6m], got %+v", due)
+	}
+}
+
+func TestFormatAppBuilderGoalReminders(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	g := &GoalState{
+		ID:                 "g_app_fmt",
+		Phase:              GoalPhaseActive,
+		AppBuilder:         true,
+		Objective:          "Build a rich tactical dungeon crawler RPG",
+		CompletionCriteria: []string{"Complete turn-based combat", "Verified via app_frontend_lint and app_deploy"},
+		TotalDurationMs:    (15 * time.Minute).Milliseconds(),
+		DeadlineAt:         base.Add(15 * time.Minute).UnixMilli(),
+		PeriodicIntervalMs: (3 * time.Minute).Milliseconds(),
+	}
+
+	act := FormatAppBuilderGoalActivationReminder(g, base, "- Vibe: Dark fantasy pixel art", (3 * time.Minute).Milliseconds())
+	for _, want := range []string{
+		"15m",
+		"every 3m",
+		"Full-Budget Quality Mandate",
+		"app_backend_test",
+		"app_frontend_lint",
+		"app_deploy",
+		"Dark fantasy pixel art",
+	} {
+		if !strings.Contains(act, want) {
+			t.Fatalf("activation reminder missing %q:\n%s", want, act)
+		}
+	}
+	lowerAct := strings.ToLower(act)
+	for _, forbidden := range []string{"subagent", "swarm"} {
+		if strings.Contains(lowerAct, forbidden) {
+			t.Fatalf("App Builder activation reminder must NOT mention %q:\n%s", forbidden, act)
+		}
+	}
+
+	msList, _ := ComputeAppBuilderGoalMilestones(base.UnixMilli(), g.DeadlineAt, g.TotalDurationMs)
+	// Milestone check at 6m elapsed (40% used, 9m remaining).
+	tickRem := FormatAppBuilderGoalMilestoneReminder(g, msList[1], base.Add(6*time.Minute))
+	for _, want := range []string{
+		"tick_6m",
+		"Elapsed: 6m / 15m (40% used)",
+		"Remaining: 9m",
+		"Next automatic time check in ~3m",
+		"Build a rich tactical dungeon crawler RPG",
+	} {
+		if !strings.Contains(tickRem, want) {
+			t.Fatalf("milestone reminder missing %q:\n%s", want, tickRem)
+		}
+	}
+	lowerTick := strings.ToLower(tickRem)
+	for _, forbidden := range []string{"subagent", "swarm"} {
+		if strings.Contains(lowerTick, forbidden) {
+			t.Fatalf("App Builder milestone reminder must NOT mention %q:\n%s", forbidden, tickRem)
+		}
+	}
+
+	// Wrap-up reminder at 13m elapsed (2m remaining) omits next automatic check.
+	wrapRem := FormatAppBuilderGoalMilestoneReminder(g, msList[4], base.Add(13*time.Minute))
+	if strings.Contains(wrapRem, "Next automatic time check") {
+		t.Fatalf("wrap-up milestone should not promise another periodic check:\n%s", wrapRem)
+	}
+	if !strings.Contains(wrapRem, "Elapsed: 13m / 15m (86% used)") || !strings.Contains(wrapRem, "app_deploy") {
+		t.Fatalf("wrap-up reminder missing expected details:\n%s", wrapRem)
+	}
+
+	// Wrap-up directive and updated reminder also omit subagent/Swarm text.
+	wrapDir := FormatAppBuilderGoalWrapUpDirective(g, base.Add(15*time.Minute))
+	if strings.Contains(strings.ToLower(wrapDir), "subagent") || strings.Contains(strings.ToLower(wrapDir), "swarm") {
+		t.Fatalf("App Builder wrap-up directive must not mention subagents/Swarm:\n%s", wrapDir)
+	}
+	updRem := FormatGoalUpdatedReminder(g, base.Add(4*time.Minute), "Add boss rush mode")
+	if strings.Contains(strings.ToLower(updRem), "subagent") || strings.Contains(strings.ToLower(updRem), "swarm") {
+		t.Fatalf("App Builder updated reminder must not mention subagents/Swarm:\n%s", updRem)
+	}
+	// Regular work-mode updated reminder keeps original Swarm/subagent wording untouched.
+	regG := g.Clone()
+	regG.AppBuilder = false
+	regUpd := FormatGoalUpdatedReminder(regG, base.Add(4*time.Minute), "Add tests")
+	if !strings.Contains(regUpd, "subagents/Swarm workers") {
+		t.Fatalf("regular work-mode updated reminder drifted:\n%s", regUpd)
+	}
+}

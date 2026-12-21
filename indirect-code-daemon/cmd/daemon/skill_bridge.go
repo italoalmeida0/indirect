@@ -631,9 +631,31 @@ func (w *turnBridge) effectiveRegistry() core.Registry {
 		delete(reg, "goal")
 	}
 
+	// Forced deadline wrap-up on App Builder sessions: deterministically lock
+	// the tool surface to `app_deploy` + `finish_entire_request` (plus
+	// `app_server_logs` for diagnosing a deploy error) so the model cannot
+	// keep writing/editing/linting for minutes past the hard deadline.
+	isAppBuilderWrapUp := w.snap.goalWrapUp && isAppBuilderSession(w.snap.sessionKind)
+	if isAppBuilderWrapUp {
+		for toolName := range reg {
+			switch toolName {
+			case "app_deploy", "finish_entire_request", "app_server_logs":
+			default:
+				delete(reg, toolName)
+			}
+		}
+	}
+
 	catalogHardDenied := func(toolName string) bool {
 		if toolName == "goal" && (!w.snap.goalActive || w.snap.goalWrapUp || isChildSessionKind(w.snap.sessionKind)) {
 			return true
+		}
+		if isAppBuilderWrapUp {
+			switch toolName {
+			case "app_deploy", "finish_entire_request", "app_server_logs":
+			default:
+				return true
+			}
 		}
 		return mcpHardDenied(toolName)
 	}

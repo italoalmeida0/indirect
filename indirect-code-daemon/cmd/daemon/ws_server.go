@@ -2747,6 +2747,7 @@ func (s *wsServer) onGoalWSCommand(cmdType string, raw []byte) {
 		TimeSpec        string          `json:"timeSpec"`
 		Time            string          `json:"time"`
 		ClearDeadline   bool            `json:"clearDeadline"`
+		Replace         bool            `json:"replace,omitempty"`
 		DeadlineAt      int64           `json:"deadlineAt"`
 		TotalDurationMs int64           `json:"totalDurationMs"`
 		AttachmentIDs   []string        `json:"attachmentIds"`
@@ -2795,6 +2796,7 @@ func (s *wsServer) onGoalWSCommand(cmdType string, raw []byte) {
 		TimeSpec:        timeSpec,
 		HasTimeSpec:     timeSpec != "",
 		ClearDeadline:   req.ClearDeadline,
+		Replace:         req.Replace,
 		DeadlineAt:      req.DeadlineAt,
 		TotalDurationMs: req.TotalDurationMs,
 		AttachmentIDs:   req.AttachmentIDs,

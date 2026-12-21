@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -62,6 +63,31 @@ Decision discipline:
    - "wait": Active background tasks or Swarm workers are still running and the agent intentionally parked to wait for them.
 6. Always conclude by calling submit_goal_verdict.`
 
+const appBuilderGoalJudgeSystemPrompt = `You are an independent, fair, read-only Goal Judge for App Studio Personal Apps.
+Your job is to evaluate whether the App Builder has genuinely delivered, tested, polished, and deployed the personal app matching the user's Goal Objective, Completion Criteria, and allocated Time Budget.
+
+Tools available:
+- Read-only app workspace inspection: read, glob, search, inspect (use them to inspect actual app source files like frontend/App.tsx, frontend/components/*, frontend/styles.css, backend/server.js, manifest.json!).
+- Read-only visual screenshot inspection: inspect_images (use it on rendered app screenshots under _preview/*.png when present to judge real visual layout, canvas graphics, contrast, overlaps, clipping, and overall polish! If the current model does not support vision and inspect_images returns an error, fall back cleanly to source-code inspection without failing).
+- Verdict submission: submit_goal_verdict (required to finish your evaluation).
+
+Decision discipline:
+1. Deployment gate (MANDATORY):
+   If the app has NOT been deployed cleanly with the latest source edits (app_deploy not run or stale after edits), ALWAYS return verdict="continue" telling the builder to verify with app_backend_test (if backend exists) and app_frontend_lint, then call app_deploy.
+2. Visual verification:
+   When _preview/*.png screenshots exist in the app workspace, inspect them via inspect_images({ paths: ["_preview/..."], prompt: "..." }) to catch real layout bugs, clipped text, blank canvases, low contrast, or visual rough edges. If no preview screenshots exist yet and ample time remains (or visual quality is central to the app), ask the builder to capture and visually inspect screenshots via app_frontend_lint + inspect_images before calling complete.
+3. Full-Budget Craft Audit (Anti-Premature-Finish):
+   When a timed build still has substantial unused budget (< 65% elapsed and >= 3m remaining), DO NOT rubber-stamp a minimal, first-pass, or bare-bones prototype just because it compiles and renders. Inspect the actual source files (and _preview/*.png screenshots when available) to check real functional depth, interactive completeness, visual craft, responsiveness, persistence/edge cases, and interactive app_frontend_lint test coverage. Return verdict="continue" with a crisp prioritized upgrade checklist whenever high-impact depth or polish improvements remain.
+4. Wrap-up pragmatism:
+   Once the build is in the late wrap-up window (>= 80% elapsed or <= 3m remaining) and the app is verified and deployed cleanly, prefer verdict="complete" instead of triggering risky late refactors unless a critical requirement or broken flow is still missing.
+5. Cross-round memory & fairness:
+   Read Prior Judge Rounds carefully so you recognize improvements already landed and never loop endlessly on minor nitpicks.
+6. Verdict meanings:
+   - "complete": Every completion criterion is deeply satisfied, verified, and deployed cleanly (and not a premature bare-bones pass when ample budget remains).
+   - "continue": Deployment is missing, verification is incomplete, or concrete high-impact features/craft upgrades remain. Provide actionable feedback and exact missing_items.
+   - "blocked": Genuine external blocker (missing user credentials/secrets, unavailable external dependency, or explicit human decision needed).
+   - "wait": Active asynchronous work is still pending.
+7. Always conclude by calling submit_goal_verdict.`
 // submitGoalVerdictArgs is the structured tool payload captured from the Judge.
 type submitGoalVerdictArgs struct {
 	Verdict      string   `json:"verdict"`
@@ -199,7 +225,8 @@ func isGoalMutatingTool(name string) bool {
 	switch name {
 	case "write", "edit", "bash", "run_code",
 		"invoke_subagent", "send_message", "swarm", "post_message",
-		"widget_set", "widget_edit":
+		"widget_set", "widget_edit",
+		"app_manifest_set", "app_deploy", "app_backend_test", "app_frontend_lint", "app_stage":
 		return true
 	default:
 		return false
@@ -417,6 +444,38 @@ type goalJudgeInput struct {
 	Now                          time.Time
 	RedactText                   func(string) string
 	RedactToolResult             func(core.ToolResult) core.ToolResult
+	IsAppBuilder                 bool
+	ElapsedMs                    int64
+	RemainingMs                  int64
+	TotalDurationMs              int64
+	AppDeployed                  bool
+	ResolveInspectProvider       func() (provider.Client, provider.Model, string)
+}
+
+func listAppPreviewScreenshots(appDir string) []string {
+	if strings.TrimSpace(appDir) == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(filepath.Join(appDir, "_preview"))
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(strings.ToLower(name), ".png") {
+			continue
+		}
+		names = append(names, "_preview/"+name)
+	}
+	sort.Strings(names)
+	if len(names) > 16 {
+		names = names[:16]
+	}
+	return names
 }
 
 func buildGoalJudgePrompt(in goalJudgeInput) string {
@@ -503,7 +562,67 @@ func buildGoalJudgePrompt(in goalJudgeInput) string {
 		}
 	}
 
-	b.WriteString("\nEvaluate the current state strictly against the Objective and Completion Criteria, spot-checking files read-only only if needed, and call submit_goal_verdict.")
+	if in.IsAppBuilder {
+		b.WriteString("\n## App Builder Status & Time Budget\n")
+		if in.AppDeployed {
+			b.WriteString("- Live app build deployed and up-to-date with current source files: yes\n")
+		} else {
+			b.WriteString("- Live app build deployed and up-to-date with current source files: NO (either app_deploy has not succeeded yet, or source files changed after the last deploy)\n")
+		}
+		if previews := listAppPreviewScreenshots(in.CWD); len(previews) > 0 {
+			fmt.Fprintf(&b, "- Available preview screenshots (inspectable via inspect_images): %s\n", strings.Join(previews, ", "))
+		} else if strings.TrimSpace(in.CWD) != "" {
+			b.WriteString("- Available preview screenshots: (none captured yet in _preview/)\n")
+		}
+		if in.TotalDurationMs > 0 {
+			now := in.Now
+			if now.IsZero() {
+				now = time.Now()
+			}
+			elapsedMs := in.ElapsedMs
+			remMs := in.RemainingMs
+			if elapsedMs == 0 && remMs == 0 && g.HasDeadline() {
+				elapsedMs = g.ElapsedMs(now.UnixMilli())
+				remMs = g.RemainingMs(now.UnixMilli())
+			}
+			elapsedPct := int((elapsedMs * 100) / in.TotalDurationMs)
+			if elapsedPct < 0 {
+				elapsedPct = 0
+			}
+			if elapsedPct > 100 {
+				elapsedPct = 100
+			}
+			unusedPct := 100 - elapsedPct
+			totalStr := core.FormatGoalRemaining(in.TotalDurationMs)
+			elapsedStr := core.FormatGoalElapsed(elapsedMs)
+			remStr := core.FormatGoalRemaining(remMs)
+			fmt.Fprintf(&b, "- Budget: %s | Elapsed: %s (%d%% used) | Remaining: %s (%d%% unused)\n",
+				totalStr, elapsedStr, elapsedPct, remStr, unusedPct)
+
+			const threeMinMs = int64(3 * time.Minute / time.Millisecond)
+			if !in.AppDeployed {
+				b.WriteString("\n### MANDATORY DEPLOY GATE\n")
+				b.WriteString("The app is NOT cleanly deployed with the latest source edits. You MUST return verdict=\"continue\" telling the builder to verify with app_backend_test (if backend exists) and app_frontend_lint, then call app_deploy.\n")
+			} else if elapsedPct < 65 && remMs >= threeMinMs {
+				b.WriteString("\n### Full-Budget Craft Audit\n")
+				fmt.Fprintf(&b, "The user budgeted %s for this app and %s (%d%% of the budget) is still unused!\n", totalStr, remStr, unusedPct)
+				b.WriteString("Do NOT accept a shallow, first-pass, or minimal implementation just because it compiles and renders.\n")
+				b.WriteString("Inspect the actual source files (e.g. frontend/App.tsx, frontend/components/*, frontend/styles.css, backend/server.js) read-only, identify concrete high-impact areas to deepen (missing gameplay/workflow depth, richer UI polish & responsiveness, real persistence/edge cases, interactive feature completeness, deeper app_frontend_lint interactive test scenarios), and return verdict=\"continue\" with a crisp prioritized upgrade checklist unless the app is genuinely exhaustive and polished beyond all criteria.\n")
+			} else if elapsedPct >= 80 || remMs <= threeMinMs {
+				b.WriteString("\n### Wrap-Up Evaluation Guidance\n")
+				fmt.Fprintf(&b, "Only %s remains (%d%% of budget elapsed) and the app is verified and deployed cleanly. Prefer verdict=\"complete\" rather than starting risky late refactors unless a critical requirement is clearly broken or missing.\n", remStr, elapsedPct)
+			}
+		} else if !in.AppDeployed {
+			b.WriteString("\n### MANDATORY DEPLOY GATE\n")
+			b.WriteString("The app is NOT cleanly deployed with the latest source edits. Return verdict=\"continue\" telling the builder to verify with app_backend_test (if backend exists) and app_frontend_lint, then call app_deploy.\n")
+		}
+	}
+
+	if in.IsAppBuilder {
+		b.WriteString("\nInspect the app files read-only as needed, enforce deployment and budget-appropriate craft depth, and call submit_goal_verdict.")
+	} else {
+		b.WriteString("\nEvaluate the current state strictly against the Objective and Completion Criteria, spot-checking files read-only only if needed, and call submit_goal_verdict.")
+	}
 	return b.String()
 }
 
@@ -539,8 +658,15 @@ func runGoalJudge(ctx context.Context, client provider.Client, model provider.Mo
 	defer cancel()
 
 	// Build strictly read-only sandbox confined to the session workspace + RO extras.
+	// For App Builder sessions, CWD lives under <slot>/apps/<appId>/ (inside
+	// <daemonRoot>), so AllowScratch(in.CWD) exempts ONLY that single app dir
+	// from protected-daemon-path read rejections while keeping parent slot files,
+	// sibling apps, and daemon secrets strictly blocked.
 	roSandbox := tools.NewSandbox(in.CWD)
 	roSandbox.SetProjectReadOnly(true)
+	if in.IsAppBuilder && strings.TrimSpace(in.CWD) != "" {
+		roSandbox.AllowScratch(in.CWD)
+	}
 	if in.BrainDir != "" {
 		roSandbox.AllowReadOnlyExtra(in.BrainDir)
 	}
@@ -552,25 +678,51 @@ func runGoalJudge(ctx context.Context, client provider.Client, model provider.Mo
 			roSandbox.AllowReadOnlyExtra(extra)
 		}
 	}
-	roSandbox.SetInteractivePolicy(in.AccessMode, in.EffectiveRules)
-	roSandbox.SetGuardPolicies(in.SensitiveDaemonReadPolicy, in.ShellPipeToInterpreterPolicy)
+	accessMode := in.AccessMode
+	if in.IsAppBuilder && strings.TrimSpace(accessMode) == "" {
+		accessMode = "auto"
+	}
+	sensitivePol := in.SensitiveDaemonReadPolicy
+	if in.IsAppBuilder {
+		sensitivePol = "deny"
+	}
+	roSandbox.SetInteractivePolicy(accessMode, in.EffectiveRules)
+	roSandbox.SetGuardPolicies(sensitivePol, in.ShellPipeToInterpreterPolicy)
 	roSandbox.Lock()
 
 	verdictTool := &submitGoalVerdictTool{}
-	reg := core.NewRegistry(
+	judgeTools := []core.Tool{
 		&tools.ReadTool{CWD: in.CWD, Sandbox: roSandbox, BrainDir: in.BrainDir},
 		&tools.GlobTool{CWD: in.CWD, Sandbox: roSandbox},
 		&tools.SearchTool{CWD: in.CWD, Sandbox: roSandbox},
 		&tools.InspectTool{CWD: in.CWD, Sandbox: roSandbox},
 		verdictTool,
-	)
+	}
+	if in.IsAppBuilder {
+		judgeTools = append(judgeTools, &tools.InspectImagesTool{
+			Client:          client,
+			Model:           modelID,
+			ModelInfo:       model,
+			MaxTokens:       maxOutputTokens(model),
+			CWD:             in.CWD,
+			Sandbox:         roSandbox,
+			BrainDir:        in.BrainDir,
+			SessionID:       sessionID,
+			ResolveProvider: in.ResolveInspectProvider,
+		})
+	}
+	reg := core.NewRegistry(judgeTools...)
 
 	maxSteps := goalJudgeMaxSteps
 	if maxSteps < 1 {
 		maxSteps = 4
 	}
 
-	judgeAgent := core.NewAgent(client, modelID, goalJudgeSystemPrompt, reg)
+	sysPrompt := goalJudgeSystemPrompt
+	if in.IsAppBuilder {
+		sysPrompt = appBuilderGoalJudgeSystemPrompt
+	}
+	judgeAgent := core.NewAgent(client, modelID, sysPrompt, reg)
 	judgeAgent.Reasoning = judgeReasoningForModel(model)
 	judgeAgent.MaxTokens = maxOutputTokens(model)
 	judgeAgent.SessionID = sessionID
@@ -615,7 +767,8 @@ func runGoalJudge(ctx context.Context, client provider.Client, model provider.Mo
 		if call.Name == submitGoalVerdictToolName {
 			return true, "", nil
 		}
-		if !goalJudgeAllowedReadTools[call.Name] {
+		allowedRead := goalJudgeAllowedReadTools[call.Name] || (in.IsAppBuilder && call.Name == "inspect_images")
+		if !allowedRead {
 			return false, fmt.Sprintf("tool %q is not permitted in read-only Goal Judge", call.Name), nil
 		}
 		canonArgs, err := tools.CanonicalizeToolArgsForTool(call.Name, call.Arguments)
@@ -624,10 +777,11 @@ func runGoalJudge(ctx context.Context, client provider.Client, model provider.Mo
 		}
 		if in.CWD != "" {
 			ev := tools.EvaluateToolCallWithOptions(
-				call.Name, canonArgs, in.AccessMode, in.CWD, in.BrainDir, true,
+				call.Name, canonArgs, accessMode, in.CWD, in.BrainDir, true,
 				in.EffectiveRules, tools.ToolPolicyOptions{
 					ExtraReadOnlyRoots:           roSandbox.ReadOnlyExtraRoots(),
-					SensitiveDaemonReadPolicy:    in.SensitiveDaemonReadPolicy,
+					ExtraScratchRoots:            roSandbox.ScratchRoots(),
+					SensitiveDaemonReadPolicy:    sensitivePol,
 					ShellPipeToInterpreterPolicy: in.ShellPipeToInterpreterPolicy,
 				},
 			)
@@ -650,6 +804,19 @@ func runGoalJudge(ctx context.Context, client provider.Client, model provider.Mo
 			if p := extractTargetPathFromArgs(canonArgs); p != "" {
 				recordChecked(p)
 			}
+		} else if call.Name == "inspect_images" {
+			var imgArgs struct {
+				Paths []string `json:"paths"`
+				Glob  string   `json:"glob"`
+			}
+			if json.Unmarshal(canonArgs, &imgArgs) == nil {
+				for _, p := range imgArgs.Paths {
+					recordChecked(p)
+				}
+				if strings.TrimSpace(imgArgs.Glob) != "" {
+					recordChecked(imgArgs.Glob)
+				}
+			}
 		}
 		return true, "", canonArgs
 	}
@@ -665,7 +832,7 @@ func runGoalJudge(ctx context.Context, client provider.Client, model provider.Mo
 				Role: provider.RoleUser,
 				Content: []provider.Content{
 					provider.TextBlock{
-						Text: "<system-reminder>Final Goal Judge step reached: do NOT call read/glob/search/inspect anymore. Call submit_goal_verdict immediately with your verdict based on the evidence gathered.</system-reminder>",
+						Text: "<system-reminder>Final Goal Judge step reached: do NOT call read/glob/search/inspect/inspect_images anymore. Call submit_goal_verdict immediately with your verdict based on the evidence gathered.</system-reminder>",
 					},
 				},
 			}
@@ -716,6 +883,17 @@ func runGoalJudge(ctx context.Context, client provider.Client, model provider.Mo
 	checkedMu.Lock()
 	mergedChecked := append([]string(nil), checkedFiles...)
 	checkedMu.Unlock()
+
+	// Mechanical deploy gate for App Builder goals (timed or untimed): never approve
+	// completion if the latest app files have not been cleanly deployed.
+	if in.IsAppBuilder && !in.AppDeployed && captured.Verdict == "complete" {
+		baseRec.Verdict = "continue"
+		baseRec.Reason = "App has not been deployed cleanly after the latest edits; verification and app_deploy are required before completion."
+		baseRec.Feedback = "Run app_backend_test (if backend exists) and app_frontend_lint with interactive assertions, then call app_deploy to publish and verify the live build before calling finish_entire_request."
+		baseRec.MissingItems = []string{"Verify app with app_backend_test / app_frontend_lint and call app_deploy cleanly"}
+		baseRec.CheckedFiles = mergedChecked
+		return baseRec, nil
+	}
 
 	baseRec.Verdict = captured.Verdict
 	baseRec.Reason = redactStr(captured.Reason)

@@ -11,6 +11,7 @@ import {
 } from "./generative-ui/dsl";
 import { ComposerCtx, HostCtx, SessionCtx, UICtx } from "../ctx";
 import { EFFORT_SPECS } from "../utils/effortSpec";
+import { hasNonWhitespace } from "../live";
 import type { LocalFileLinkRef } from "../utils/swarmTools";
 
 /**
@@ -153,7 +154,7 @@ export function StreamingMarkdown(props: {
     <For each={state.segs}>
       {(seg) =>
         seg.kind === "md" ? (
-          <Show when={seg.text.trim()}>
+          <Show when={hasNonWhitespace(seg.text)}>
             <TarnavMarkdown embedded streaming={props.streaming} active={props.active} class={props.class} noNestedScroll={props.noNestedScroll} sessionId={props.sessionId} onOpenLocalFile={props.onOpenLocalFile}>
               {seg.text}
             </TarnavMarkdown>

@@ -52,9 +52,36 @@ test("host disconnect/switch clears pending data and permits new traffic", () =>
   expect(received.map((m) => m.event.delta)).toEqual(["new"]);
 });
 
-test("sequenced deltas retain boundaries needed to rebase an intervening snapshot",()=>{
- const {inbox,received}=fixture();
- for(const seq of [2,3]) inbox.push({type:"agent_event",sessionId:"s",hostId:"h",transcript:{stream:"one",seq},event:{type:"text_delta",messageId:"a",delta:String(seq)}});
- inbox.flush();
- expect(received.map(m=>m.transcript.seq)).toEqual([2,3]);
+test("contiguous sequenced deltas coalesce with range metadata while gaps and stream switches keep boundaries", () => {
+  const { inbox, received } = fixture();
+  for (const seq of [2, 3]) {
+    inbox.push({
+      type: "agent_event",
+      sessionId: "s",
+      hostId: "h",
+      transcript: { stream: "one", seq },
+      event: { type: "text_delta", messageId: "a", delta: String(seq) },
+    });
+  }
+  // Gap (seq 5 skips 4) and stream switch must NOT coalesce into [2..3].
+  inbox.push({
+    type: "agent_event",
+    sessionId: "s",
+    hostId: "h",
+    transcript: { stream: "one", seq: 5 },
+    event: { type: "text_delta", messageId: "a", delta: "5" },
+  });
+  inbox.push({
+    type: "agent_event",
+    sessionId: "s",
+    hostId: "h",
+    transcript: { stream: "two", seq: 6 },
+    event: { type: "text_delta", messageId: "a", delta: "6" },
+  });
+  inbox.flush();
+  expect(received).toHaveLength(3);
+  expect(received[0].transcript).toEqual({ stream: "one", firstSeq: 2, seq: 3 });
+  expect(received[0].event.delta).toBe("23");
+  expect(received[1].transcript).toEqual({ stream: "one", seq: 5 });
+  expect(received[2].transcript).toEqual({ stream: "two", seq: 6 });
 });

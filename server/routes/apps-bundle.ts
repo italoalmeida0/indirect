@@ -21,7 +21,7 @@
  *      lightweight mock `__app` RPC bridge so apps using `useAppQuery` /
  *      `useAppStream` mount and render cleanly.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -131,6 +131,11 @@ export interface BundleAppFrontendInput {
   files: Record<string, string>;
 }
 
+export interface AppFrontendLintViewport {
+  width?: number;
+  height?: number;
+}
+
 export interface AppFrontendLintRequest {
   appId?: string;
   entry?: string;
@@ -138,6 +143,9 @@ export interface AppFrontendLintRequest {
   test?: string;
   mockRpc?: Record<string, unknown>;
   meta?: Record<string, unknown>;
+  screenshot?: boolean;
+  theme?: "dark" | "light";
+  viewport?: AppFrontendLintViewport;
   signal?: AbortSignal;
 }
 
@@ -148,6 +156,10 @@ export interface AppFrontendLintResult {
   notes?: string[];
   output: string;
   durationMs: number;
+  screenshotBase64?: string;
+  screenshotWidth?: number;
+  screenshotHeight?: number;
+  theme?: "dark" | "light";
 }
 
 /** Escape JSON safely for embedding inside an inline `<script>` tag. */
@@ -1060,6 +1072,23 @@ function compileAppTestModule(
   return { ok: true, code, map: mapIndex };
 }
 
+const MAX_SCREENSHOT_BYTES = 3 * 1024 * 1024;
+const PNG_MAGIC = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function normalizeLintTheme(raw?: unknown): "dark" | "light" {
+  return raw === "light" ? "light" : "dark";
+}
+
+function normalizeLintViewport(raw?: AppFrontendLintViewport): { width: number; height: number } | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const hasW = typeof raw.width === "number" && Number.isFinite(raw.width) && raw.width > 0;
+  const hasH = typeof raw.height === "number" && Number.isFinite(raw.height) && raw.height > 0;
+  if (!hasW && !hasH) return undefined;
+  const width = Math.max(320, Math.min(1920, Math.round(hasW ? raw.width! : 1280)));
+  const height = Math.max(320, Math.min(1440, Math.round(hasH ? raw.height! : 720)));
+  return { width, height };
+}
+
 function appLintPageHTML(params: {
   importMap: string;
   appCss: string;
@@ -1067,11 +1096,17 @@ function appLintPageHTML(params: {
   mockRpc: Record<string, unknown>;
   entrySpec: string;
   hasTest: boolean;
+  captureScreenshot: boolean;
+  theme: "dark" | "light";
+  viewport?: { width: number; height: number };
 }): string {
+  const viewportCss = params.viewport
+    ? `\n#app-root { width: ${params.viewport.width}px; max-width: ${params.viewport.width}px; height: ${params.viewport.height}px; min-height: ${params.viewport.height}px; overflow: auto; }\n#app-root .app-shell, #app-root .gu-app-shell { min-height: 100%; }`
+    : "";
   return `<!doctype html>
-<html data-theme="dark"><head><meta charset="utf-8">
+<html data-theme="${params.theme}"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${LINT_PAGE_CSP}">
-<style>${WIDGET_BASE_CSS}\n${APP_KIT_CSS}\n${escapeStyleClose(params.appCss)}</style>
+<style>${WIDGET_BASE_CSS}\n${APP_KIT_CSS}\n${escapeStyleClose(params.appCss)}${viewportCss}</style>
 </head><body>
 <div id="app-root"></div>
 <script>window.__APP_META__ = ${serializeSafeScriptJson(params.meta)};</script>
@@ -1325,8 +1360,16 @@ if (renderOk) {
   R.output.push("render: ok");
   checkVisible("after mount");
 }
-${params.hasTest ? `if (await phase("test", "./test.js", (mod) => mod.default)) R.output.push("test: ok");` : ""}
+${params.hasTest
+  ? `if (await phase("test", "./test.js", (mod) => mod.default)) R.output.push("test: ok");
+await pumpFrames(4, 160);
 if (renderOk) {
+  checkVisible("after test");
+}`
+  : ""}
+${params.captureScreenshot
+  ? ""
+  : `if (renderOk) {
   // Exercise safe nav items & inactive chips/tabs to catch click-handler crashes
   const navBtns = Array.from(document.querySelectorAll(".app-nav-item:not(.is-active), [role='tab']:not([aria-selected='true'])")).slice(0, 4);
   for (const btn of navBtns) {
@@ -1349,10 +1392,100 @@ if (renderOk) {
   }
   for (const id of Array.from(H.activeIntervals)) { try { H.origClearInterval.call(window, id); } catch {} }
   for (const id of Array.from(H.activeRafs)) { try { H.origCancelRaf.call(window, id); } catch {} }
-}
+}`}
 R.done = true;
 </script>
 </body></html>`;
+}
+
+interface ObscuraOnceResult {
+  parsed: LintPageResult | null;
+  raw: string;
+  stderr: string;
+  aborted?: boolean;
+  screenshotBase64?: string;
+  screenshotWidth?: number;
+  screenshotHeight?: number;
+}
+
+function parseObscuraOutput(out: string): {
+  parsed: LintPageResult | null;
+  captureWidth?: number;
+  captureHeight?: number;
+} {
+  if (!out) return { parsed: null };
+  let obj: unknown;
+  try {
+    obj = JSON.parse(out);
+  } catch {
+    return { parsed: null };
+  }
+  if (typeof obj === "string") {
+    try {
+      obj = JSON.parse(obj);
+    } catch {
+      return { parsed: null };
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return { parsed: null };
+  }
+  const rec = obj as Record<string, unknown>;
+  let captureWidth: number | undefined;
+  let captureHeight: number | undefined;
+  if (rec.captureState && typeof rec.captureState === "object" && !Array.isArray(rec.captureState)) {
+    const cs = rec.captureState as Record<string, unknown>;
+    if (typeof cs.innerWidth === "number" && Number.isFinite(cs.innerWidth) && cs.innerWidth > 0) {
+      captureWidth = Math.round(cs.innerWidth);
+    }
+    if (typeof cs.innerHeight === "number" && Number.isFinite(cs.innerHeight) && cs.innerHeight > 0) {
+      captureHeight = Math.round(cs.innerHeight);
+    }
+  }
+  if ("evaluation" in rec) {
+    const ev = rec.evaluation;
+    if (typeof ev === "string") {
+      try {
+        const inner = JSON.parse(ev);
+        if (inner && typeof inner === "object" && !Array.isArray(inner)) {
+          return { parsed: inner as LintPageResult, captureWidth, captureHeight };
+        }
+      } catch {
+        return { parsed: null, captureWidth, captureHeight };
+      }
+      return { parsed: null, captureWidth, captureHeight };
+    }
+    if (ev && typeof ev === "object" && !Array.isArray(ev)) {
+      return { parsed: ev as LintPageResult, captureWidth, captureHeight };
+    }
+    return { parsed: null, captureWidth, captureHeight };
+  }
+  return { parsed: rec as LintPageResult, captureWidth, captureHeight };
+}
+
+function readValidatedScreenshotPng(
+  screenshotPath: string,
+  captureWidth?: number,
+  captureHeight?: number,
+): { base64: string; width?: number; height?: number } | null {
+  try {
+    if (!existsSync(screenshotPath)) return null;
+    const st = statSync(screenshotPath);
+    if (!st.isFile() || st.size <= 0 || st.size > MAX_SCREENSHOT_BYTES) return null;
+    const buf = readFileSync(screenshotPath);
+    if (buf.length < 24 || buf.length > MAX_SCREENSHOT_BYTES) return null;
+    for (let i = 0; i < PNG_MAGIC.length; i++) {
+      if (buf[i] !== PNG_MAGIC[i]) return null;
+    }
+    if (buf.subarray(12, 16).toString("ascii") !== "IHDR") return null;
+    const ihdrW = buf.readUInt32BE(16);
+    const ihdrH = buf.readUInt32BE(20);
+    const width = ihdrW > 0 ? ihdrW : captureWidth;
+    const height = ihdrH > 0 ? ihdrH : captureHeight;
+    return { base64: buf.toString("base64"), width, height };
+  } catch {
+    return null;
+  }
 }
 
 async function obscuraOnce(
@@ -1360,23 +1493,28 @@ async function obscuraOnce(
   htmlPath: string,
   timeoutS: number,
   signal?: AbortSignal,
-): Promise<{ parsed: LintPageResult | null; raw: string; stderr: string; aborted?: boolean }> {
+  screenshotPath?: string,
+): Promise<ObscuraOnceResult> {
   if (signal?.aborted) return { parsed: null, raw: "", stderr: "", aborted: true };
+  if (screenshotPath) {
+    try {
+      if (existsSync(screenshotPath)) rmSync(screenshotPath, { force: true });
+    } catch {}
+  }
   let proc;
   try {
-    proc = Bun.spawn(
-      [
-        binary,
-        "fetch",
-        pathToFileURL(htmlPath).href,
-        "--eval",
-        "JSON.stringify(window.__lint_result)",
-        "--quiet",
-        "--timeout",
-        String(timeoutS),
-      ],
-      { stdout: "pipe", stderr: "pipe" },
-    );
+    const cmd = [
+      binary,
+      "fetch",
+      pathToFileURL(htmlPath).href,
+      "--eval",
+      "JSON.stringify(window.__lint_result)",
+      "--quiet",
+      ...(screenshotPath ? ["-s", screenshotPath] : []),
+      "--timeout",
+      String(timeoutS),
+    ];
+    proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
   } catch (e) {
     return {
       parsed: null,
@@ -1397,6 +1535,7 @@ async function obscuraOnce(
     [stdout, stderr] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
+      proc.exited,
     ]);
   } finally {
     clearTimeout(killer);
@@ -1404,13 +1543,26 @@ async function obscuraOnce(
   }
   if (signal?.aborted) return { parsed: null, raw: "", stderr: "", aborted: true };
   const out = stdout.trim();
-  let parsed: LintPageResult | null;
-  try {
-    parsed = out ? JSON.parse(out) : null;
-  } catch {
-    parsed = null;
+  const { parsed, captureWidth, captureHeight } = parseObscuraOutput(out);
+  let screenshotBase64: string | undefined;
+  let screenshotWidth = captureWidth;
+  let screenshotHeight = captureHeight;
+  if (screenshotPath && parsed?.done) {
+    const png = readValidatedScreenshotPng(screenshotPath, captureWidth, captureHeight);
+    if (png) {
+      screenshotBase64 = png.base64;
+      screenshotWidth = png.width;
+      screenshotHeight = png.height;
+    }
   }
-  return { parsed, raw: out, stderr };
+  return {
+    parsed,
+    raw: out,
+    stderr,
+    screenshotBase64,
+    screenshotWidth,
+    screenshotHeight,
+  };
 }
 
 function finalizeAppPageError(
@@ -1624,6 +1776,11 @@ export async function runAppFrontendLint(req: AppFrontendLintRequest): Promise<A
             ? req.mockRpc
             : {};
 
+        const captureScreenshot = req.screenshot !== false;
+        const theme = normalizeLintTheme(req.theme);
+        const viewport = normalizeLintViewport(req.viewport);
+        const screenshotPath = captureScreenshot ? path.join(dir, "preview.png") : undefined;
+
         const htmlPath = path.join(dir, "lint.html");
         writeFileSync(
           htmlPath,
@@ -1634,6 +1791,9 @@ export async function runAppFrontendLint(req: AppFrontendLintRequest): Promise<A
             mockRpc: mockRpcObj,
             entrySpec: bundled.entrySpec,
             hasTest: !!compiledTest,
+            captureScreenshot,
+            theme,
+            viewport,
           }),
         );
 
@@ -1660,6 +1820,7 @@ export async function runAppFrontendLint(req: AppFrontendLintRequest): Promise<A
             htmlPath,
             Math.max(2, Math.ceil((deadline - Date.now()) / 1000)),
             req.signal,
+            screenshotPath,
           );
           if (last.aborted || req.signal?.aborted) {
             return {
@@ -1694,14 +1855,21 @@ export async function runAppFrontendLint(req: AppFrontendLintRequest): Promise<A
             const outputLines = Array.isArray(last.parsed.output)
               ? last.parsed.output.filter((l): l is string => typeof l === "string")
               : [];
-            return {
+            const result: AppFrontendLintResult = {
               ok: pageErrors.length === 0,
               errors: pageErrors,
               warnings: Array.from(new Set([...bundled.warnings, ...pageWarnings])),
               notes: pageNotes,
               output: outputLines.join("\n"),
               durationMs: Date.now() - started,
+              theme,
             };
+            if (captureScreenshot && last.screenshotBase64) {
+              result.screenshotBase64 = last.screenshotBase64;
+              if (last.screenshotWidth) result.screenshotWidth = last.screenshotWidth;
+              if (last.screenshotHeight) result.screenshotHeight = last.screenshotHeight;
+            }
+            return result;
           }
         }
 

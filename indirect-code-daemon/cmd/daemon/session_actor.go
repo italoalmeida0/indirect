@@ -1555,10 +1555,12 @@ func (a *sessionActor) startTurnWithMetaOpts(prompt string, attachmentIDs []stri
 			initParts = append(initParts, a.goalInitReminder)
 			a.goalInitReminder = ""
 		}
-		if meta["goal_delivery"] != "wrap_up" {
+		if meta["goal_delivery"] != "wrap_up" && a.hasActiveGoal() {
 			if pendingRem := a.consumePendingGoalReminders(); pendingRem != "" {
 				initParts = append(initParts, pendingRem)
 			}
+		} else if !a.hasActiveGoal() {
+			a.goalPendingReminders = nil
 		}
 		if len(initParts) > 0 {
 			snap.goalInitReminder = strings.Join(initParts, "\n\n")
@@ -1627,6 +1629,14 @@ func (a *sessionActor) onClearAppSession(m clearAppSessionMsg) error {
 	}
 	a.touch()
 	a.clearPending()
+	hadGoal := a.rec.Goal != nil
+	a.clearGoalTimers()
+	a.cancelGoalOp()
+	a.goalPendingAct = nil
+	a.goalPendingWrapUp = false
+	a.goalInWrapUpTurn = false
+	a.goalInitReminder = ""
+	a.goalPendingReminders = nil
 	if a.bg != nil {
 		bgTimeout := 2 * time.Second
 		reply := make(chan any, 1)
@@ -1667,6 +1677,7 @@ func (a *sessionActor) onClearAppSession(m clearAppSessionMsg) error {
 	a.rec.Messages = nil
 	a.rec.Attachments = nil
 	a.rec.Widgets = nil
+	a.rec.Goal = nil
 	a.rec.Compaction = nil
 	a.rec.Turn = nil
 	a.rec.TurnSeq = 0
@@ -1730,7 +1741,16 @@ func (a *sessionActor) onClearAppSession(m clearAppSessionMsg) error {
 		_ = a.search.TruncateSessionFromTurn(a.id, 0)
 		_ = a.search.UpdateSessionMeta(a.id, a.rec.Title, a.rec.CWD, a.rec.UpdatedAt)
 	}
+	if hadGoal {
+		a.emit(map[string]any{
+			"type":      "goal_updated",
+			"hostId":    a.hostID(),
+			"sessionId": a.id,
+			"goal":      nil,
+		})
+	}
 	a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": a.sessionDataPayload()})
+	a.settleAppBuilderIfIdle(false, "user", "")
 	a.pingChange()
 	return nil
 }
@@ -2024,7 +2044,9 @@ func (a *sessionActor) finishTurn(ok bool) {
 		}
 	}
 	a.onGoalTurnFinished(ok, cancelReason, turnErr)
-	if !a.closing && isAppBuilderRecord(a.rec) && a.rec.AppID != "" && a.appsSup != nil && a.state == stateIdle {
+	allowAppSettle := !a.hasGoalInProgress() ||
+		(!ok && !isUserCancelReason(cancelReason) && !a.goalPendingWrapUp && !a.goalInWrapUpTurn && !a.goalJudgeInFlight && a.goalPendingAct == nil)
+	if !a.closing && isAppBuilderRecord(a.rec) && a.rec.AppID != "" && a.appsSup != nil && a.state == stateIdle && allowAppSettle {
 		errMsg := turnErr
 		if !ok && errMsg == "" && a.rec.Turn != nil && a.rec.Turn.Status == "failed" {
 			errMsg = "build turn failed"
@@ -2131,10 +2153,14 @@ func (a *sessionActor) doCancel(reason string) {
 		a.cancelReason = ""
 		a.emit(map[string]any{"type": "question_resolved", "hostId": a.hostID(), "sessionId": a.id, "questionId": qid})
 		a.emit(map[string]any{"type": "session_status", "hostId": a.hostID(), "sessionId": a.id, "status": "idle"})
+		a.settleAppBuilderIfIdle(false, reason, "")
 		a.pingChange()
 		return
 	}
 	if a.state == stateIdle || a.state == statePersist {
+		if a.state == stateIdle && reason == "user" {
+			a.settleAppBuilderIfIdle(false, reason, "")
+		}
 		if a.state == stateIdle && (reason == "subagent_killed" || reason == "swarm_killed") && a.rec != nil {
 			a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": stampHarnessSessionPayload(sessionPayloadPaged(a.rec, 0), a.rec)})
 		}
@@ -5035,7 +5061,7 @@ func (a *sessionActor) dropTurnScopedDeferredNotices() {
 	kept := a.deferredNotices[:0]
 	for _, item := range a.deferredNotices {
 		if item.kind == "goal" {
-			if strings.TrimSpace(item.goal.text) != "" {
+			if a.hasActiveGoal() && !a.isGoalWrapUp() && strings.TrimSpace(item.goal.text) != "" {
 				a.appendPendingGoalReminder(item.goal.text)
 			}
 			continue

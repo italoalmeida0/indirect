@@ -20,18 +20,43 @@ export function createTranscriptScroll(opts: {
     if (!el) return;
     const top = el.scrollTop, version = gesture;
     const viewportTop = el.getBoundingClientRect?.().top ?? 0;
-    const anchors = Array.from(el.querySelectorAll?.<HTMLElement>("[data-transcript-id]") || [])
-      .filter(node => node.getBoundingClientRect().bottom > viewportTop)
-      .map(node => ({ id: node.dataset.transcriptId, offset: node.getBoundingClientRect().top - viewportTop }));
+    const list = el.querySelectorAll?.<HTMLElement>("[data-transcript-id]");
+    const anchors: { id: string; offset: number }[] = [];
+    if (list && list.length > 0) {
+      let lo = 0;
+      let hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (list[mid]!.getBoundingClientRect().bottom <= viewportTop) lo = mid + 1;
+        else hi = mid;
+      }
+      const limit = Math.min(list.length, lo + 4);
+      for (let i = lo; i < limit; i++) {
+        const node = list[i]!;
+        const id = node.dataset.transcriptId;
+        if (!id) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.bottom > viewportTop) {
+          anchors.push({ id, offset: rect.top - viewportTop });
+        }
+      }
+    }
     anchorFrame = frame(() => {
       anchorFrame = 0;
       if (pinned || gesture !== version || opts.element() !== el) return;
-      const nodes = Array.from(el.querySelectorAll?.<HTMLElement>("[data-transcript-id]") || []);
-      for (const anchor of anchors) {
-        const node = nodes.find(node => node.dataset.transcriptId === anchor.id);
-        if (!node) continue;
-        el.scrollTop += node.getBoundingClientRect().top - (el.getBoundingClientRect?.().top ?? 0) - anchor.offset;
-        measure(); return;
+      if (anchors.length > 0) {
+        const curViewportTop = el.getBoundingClientRect?.().top ?? 0;
+        const nodes = el.querySelectorAll?.<HTMLElement>("[data-transcript-id]");
+        if (nodes && nodes.length > 0) {
+          for (const anchor of anchors) {
+            for (let i = 0; i < nodes.length; i++) {
+              const node = nodes[i]!;
+              if (node.dataset.transcriptId !== anchor.id) continue;
+              el.scrollTop += node.getBoundingClientRect().top - curViewportTop - anchor.offset;
+              measure(); return;
+            }
+          }
+        }
       }
       el.scrollTop = top;
       measure();
@@ -47,7 +72,10 @@ export function createTranscriptScroll(opts: {
   }
 
   function schedule(force = false) {
-    if (!force && (!opts.running() || !pinned)) return;
+    if (!force && (!opts.running() || !pinned)) {
+      if (!pinned) measure();
+      return;
+    }
     forced ||= force;
     if (pending) return;
     pending = frame(() => {

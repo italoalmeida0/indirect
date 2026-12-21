@@ -1,6 +1,6 @@
 import type { ChatMessage, ContentBlock, RenderBlock, ToolUnit, TurnBalloon, TurnEntry } from "./types";
 import { formatDurationSecs } from "./utils/format";
-import { displayToolArgs, withoutContinueNudges, withoutTodoActivity } from "./live";
+import { displayToolArgs, hasNonWhitespace, withoutContinueNudges, withoutTodoActivity } from "./live";
 import { parseExploreView, parseSessionHistoryView } from "./utils/contextTools";
 import { parseGoalToolView } from "./utils/goalTools";
 import { isMcpToolName, parseMcpCallMeta } from "./utils/mcpTools";
@@ -37,7 +37,7 @@ function bgCheckRange(res: string, env?: Record<string, string>): string {
 }
 
 function hasVisibleText(message: ChatMessage): boolean {
-  return message.blocks.some((b) => b.type === "text" && !!b.text?.trim());
+  return message.blocks.some((b) => b.type === "text" && hasNonWhitespace(b.text));
 }
 
 function hasToolActivity(message: ChatMessage): boolean {
@@ -65,12 +65,12 @@ function stripEphemeralTurnText(turnMsgs: ChatMessage[]): ChatMessage[] {
       m.role === "assistant" && !m.hasCompletion && !m.hasSummary && !m.hasUserMessage && !m.hasContinuationText;
     for (let bi = 0; bi < m.blocks.length; bi++) {
       const b = m.blocks[bi];
-      if (candidate && b.type === "text" && !!b.text?.trim()) {
+      if (candidate && b.type === "text" && hasNonWhitespace(b.text)) {
         candidateAt.set(`${mi}:${bi}`, ordinal);
       } else if (
         b.type === "tool_call" ||
         b.type === "image" ||
-        (b.type === "reasoning" && !!b.reasoning?.trim())
+        (b.type === "reasoning" && hasNonWhitespace(b.reasoning))
       ) {
         lastSuperseder = ordinal;
       }
@@ -131,15 +131,66 @@ export function cacheHitPct(usage: { inTok: number; cacheTok: number }): number 
 
 /** Max chars for the live turn hint shown next to "Working · <time>". */
 const TURN_HINT_MAX_CHARS = 100;
+const TURN_HINT_SCAN_CAP = 512;
 
-/** Single-line text of an assistant message (whitespace collapsed). */
-function assistantSingleLine(message: ChatMessage): string {
-  return message.blocks
-    .filter((b) => b.type === "text" && b.text)
-    .map((b) => b.text as string)
-    .join(" ")
-    .replace(/\s+/g, " ")
-    .trim();
+function isWhitespaceAt(s: string, idx: number): boolean {
+  const c = s.charCodeAt(idx);
+  if (c <= 32) return c === 32 || (c >= 9 && c <= 13);
+  return c >= 0x00a0 && /\s/.test(s[idx]!);
+}
+
+/** Bounded O(1) single-line text extractor for an assistant message.
+ * Collapses whitespace across text blocks and stops immediately once collapsed
+ * length exceeds `maxLen`, avoiding `.replace(/\s+/g, " ")` over 100KB prose. */
+function assistantSingleLineBounded(
+  message: ChatMessage,
+  maxLen: number,
+  truncate: boolean,
+): string {
+  let out = "";
+  let pendingSpace = false;
+  let scannedAfterStart = 0;
+  for (let bi = 0; bi < message.blocks.length; bi++) {
+    const b = message.blocks[bi]!;
+    if (b.type !== "text" || !b.text) continue;
+    const s = b.text;
+    if (out.length > 0) pendingSpace = true;
+    let i = 0;
+    while (i < s.length) {
+      if (out.length > 0 && scannedAfterStart >= TURN_HINT_SCAN_CAP) {
+        return truncate ? (out.length > maxLen ? out.slice(0, maxLen - 1) + "…" : out) : "";
+      }
+      if (isWhitespaceAt(s, i)) {
+        if (out.length > 0) {
+          pendingSpace = true;
+          scannedAfterStart++;
+        }
+        i++;
+        continue;
+      }
+      if (pendingSpace) {
+        if (out.length >= maxLen) {
+          return truncate ? out.slice(0, maxLen - 1) + "…" : "";
+        }
+        out += " ";
+        pendingSpace = false;
+      }
+      const runStart = i;
+      const needed = maxLen - out.length + 1;
+      const runLimit = Math.min(s.length, runStart + needed);
+      i++;
+      while (i < runLimit && !isWhitespaceAt(s, i)) i++;
+      const runLen = i - runStart;
+      scannedAfterStart += runLen;
+      if (out.length + runLen > maxLen) {
+        if (!truncate) return "";
+        const take = Math.max(0, maxLen - 1 - out.length);
+        return (out + s.slice(runStart, runStart + take)).slice(0, maxLen - 1) + "…";
+      }
+      out += s.slice(runStart, i);
+    }
+  }
+  return out;
 }
 
 /** Latest short (<100 chars) assistant text of the current turn: the turn
@@ -171,8 +222,8 @@ export function latestShortTurnMessage(messages: ChatMessage[]): string {
   const visible = withoutTodoActivity(turnMsgs);
   for (let i = visible.length - 1; i >= 0; i--) {
     if (!visible[i].hasSummary && !visible[i].hasUserMessage) continue;
-    const text = assistantSingleLine(visible[i]);
-    if (text) return text.length > TURN_HINT_MAX_CHARS ? text.slice(0, TURN_HINT_MAX_CHARS - 1) + "…" : text;
+    const text = assistantSingleLineBounded(visible[i], TURN_HINT_MAX_CHARS, true);
+    if (text) return text;
   }
 
   // In tool turns without an explicit summary tool call, suppress conversational chatter hints.
@@ -183,8 +234,8 @@ export function latestShortTurnMessage(messages: ChatMessage[]): string {
   for (let i = turnMsgs.length - 1; i >= 0; i--) {
     const m = turnMsgs[i];
     if (m.role !== "assistant") continue;
-    const text = assistantSingleLine(m);
-    if (text && text.length < TURN_HINT_MAX_CHARS) return text;
+    const text = assistantSingleLineBounded(m, TURN_HINT_MAX_CHARS - 1, false);
+    if (text) return text;
   }
   return "";
 }
@@ -237,7 +288,7 @@ function buildTurnEntries(turnMsgs: ChatMessage[]): TurnEntry[] {
     runMsg = null;
   };
   for (const message of turnMsgs) {
-    const reasoning = message.blocks.filter((b) => b.type === "reasoning" && !!b.reasoning?.trim());
+    const reasoning = message.blocks.filter((b) => b.type === "reasoning" && hasNonWhitespace(b.reasoning));
     // Stored (daemon) order, newest first; stored[0] is the live one.
     for (let r = 0; r < reasoning.length; r++) {
       flushRun();

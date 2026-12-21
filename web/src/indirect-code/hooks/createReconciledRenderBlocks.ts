@@ -58,20 +58,28 @@ export function createReconciledRenderBlocks(
     }
 
     if (sameIds) {
-      let anyChanged = false;
+      let firstChangedIdx = -1;
+      let lastChangedIdx = -1;
       for (let i = 0; i < nextRaw.length; i++) {
         if (nextRaw[i] !== prevRawBlocks[i]) {
-          anyChanged = true;
-          break;
+          if (firstChangedIdx === -1) firstChangedIdx = i;
+          lastChangedIdx = i;
         }
       }
-      if (!anyChanged) {
+      if (firstChangedIdx === -1) {
         prevRawBlocks = nextRaw;
         return;
       }
-      opts.onBeforeApply?.();
+      // Appending/streaming into ONLY the tail block below the viewport cannot
+      // shift blocks above it when overflow-anchor is disabled, so skip
+      // preserveReadingPosition's layout measurement pass.
+      const onlyTailChanged =
+        firstChangedIdx === nextRaw.length - 1 && lastChangedIdx === nextRaw.length - 1;
+      if (!onlyTailChanged) {
+        opts.onBeforeApply?.();
+      }
       batch(() => {
-        for (let i = 0; i < nextRaw.length; i++) {
+        for (let i = firstChangedIdx; i <= lastChangedIdx; i++) {
           const block = nextRaw[i]!;
           if (block === prevRawBlocks[i]) continue;
           const blockWithId = block.id ? block : { ...block, id: block.msg.id };

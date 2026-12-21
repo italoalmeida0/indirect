@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,9 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
+	"indirect/indirect-code-daemon/internal/durable"
 	"indirect/indirect-code-daemon/packages/agent/tools"
 	"indirect/indirect-code-daemon/packages/apps"
 	"indirect/indirect-code-daemon/packages/provider"
@@ -165,6 +168,41 @@ func (b *appToolBridge) SetManifest(ctx context.Context, in tools.AppManifestInp
 	return summary, pendingApproval, nil
 }
 
+func appStageRank(s apps.AppBuildStageId) int {
+	switch s {
+	case apps.BuildStageManifest:
+		return 1
+	case apps.BuildStageBackend:
+		return 2
+	case apps.BuildStageFrontend:
+		return 3
+	case apps.BuildStageVerify:
+		return 4
+	case apps.BuildStageReady:
+		return 5
+	default:
+		return 0
+	}
+}
+
+func (b *appToolBridge) advanceStageIfEarlier(target apps.AppBuildStageId, label string) {
+	if b == nil || b.sup == nil {
+		return
+	}
+	rec, _ := b.sup.store.LoadApp(b.appID)
+	st := b.sup.readAppState(b.appID, rec)
+	if st.Phase != apps.PhaseBuilding {
+		return
+	}
+	cur := apps.AppBuildStageId("")
+	if st.BuildProgress != nil {
+		cur = st.BuildProgress.Stage
+	}
+	if appStageRank(cur) < appStageRank(target) {
+		_ = b.sup.UpdateBuildStage(b.appID, target, label, "")
+	}
+}
+
 func (b *appToolBridge) TestBackend(ctx context.Context, testCode string) (tools.AppBackendTestResult, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.AppBackendTestResult{}, err
@@ -172,6 +210,7 @@ func (b *appToolBridge) TestBackend(ctx context.Context, testCode string) (tools
 	if b == nil || b.sup == nil {
 		return tools.AppBackendTestResult{}, fmt.Errorf("apps supervisor unavailable")
 	}
+	b.advanceStageIfEarlier(apps.BuildStageBackend, "Testing logic and data storage...")
 	rec, err := b.sup.store.LoadApp(b.appID)
 	if err != nil {
 		return tools.AppBackendTestResult{}, err
@@ -214,13 +253,105 @@ func (b *appToolBridge) TestBackend(ctx context.Context, testCode string) (tools
 	}, nil
 }
 
-func (b *appToolBridge) LintFrontend(ctx context.Context, testCode string, mockRPC json.RawMessage) (tools.AppFrontendLintResult, error) {
+const (
+	appLintMaxResponseBytes   = 8 << 20 // 8 MiB to accommodate PNG screenshot base64 payloads
+	appPreviewMaxPNGBytes     = 4 << 20
+	appPreviewMaxRetainedPNGs = 16
+)
+
+var pngMagicHeader = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+
+func (b *appToolBridge) savePreviewScreenshot(screenshotName, b64 string) (string, error) {
+	pngBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
+	if err != nil {
+		return "", fmt.Errorf("invalid screenshot base64: %w", err)
+	}
+	if len(pngBytes) < len(pngMagicHeader) || len(pngBytes) > appPreviewMaxPNGBytes || !bytes.Equal(pngBytes[:len(pngMagicHeader)], pngMagicHeader) {
+		return "", fmt.Errorf("invalid screenshot PNG header or size (%d bytes)", len(pngBytes))
+	}
+	appDir, err := b.sup.store.AppDir(b.appID)
+	if err != nil {
+		return "", err
+	}
+	previewDir := filepath.Join(appDir, "_preview")
+	if fi, lerr := os.Lstat(previewDir); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("preview directory must not be a symlink")
+	}
+	if err := os.MkdirAll(previewDir, 0o700); err != nil {
+		return "", err
+	}
+	safeName := tools.SanitizeAppScreenshotName(screenshotName)
+	fileName := safeName + ".png"
+	dstPath := filepath.Clean(filepath.Join(previewDir, fileName))
+	if filepath.Dir(dstPath) != filepath.Clean(previewDir) {
+		return "", fmt.Errorf("unsafe preview screenshot path %q", screenshotName)
+	}
+	if err := durable.Write(dstPath, pngBytes); err != nil {
+		return "", err
+	}
+	prunePreviewScreenshots(previewDir, fileName, appPreviewMaxRetainedPNGs)
+	return "_preview/" + fileName, nil
+}
+
+func prunePreviewScreenshots(previewDir, keepFileName string, maxKeep int) {
+	if maxKeep <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(previewDir)
+	if err != nil {
+		return
+	}
+	type pngFile struct {
+		name    string
+		modTime time.Time
+	}
+	var files []pngFile
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(strings.ToLower(name), ".png") {
+			continue
+		}
+		fi, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		files = append(files, pngFile{name: name, modTime: fi.ModTime()})
+	}
+	if len(files) <= maxKeep {
+		return
+	}
+	sort.Slice(files, func(i, j int) bool {
+		// Always treat the newly written file as newest so it is never pruned.
+		iKeep := strings.EqualFold(files[i].name, keepFileName)
+		jKeep := strings.EqualFold(files[j].name, keepFileName)
+		if iKeep != jKeep {
+			return !iKeep
+		}
+		if !files[i].modTime.Equal(files[j].modTime) {
+			return files[i].modTime.Before(files[j].modTime)
+		}
+		return files[i].name < files[j].name
+	})
+	toDelete := len(files) - maxKeep
+	for i := 0; i < toDelete; i++ {
+		if strings.EqualFold(files[i].name, keepFileName) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(previewDir, files[i].name))
+	}
+}
+
+func (b *appToolBridge) LintFrontend(ctx context.Context, opts tools.AppFrontendLintOptions) (tools.AppFrontendLintResult, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.AppFrontendLintResult{}, err
 	}
 	if b == nil || b.sup == nil || b.w == nil {
 		return tools.AppFrontendLintResult{}, fmt.Errorf("app lint bridge unavailable")
 	}
+	b.advanceStageIfEarlier(apps.BuildStageVerify, "Checking the interface and visual preview...")
 	bundle, err := b.sup.store.ReadFrontendBundle(b.appID)
 	if err != nil {
 		return tools.AppFrontendLintResult{}, err
@@ -254,17 +385,38 @@ func (b *appToolBridge) LintFrontend(ctx context.Context, testCode string, mockR
 		}
 	}
 
+	captureScreenshot := true
+	if opts.Screenshot != nil {
+		captureScreenshot = *opts.Screenshot
+	}
+	theme := strings.ToLower(strings.TrimSpace(opts.Theme))
+	if theme != "light" {
+		theme = "dark"
+	}
+
 	reqPayload := map[string]any{
-		"appId": b.appID,
-		"entry": bundle.Entry,
-		"files": bundle.Files,
-		"meta":  meta,
+		"appId":      b.appID,
+		"entry":      bundle.Entry,
+		"files":      bundle.Files,
+		"meta":       meta,
+		"screenshot": captureScreenshot,
+		"theme":      theme,
 	}
-	if strings.TrimSpace(testCode) != "" {
-		reqPayload["test"] = testCode
+	if strings.TrimSpace(opts.Test) != "" {
+		reqPayload["test"] = opts.Test
 	}
-	if trimmedMock := bytes.TrimSpace(mockRPC); len(trimmedMock) > 0 && !bytes.Equal(trimmedMock, []byte("null")) {
+	if trimmedMock := bytes.TrimSpace(opts.MockRPC); len(trimmedMock) > 0 && !bytes.Equal(trimmedMock, []byte("null")) {
 		reqPayload["mockRpc"] = json.RawMessage(trimmedMock)
+	}
+	if opts.ViewportWidth > 0 || opts.ViewportHeight > 0 {
+		vp := map[string]int{}
+		if opts.ViewportWidth > 0 {
+			vp["width"] = opts.ViewportWidth
+		}
+		if opts.ViewportHeight > 0 {
+			vp["height"] = opts.ViewportHeight
+		}
+		reqPayload["viewport"] = vp
 	}
 
 	body, err := json.Marshal(reqPayload)
@@ -287,7 +439,7 @@ func (b *appToolBridge) LintFrontend(ctx context.Context, testCode string, mockR
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, appLintMaxResponseBytes))
 	if err != nil {
 		return tools.AppFrontendLintResult{}, fmt.Errorf("app lint response unreadable (status %d): %w", resp.StatusCode, err)
 	}
@@ -300,6 +452,9 @@ func (b *appToolBridge) LintFrontend(ctx context.Context, testCode string, mockR
 		}
 		return tools.AppFrontendLintResult{}, fmt.Errorf("bad app lint response (status %d): %v; body: %s", resp.StatusCode, err, snippet)
 	}
+	rawScreenshotB64 := strings.TrimSpace(res.ScreenshotBase64)
+	res.ScreenshotBase64 = "" // NEVER pass raw base64 back into LLM context or transcript.
+
 	if resp.StatusCode != http.StatusOK {
 		if len(res.Errors) == 0 {
 			snippet := strings.TrimSpace(string(raw))
@@ -309,6 +464,20 @@ func (b *appToolBridge) LintFrontend(ctx context.Context, testCode string, mockR
 			return tools.AppFrontendLintResult{}, fmt.Errorf("app lint failed (status %d): %s", resp.StatusCode, snippet)
 		}
 		res.OK = false
+	}
+	if captureScreenshot && rawScreenshotB64 != "" {
+		if savedPath, saveErr := b.savePreviewScreenshot(opts.ScreenshotName, rawScreenshotB64); saveErr == nil && savedPath != "" {
+			res.ScreenshotPath = savedPath
+			if strings.TrimSpace(res.Theme) == "" {
+				res.Theme = theme
+			}
+		} else {
+			res.ScreenshotWidth = 0
+			res.ScreenshotHeight = 0
+		}
+	} else {
+		res.ScreenshotWidth = 0
+		res.ScreenshotHeight = 0
 	}
 	return res, nil
 }

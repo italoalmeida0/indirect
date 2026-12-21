@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onCleanup } from "solid-js";
+import { createMemo, createSignal, getOwner, onCleanup, runWithOwner } from "solid-js";
 import { createDataLayer, isChildSessionKind, type RcConfig } from "../store/sessions";
 import type { DaemonCommand } from "../daemon-protocol";
 import { projectsByActivity, compareSessions } from "../paths";
@@ -625,9 +625,54 @@ export function createMirror(opts: {
     return reuseEqualItems(prev, next, (a) => a.id, areAppsEqual);
   }, [], { equals: areAppListsEqual });
 
+  const mirrorOwner = getOwner();
+  const hostSessionsMemos = new Map<string, () => SessionSummary[]>();
+  const hostSessionsIndexMemos = new Map<string, () => Map<string, SessionSummary>>();
+
   function sessionsForHost(hostId: string): SessionSummary[] {
     if (!hostId) return [];
-    return dataLayer.storeFor(hostId).sessions.find({ hostId }).fetch().filter(isMainSession);
+    if (!mirrorOwner) {
+      return dataLayer.storeFor(hostId).sessions.find({ hostId }).fetch().filter(isMainSession);
+    }
+    let memo = hostSessionsMemos.get(hostId);
+    if (!memo) {
+      memo = runWithOwner(mirrorOwner, () =>
+        createMemo<SessionSummary[]>(
+          (prev) => {
+            const next = dataLayer
+              .storeFor(hostId)
+              .sessions.find({ hostId })
+              .fetch()
+              .filter(isMainSession);
+            return reuseEqualItems(prev, next, (s) => s.id, areSessionsEqual);
+          },
+          [],
+          { equals: areSessionListsEqual },
+        ),
+      )!;
+      hostSessionsMemos.set(hostId, memo);
+    }
+    return memo();
+  }
+
+  function sessionById(hostId: string, sessionId: string): SessionSummary | undefined {
+    if (!hostId || !sessionId) return undefined;
+    if (!mirrorOwner) {
+      const hit = dataLayer.storeFor(hostId).sessions.findOne({ id: sessionId, hostId });
+      return hit && isMainSession(hit) ? hit : undefined;
+    }
+    let indexMemo = hostSessionsIndexMemos.get(hostId);
+    if (!indexMemo) {
+      indexMemo = runWithOwner(mirrorOwner, () =>
+        createMemo(() => {
+          const map = new Map<string, SessionSummary>();
+          for (const s of sessionsForHost(hostId)) map.set(s.id, s);
+          return map;
+        }),
+      )!;
+      hostSessionsIndexMemos.set(hostId, indexMemo);
+    }
+    return indexMemo().get(sessionId);
   }
 
   function configForHost(hostId: string) {
@@ -636,6 +681,8 @@ export function createMirror(opts: {
   }
 
   onCleanup(() => {
+    hostSessionsMemos.clear();
+    hostSessionsIndexMemos.clear();
     dataLayer.disconnect();
     void dataLayer.disposeAll();
   });
@@ -645,6 +692,7 @@ export function createMirror(opts: {
     store,
     sessions,
     sessionsForHost,
+    sessionById,
     configForHost,
     projects,
     configDoc,

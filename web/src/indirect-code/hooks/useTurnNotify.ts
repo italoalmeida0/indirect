@@ -221,6 +221,7 @@ export function createTurnNotify(opts: {
   hosts: () => RemoteHostDto[];
   sessions: () => NotifySession[];
   sessionsForHost?: (hostId: string) => NotifySession[];
+  sessionById?: (hostId: string, sessionId: string) => NotifySession | undefined;
   lookupSkill?: NotifySkillLookup;
   toast: (message: string, kind?: "ok" | "err") => void;
   onOpenSession: (hostId: string, sessionId: string) => void;
@@ -323,6 +324,14 @@ export function createTurnNotify(opts: {
   }
 
   function findSession(hostId: string, sessionId: string): NotifySession | undefined {
+    if (opts.activeHostId && opts.activeHostId() === hostId) {
+      const activeHit = opts.sessions().find((s) => s.id === sessionId && (!s.hostId || s.hostId === hostId));
+      if (activeHit) return activeHit;
+    }
+    if (opts.sessionById) {
+      const hit = opts.sessionById(hostId, sessionId);
+      if (hit) return hit;
+    }
     if (opts.sessionsForHost) {
       const hit = opts.sessionsForHost(hostId).find((s) => s.id === sessionId);
       if (hit) return hit;
@@ -548,47 +557,52 @@ export function createTurnNotify(opts: {
         | undefined;
       const sessionId = m.sessionId;
       if (typeof sessionId !== "string" || !sessionId || !ev || typeof ev !== "object") return false;
-      if (isChildEnvelope(hostId, m, sessionId)) return false;
-      const key = `${hostId}:${sessionId}`;
-      if (ev.type === "turn_start") {
-        recentGoalTerminalAt.delete(key);
-        running.set(key, "done");
-        return true;
-      }
-      if (ev.type === "turn_end" && running.has(key)) {
-        const disposition =
-          ev.cancelled === true ? "cancelled" : typeof ev.error === "string" && ev.error ? "error" : "done";
-        running.set(key, disposition);
-        if (disposition === "error" && typeof ev.error === "string") {
-          watchFatal(hostId, sessionId, key, ev.error);
-        } else {
-          clearFatal(key);
+      const evType = ev.type;
+      // Fast O(1) short-circuit for high-frequency streaming events before
+      // consulting SignalDB via isChildEnvelope(): only turn_start, turn_end
+      // (for a running turn), or fatal-clearing progress when pendingFatal is
+      // non-empty for this exact session need to inspect session metadata.
+      if (evType !== "turn_start" && evType !== "turn_end") {
+        if (pendingFatal.size === 0) return false;
+        if (
+          evType !== "retry" &&
+          evType !== "text_delta" &&
+          evType !== "reasoning_delta" &&
+          evType !== "tool_call" &&
+          evType !== "tool_use_start" &&
+          evType !== "tool_use_args" &&
+          evType !== "tool_use_end" &&
+          evType !== "tool_execution_start" &&
+          evType !== "tool_progress" &&
+          evType !== "tool_result" &&
+          evType !== "assistant_message"
+        ) {
+          return false;
         }
-        return true;
-      }
-      // Retry scheduled: the turn continues alone, clear any pending fatal.
-      if (ev.type === "retry") {
+        const key = `${hostId}:${sessionId}`;
+        if (!pendingFatal.has(key)) return false;
+        if (isChildEnvelope(hostId, m, sessionId)) return false;
         clearFatal(key);
         return false;
       }
-      // Any forward progress clears a pending fatal (deltas, tool
-      // activity, new turn starting).
-      if (
-        ev.type === "text_delta" ||
-        ev.type === "reasoning_delta" ||
-        ev.type === "tool_call" ||
-        ev.type === "tool_use_start" ||
-        ev.type === "tool_use_args" ||
-        ev.type === "tool_use_end" ||
-        ev.type === "tool_execution_start" ||
-        ev.type === "tool_progress" ||
-        ev.type === "tool_result" ||
-        ev.type === "assistant_message" ||
-        ev.type === "turn_start"
-      ) {
+      const key = `${hostId}:${sessionId}`;
+      if (evType === "turn_end" && !running.has(key)) return false;
+      if (isChildEnvelope(hostId, m, sessionId)) return false;
+      if (evType === "turn_start") {
+        recentGoalTerminalAt.delete(key);
+        clearFatal(key);
+        running.set(key, "done");
+        return true;
+      }
+      const disposition =
+        ev.cancelled === true ? "cancelled" : typeof ev.error === "string" && ev.error ? "error" : "done";
+      running.set(key, disposition);
+      if (disposition === "error" && typeof ev.error === "string") {
+        watchFatal(hostId, sessionId, key, ev.error);
+      } else {
         clearFatal(key);
       }
-      return false;
+      return true;
     }
     if (msg.type === "session_status") {
       const m = msg as unknown as Record<string, unknown>;

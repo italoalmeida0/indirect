@@ -81,6 +81,8 @@ type GoalState struct {
 	JudgeHistory             []GoalJudgeRecord `json:"judgeHistory,omitempty"`
 	WrapUpRequested          bool              `json:"wrapUpRequested,omitempty"`
 	LastCompactionRev        int               `json:"lastCompactionRev,omitempty"`
+	AppBuilder               bool              `json:"appBuilder,omitempty"`
+	PeriodicIntervalMs       int64             `json:"periodicIntervalMs,omitempty"`
 
 	// Internal durable tracking fields for progress-aware stall checks and
 	// main-agent tool assertions feeding the Goal Judge.
@@ -142,6 +144,31 @@ func (g *GoalState) RemainingMs(nowMs int64) int64 {
 // RemainingDuration returns the remaining duration until DeadlineAt.
 func (g *GoalState) RemainingDuration(now time.Time) time.Duration {
 	return time.Duration(g.RemainingMs(now.UnixMilli())) * time.Millisecond
+}
+
+// ElapsedMs returns elapsed milliseconds since the active budget started
+// (anchored from DeadlineAt - TotalDurationMs for bounded goals so deadline
+// extensions reset cleanly), clamped to [0, TotalDurationMs]. For unbounded
+// goals, elapsed time is measured from CreatedAt.
+func (g *GoalState) ElapsedMs(nowMs int64) int64 {
+	if g == nil {
+		return 0
+	}
+	if g.HasDeadline() && g.TotalDurationMs > 0 {
+		startedAt := g.DeadlineAt - g.TotalDurationMs
+		el := nowMs - startedAt
+		if el < 0 {
+			return 0
+		}
+		if el > g.TotalDurationMs {
+			return g.TotalDurationMs
+		}
+		return el
+	}
+	if g.CreatedAt > 0 && nowMs > g.CreatedAt {
+		return nowMs - g.CreatedAt
+	}
+	return 0
 }
 
 // EffectiveMaxJudgeRounds returns MaxJudgeRounds or DefaultMaxGoalJudgeRounds.
@@ -617,13 +644,202 @@ func ComputeGoalMilestones(deadlineAt, totalDurationMs int64) []GoalMilestone {
 	return out
 }
 
+// ComputeAppBuilderGoalMilestones builds the periodic elapsed-time check-in
+// schedule and wrap-up milestones for timed App Builder goals, returning both
+// the strictly monotonic chronological milestones and the chosen periodic
+// interval in milliseconds.
+//
+// Periodic cadence:
+//   - <= 15m: every 3m (plus 4m wrap-up for >= 12m, 2m urgent check, and 1m final warning)
+//   - 16m – 40m: every 5m (plus min(5m, 20%) wrap-up, 2m urgent check, and 1m final warning)
+//   - > 40m: every max(8m, ceil_min(total/12)) (plus 15% wrap-up, 3m final
+//     wrap-up, and 1m final countdown)
+func ComputeAppBuilderGoalMilestones(startedAt, deadlineAt, totalDurationMs int64) ([]GoalMilestone, int64) {
+	if deadlineAt <= 0 || totalDurationMs <= 0 {
+		return nil, 0
+	}
+	if startedAt <= 0 || startedAt >= deadlineAt {
+		startedAt = deadlineAt - totalDurationMs
+	}
+
+	const (
+		secMs = int64(time.Second / time.Millisecond)
+		minMs = int64(time.Minute / time.Millisecond)
+	)
+
+	var intervalMs int64
+	switch {
+	case totalDurationMs <= 15*minMs:
+		intervalMs = 3 * minMs
+	case totalDurationMs <= 40*minMs:
+		intervalMs = 5 * minMs
+	default:
+		intervalMs = 8 * minMs
+		scaled := totalDurationMs / 12
+		if scaled > intervalMs {
+			// Round up to whole minutes so tick keys stay clean (e.g. tick_15m, tick_20m).
+			rounded := ((scaled + minMs - 1) / minMs) * minMs
+			if rounded > intervalMs {
+				intervalMs = rounded
+			}
+		}
+	}
+
+	var wrapUpRemMs int64
+	switch {
+	case totalDurationMs > 40*minMs:
+		wrapUpRemMs = (totalDurationMs * 15) / 100
+	case totalDurationMs > 15*minMs:
+		wrapUpRemMs = 5 * minMs
+		if p20 := (totalDurationMs * 20) / 100; p20 < wrapUpRemMs {
+			wrapUpRemMs = p20
+		}
+	case totalDurationMs >= 12*minMs:
+		// 15m budgets need ~4m of wrap-up headroom so a large model step +
+		// app_frontend_lint + inspect_images + app_deploy always land cleanly.
+		wrapUpRemMs = 4 * minMs
+	case totalDurationMs >= 8*minMs:
+		wrapUpRemMs = 2*minMs + 30*secMs
+	default:
+		wrapUpRemMs = (totalDurationMs * 25) / 100
+		if wrapUpRemMs < 30*secMs && totalDurationMs >= 60*secMs {
+			wrapUpRemMs = 30 * secMs
+		}
+		if wrapUpRemMs < 10*secMs {
+			wrapUpRemMs = 0
+		}
+	}
+	if wrapUpRemMs >= totalDurationMs {
+		wrapUpRemMs = 0
+	}
+
+	const tickGuardGapMs = 45 * secMs
+	limitFireAt := deadlineAt - tickGuardGapMs
+	wrapUpFireAt := int64(0)
+	if wrapUpRemMs > 0 {
+		wrapUpFireAt = deadlineAt - wrapUpRemMs
+		if wrapUpFireAt-tickGuardGapMs < limitFireAt {
+			limitFireAt = wrapUpFireAt - tickGuardGapMs
+		}
+	}
+
+	totalLabel := FormatGoalRemaining(totalDurationMs)
+	intervalLabel := FormatGoalRemaining(intervalMs)
+
+	var out []GoalMilestone
+	if intervalMs > 0 {
+		for elapsed := intervalMs; elapsed < totalDurationMs; elapsed += intervalMs {
+			fireAt := startedAt + elapsed
+			if fireAt > limitFireAt || fireAt >= deadlineAt {
+				break
+			}
+			rem := deadlineAt - fireAt
+			elapsedPct := (elapsed * 100) / totalDurationMs
+			var guidance string
+			switch {
+			case elapsedPct < 35:
+				guidance = fmt.Sprintf(
+					"You still have abundant time left in your %s budget. Do NOT rush or ship a bare-bones prototype — build cleanly in focused modules and aim to land a playable, verified (app_backend_test + app_frontend_lint + inspect_images) and deployed (app_deploy) V1 by ~45%% elapsed, leaving the second half to deepen features and polish. Automatic time updates will keep arriving every %s.",
+					totalLabel, intervalLabel,
+				)
+			case elapsedPct < 65:
+				guidance = fmt.Sprintf(
+					"Mid-budget check-in (%s budget, abundant time remaining): if you have NOT deployed a working V1 yet, finish a complete playable vertical slice, run app_backend_test + app_frontend_lint, visually inspect _preview/latest.png with inspect_images, and call app_deploy NOW so a live verified build is online. If V1 is already live, keep expanding depth, content, interactivity, and visual craft. Automatic time updates will keep arriving every %s.",
+					totalLabel, intervalLabel,
+				)
+			case elapsedPct < 85:
+				guidance = "Core systems should be live and converging now. Deepen polish based on inspect_images reviews of _preview/*.png, run interactive end-to-end tests via app_frontend_lint and app_backend_test, fix rough edges, and call app_deploy after each verified upgrade."
+			default:
+				guidance = "Entering wrap-up — stop starting large new files or risky features, finish styling/polish, run final app_backend_test + app_frontend_lint + inspect_images, call app_deploy, verify the live build cleanly, and call finish_entire_request before the deadline."
+			}
+			out = append(out, GoalMilestone{
+				Key:         "tick_" + FormatGoalElapsed(elapsed),
+				RemainingMs: rem,
+				FireAt:      fireAt,
+				Urgent:      elapsedPct >= 85,
+				Guidance:    guidance,
+			})
+		}
+	}
+
+	if wrapUpRemMs > 0 && wrapUpFireAt > startedAt && wrapUpFireAt < deadlineAt {
+		out = append(out, GoalMilestone{
+			Key:         "app_wrap_up",
+			RemainingMs: wrapUpRemMs,
+			FireAt:      wrapUpFireAt,
+			Urgent:      true,
+			Guidance:    "Wrap-up window — stop starting large new files or risky features. Finish styling and integration, run final app_backend_test + app_frontend_lint, visually inspect _preview/latest.png with inspect_images, call app_deploy so the live build is up to date, and conclude via goal(complete) + finish_entire_request before the deadline.",
+		})
+	}
+
+	// For budgets > 40m where app_wrap_up fires at 15% remaining (> 6m), add a
+	// dedicated final 3-minute reminder so the builder gets a crisp final push.
+	if totalDurationMs > 40*minMs && wrapUpRemMs > 3*minMs+tickGuardGapMs {
+		rem3m := 3 * minMs
+		fire3m := deadlineAt - rem3m
+		if len(out) == 0 || fire3m > out[len(out)-1].FireAt {
+			out = append(out, GoalMilestone{
+				Key:         "app_final_3m",
+				RemainingMs: rem3m,
+				FireAt:      fire3m,
+				Urgent:      true,
+				Guidance:    "Final 3 minutes — stop adding new features, finalize app_backend_test and app_frontend_lint, call app_deploy to verify the live build, and prepare to call finish_entire_request cleanly.",
+			})
+		}
+	}
+
+	// For 12m–40m budgets where wrap-up started at 4m–5m remaining, add an urgent
+	// 2-minute deploy check so undeployed edits never get caught by the hard deadline.
+	if totalDurationMs >= 12*minMs && totalDurationMs <= 40*minMs && wrapUpRemMs >= 3*minMs+30*secMs {
+		rem2m := 2 * minMs
+		fire2m := deadlineAt - rem2m
+		if len(out) == 0 || fire2m > out[len(out)-1].FireAt+30*secMs {
+			out = append(out, GoalMilestone{
+				Key:         "app_final_2m",
+				RemainingMs: rem2m,
+				FireAt:      fire2m,
+				Urgent:      true,
+				Guidance:    "Final 2 minutes — do NOT write big new files. If any changes are undeployed, run app_frontend_lint and app_deploy IMMEDIATELY so the user receives a live working app, then conclude cleanly via finish_entire_request.",
+			})
+		}
+	}
+
+	if totalDurationMs >= 10*minMs {
+		rem1m := 1 * minMs
+		fire1m := deadlineAt - rem1m
+		if len(out) == 0 || fire1m > out[len(out)-1].FireAt+30*secMs {
+			out = append(out, GoalMilestone{
+				Key:         "app_final_1m",
+				RemainingMs: rem1m,
+				FireAt:      fire1m,
+				Urgent:      true,
+				Guidance:    "Final 1-minute countdown — do not start risky refactors. Run app_deploy immediately if any source edits are undeployed, verify the live build, and call finish_entire_request before the deadline expires.",
+			})
+		}
+	}
+
+	return out, intervalMs
+}
+
+func goalMilestonesForState(g *GoalState) []GoalMilestone {
+	if g == nil || !g.HasDeadline() || g.TotalDurationMs <= 0 {
+		return nil
+	}
+	if g.AppBuilder {
+		startedAt := g.DeadlineAt - g.TotalDurationMs
+		ms, _ := ComputeAppBuilderGoalMilestones(startedAt, g.DeadlineAt, g.TotalDurationMs)
+		return ms
+	}
+	return ComputeGoalMilestones(g.DeadlineAt, g.TotalDurationMs)
+}
+
 // NextPendingGoalMilestone returns the earliest unfired milestone in chronological
 // order, or (_, false) if none remain.
 func NextPendingGoalMilestone(g *GoalState) (GoalMilestone, bool) {
 	if g == nil || !g.HasDeadline() || g.TotalDurationMs <= 0 {
 		return GoalMilestone{}, false
 	}
-	for _, ms := range ComputeGoalMilestones(g.DeadlineAt, g.TotalDurationMs) {
+	for _, ms := range goalMilestonesForState(g) {
 		if !g.HasFiredMilestone(ms.Key) {
 			return ms, true
 		}
@@ -639,7 +855,7 @@ func CollectDueGoalMilestones(g *GoalState, nowMs int64) []GoalMilestone {
 		return nil
 	}
 	var due []GoalMilestone
-	for _, ms := range ComputeGoalMilestones(g.DeadlineAt, g.TotalDurationMs) {
+	for _, ms := range goalMilestonesForState(g) {
 		if g.HasFiredMilestone(ms.Key) {
 			continue
 		}
@@ -648,6 +864,11 @@ func CollectDueGoalMilestones(g *GoalState, nowMs int64) []GoalMilestone {
 		}
 	}
 	return due
+}
+
+// FormatGoalElapsed renders a human-friendly compact elapsed duration.
+func FormatGoalElapsed(ms int64) string {
+	return FormatGoalRemaining(ms)
 }
 
 // FormatGoalRemaining renders a human-friendly compact remaining duration.
@@ -758,8 +979,124 @@ func FormatGoalUpdatedReminder(g *GoalState, now time.Time, userUpdate string) s
 	if strings.TrimSpace(userUpdate) != "" {
 		fmt.Fprintf(&b, "User update text: %s\n", strings.TrimSpace(userUpdate))
 	}
-	b.WriteString("Adjust your plan and any active subagents/Swarm workers immediately to match the updated goal.\n")
+	if g.AppBuilder {
+		b.WriteString("Adjust your app plan and implementation immediately to match the updated goal.\n")
+	} else {
+		b.WriteString("Adjust your plan and any active subagents/Swarm workers immediately to match the updated goal.\n")
+	}
 	b.WriteString("</goal-updated>\n</system-reminder>")
+	return b.String()
+}
+
+// FormatAppBuilderGoalActivationReminder builds the initial <system-reminder>
+// injected on an App Builder session's opening timed/untimed Goal turn.
+// Deliberately omits subagent/Swarm text and emphasizes full-budget quality
+// craft plus automatic periodic elapsed/remaining time check-ins.
+func FormatAppBuilderGoalActivationReminder(g *GoalState, now time.Time, clarifySummary string, intervalMs int64) string {
+	if g == nil {
+		return ""
+	}
+	nowMs := now.UnixMilli()
+	effectiveInterval := intervalMs
+	if effectiveInterval <= 0 {
+		effectiveInterval = g.PeriodicIntervalMs
+	}
+	if effectiveInterval <= 0 && g.HasDeadline() && g.TotalDurationMs > 0 {
+		_, effectiveInterval = ComputeAppBuilderGoalMilestones(g.DeadlineAt-g.TotalDurationMs, g.DeadlineAt, g.TotalDurationMs)
+	}
+
+	var b strings.Builder
+	b.WriteString("<system-reminder>\n")
+	if g.HasDeadline() && g.TotalDurationMs > 0 {
+		b.WriteString("[App Builder Timed Goal Active]\n")
+	} else {
+		b.WriteString("[App Builder Goal Active]\n")
+	}
+	fmt.Fprintf(&b, "Objective: %s\n", strings.TrimSpace(g.Objective))
+	writeGoalCriteriaLines(&b, g.CompletionCriteria)
+	if strings.TrimSpace(g.Notes) != "" {
+		fmt.Fprintf(&b, "Notes: %s\n", strings.TrimSpace(g.Notes))
+	}
+	if strings.TrimSpace(clarifySummary) != "" {
+		fmt.Fprintf(&b, "User clarifications:\n%s\n", strings.TrimSpace(clarifySummary))
+	}
+	if g.HasDeadline() && g.TotalDurationMs > 0 {
+		totalStr := FormatGoalRemaining(g.TotalDurationMs)
+		remStr := FormatGoalRemaining(g.RemainingMs(nowMs))
+		dlStr := time.UnixMilli(g.DeadlineAt).UTC().Format(time.RFC3339)
+		fmt.Fprintf(&b, "Time budget: %s (remaining: %s, deadline: %s).\n", totalStr, remStr, dlStr)
+		if effectiveInterval > 0 {
+			fmt.Fprintf(&b, "Automatic time updates: The harness will automatically inform you of elapsed and remaining time every %s — do NOT guess elapsed time or panic.\n", FormatGoalRemaining(effectiveInterval))
+		}
+		fmt.Fprintf(&b, "Full-Budget Quality Mandate & Vertical-Slice Rhythm: The user specifically allocated this full %s time budget to get an extraordinary, deep, complete, zero-shortcut app — NOT a stripped-down prototype finished in 3-5 minutes, AND NOT an undeployed pile of code that runs out of time before launching. Never use the timer as an excuse to deliver inferior quality. Keep each source file concise and modular (~150-350 lines per write; batch small modules in parallel — NEVER stall writing a single 1000+ line monolith) and follow a strict 3-phase iterative rhythm:\n1. First ~35-40%% of the budget: Land a complete, playable, tested (app_backend_test + app_frontend_lint), visually inspected (inspect_images on _preview/latest.png), and LIVE deployed (app_deploy) V1 BEFORE midpoint.\n2. Middle ~40-75%% of the budget: Use the remaining budget iteratively to elevate V1 into something extraordinary — expand zones/systems/content/audio/polish, capture named post-interaction screenshots via app_frontend_lint, inspect them visually with inspect_images, fix every visual/functional rough edge, and re-deploy (app_deploy) after each verified upgrade.\n3. Final wrap-up window (~25%% remaining): Stop risky refactors, run final verification + inspect_images + app_deploy, then conclude cleanly.\n", totalStr)
+	} else {
+		b.WriteString("Time budget: unlimited — work iteratively until every completion criterion is deeply built, verified, and deployed cleanly.\n")
+	}
+	b.WriteString("Execution contract: Use the `goal` tool (`get`, `progress`, `complete`, `blocked`) to record major milestones and assert completion only after all tests pass and `app_deploy` succeeds cleanly. An independent Goal Judge inspects your app files and verifies quality and deployment before marking the goal complete.\n")
+	b.WriteString("</system-reminder>")
+	return b.String()
+}
+
+// FormatAppBuilderGoalMilestoneReminder builds the append-only periodic
+// elapsed/remaining check-in reminder for an App Builder timed goal.
+func FormatAppBuilderGoalMilestoneReminder(g *GoalState, ms GoalMilestone, now time.Time) string {
+	if g == nil {
+		return ""
+	}
+	nowMs := now.UnixMilli()
+	elapsedMs := g.ElapsedMs(nowMs)
+	remMs := g.RemainingMs(nowMs)
+	pct := 0
+	if g.TotalDurationMs > 0 {
+		pct = int((elapsedMs * 100) / g.TotalDurationMs)
+		if pct < 0 {
+			pct = 0
+		}
+		if pct > 100 {
+			pct = 100
+		}
+	}
+	intervalMs := g.PeriodicIntervalMs
+	if intervalMs <= 0 && g.HasDeadline() && g.TotalDurationMs > 0 {
+		_, intervalMs = ComputeAppBuilderGoalMilestones(g.DeadlineAt-g.TotalDurationMs, g.DeadlineAt, g.TotalDurationMs)
+	}
+	dl := time.UnixMilli(g.DeadlineAt).UTC().Format(time.RFC3339)
+
+	var b strings.Builder
+	b.WriteString("<system-reminder>\n")
+	fmt.Fprintf(&b, "[App Builder Time Check — %s]\n", ms.Key)
+	fmt.Fprintf(&b, "Elapsed: %s / %s (%d%% used)\n", FormatGoalElapsed(elapsedMs), FormatGoalRemaining(g.TotalDurationMs), pct)
+	fmt.Fprintf(&b, "Remaining: %s (deadline: %s)\n", FormatGoalRemaining(remMs), dl)
+	if !ms.Urgent && intervalMs > 0 && remMs > intervalMs {
+		fmt.Fprintf(&b, "Next automatic time check in ~%s.\n", FormatGoalRemaining(intervalMs))
+	}
+	fmt.Fprintf(&b, "Guidance: %s\n", ms.Guidance)
+	fmt.Fprintf(&b, "Objective: %s\n", strings.TrimSpace(g.Objective))
+	b.WriteString("</system-reminder>")
+	return b.String()
+}
+
+// FormatAppBuilderGoalWrapUpDirective builds the mandatory wrap-up directive
+// delivered when an App Builder timed goal's hard deadline expires.
+func FormatAppBuilderGoalWrapUpDirective(g *GoalState, now time.Time) string {
+	var b strings.Builder
+	b.WriteString("<system-reminder>\n")
+	b.WriteString("[APP BUILDER GOAL DEADLINE EXPIRED — MANDATORY FINAL WRAP-UP]\n")
+	if g != nil {
+		fmt.Fprintf(&b, "Objective: %s\n", strings.TrimSpace(g.Objective))
+		if g.DeadlineAt > 0 {
+			fmt.Fprintf(&b, "Deadline reached at: %s (now: %s).\n",
+				time.UnixMilli(g.DeadlineAt).UTC().Format(time.RFC3339),
+				now.UTC().Format(time.RFC3339))
+		}
+	}
+	b.WriteString("Do NOT start any new edits, refactors, or risky changes.\n")
+	b.WriteString("If verified files are ready on disk and not yet deployed, you may make ONE quick app_deploy({}) call right now so the user receives a live working app — do NOT write or refactor code.\n")
+	b.WriteString("Then immediately produce a concise, honest, warm plain-language status report for the user via finish_entire_request (zero internal technical jargon) covering:\n")
+	b.WriteString("1. What IS built, verified, and live in the app right now.\n")
+	b.WriteString("2. What could not be finished before the time budget ended.\n")
+	b.WriteString("3. Recommended next steps if the user wants to run another timed build pass.\n")
+	b.WriteString("</system-reminder>")
 	return b.String()
 }
 
@@ -798,8 +1135,28 @@ func FormatGoalPostCompactionReminder(g *GoalState, now time.Time) string {
 	}
 	writeGoalProgressLines(&b, g.ProgressNotes)
 	if g.HasDeadline() {
-		b.WriteString(formatDeadlineLine(g, now))
-		b.WriteByte('\n')
+		if g.AppBuilder && g.TotalDurationMs > 0 {
+			nowMs := now.UnixMilli()
+			elapsedMs := g.ElapsedMs(nowMs)
+			remMs := g.RemainingMs(nowMs)
+			pct := int((elapsedMs * 100) / g.TotalDurationMs)
+			if pct < 0 {
+				pct = 0
+			}
+			if pct > 100 {
+				pct = 100
+			}
+			fmt.Fprintf(&b, "Elapsed: %s / %s (%d%% used) | Remaining: %s (deadline: %s).\n",
+				FormatGoalElapsed(elapsedMs),
+				FormatGoalRemaining(g.TotalDurationMs),
+				pct,
+				FormatGoalRemaining(remMs),
+				time.UnixMilli(g.DeadlineAt).UTC().Format(time.RFC3339),
+			)
+		} else {
+			b.WriteString(formatDeadlineLine(g, now))
+			b.WriteByte('\n')
+		}
 	}
 	b.WriteString("</system-reminder>")
 	return b.String()

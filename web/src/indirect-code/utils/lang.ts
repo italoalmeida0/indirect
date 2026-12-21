@@ -544,27 +544,50 @@ export async function highlightCodeLines(lines: string[], language?: string): Pr
   return highlightKnownStream(hljs, lines, language);
 }
 
+/** Fence languages that must stay unhighlighted plain text (never fall back to highlightAuto). */
+export const PLAIN_CODE_LANGS = new Set([
+  "mermaid",
+  "text",
+  "txt",
+  "plain",
+  "plaintext",
+  "log",
+  "csv",
+  "ascii",
+  "output",
+]);
+
+export function isPlainCodeLanguage(language?: string): boolean {
+  if (!language) return true;
+  const norm = language.trim().toLowerCase();
+  return !norm || PLAIN_CODE_LANGS.has(norm);
+}
+
 /**
- * Synchronous live block highlighting with preloaded hljs. Returns null
- * until loading finishes; callers retain source text and retry on readiness.
+ * Synchronous live block highlighting with preloaded hljs.
+ * Matches `highlightCodeLinesSync`: ONLY highlights explicitly recognized
+ * languages via `hljs.getLanguage(lang)` — NEVER runs `hljs.highlightAuto`
+ * on streaming, untagged, plain-text, mermaid, or unrecognized fences.
+ * Returns null while hljs is still loading OR when the language is plain/unknown.
  */
 export function highlightCodeSync(text: string, language?: string): string | null {
+  if (!language) return null;
+  const norm = language.trim().toLowerCase();
+  if (!norm || PLAIN_CODE_LANGS.has(norm)) return null;
   const hljs = hljsSyncCache;
   if (!hljs) return null;
+  if (typeof hljs.getLanguage !== "function" || !hljs.getLanguage(norm)) return null;
   const src = text || "";
-  let html: string;
-  if (language && typeof hljs.getLanguage === "function" && hljs.getLanguage(language)) {
-    html = hljs.highlight(src, { language, ignoreIllegals: true }).value;
-  } else if (typeof hljs.highlightAuto === "function") {
-    html = hljs.highlightAuto(src).value;
-  } else {
-    return null;
-  }
+  const html = hljs.highlight(src, { language: norm, ignoreIllegals: true }).value;
   return mapHljsClasses(html);
 }
 
 export async function highlightCode(text: string, language?: string): Promise<string> {
   const src = text || "";
+  if (language) {
+    const norm = language.trim().toLowerCase();
+    if (PLAIN_CODE_LANGS.has(norm)) return escapeHtml(src);
+  }
   const hljs = await getHljs();
   let html: string;
   if (language && typeof hljs.getLanguage === "function" && hljs.getLanguage(language)) {

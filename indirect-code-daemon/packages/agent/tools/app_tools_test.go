@@ -20,8 +20,7 @@ type mockAppBridge struct {
 	backendCode  string
 	backendRes   AppBackendTestResult
 	backendErr   error
-	lintCode     string
-	lintMockRPC  json.RawMessage
+	lintOpts     AppFrontendLintOptions
 	lintRes      AppFrontendLintResult
 	lintErr      error
 	deployCalled bool
@@ -47,9 +46,8 @@ func (m *mockAppBridge) TestBackend(_ context.Context, testCode string) (AppBack
 	return m.backendRes, m.backendErr
 }
 
-func (m *mockAppBridge) LintFrontend(_ context.Context, testCode string, mockRPC json.RawMessage) (AppFrontendLintResult, error) {
-	m.lintCode = testCode
-	m.lintMockRPC = mockRPC
+func (m *mockAppBridge) LintFrontend(_ context.Context, opts AppFrontendLintOptions) (AppFrontendLintResult, error) {
+	m.lintOpts = opts
 	return m.lintRes, m.lintErr
 }
 
@@ -324,8 +322,11 @@ func TestAppFrontendLintToolFormattingAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(string(b.lintMockRPC), `"listBosses"`) {
-		t.Fatalf("mock_rpc lost nested key casing: %s", b.lintMockRPC)
+	if !strings.Contains(string(b.lintOpts.MockRPC), `"listBosses"`) {
+		t.Fatalf("mock_rpc lost nested key casing: %s", b.lintOpts.MockRPC)
+	}
+	if b.lintOpts.ScreenshotName != "latest" || b.lintOpts.Theme != "dark" || b.lintOpts.Screenshot != nil {
+		t.Fatalf("unexpected default lint options: %+v", b.lintOpts)
 	}
 	txt := extractResultText(res)
 	for _, want := range []string{
@@ -343,14 +344,57 @@ func TestAppFrontendLintToolFormattingAndValidation(t *testing.T) {
 		t.Fatalf("ok attr = %q, want false", envAttr(res, "ok"))
 	}
 
-	// Clean OK pass.
-	b.lintRes = AppFrontendLintResult{OK: true, DurationMs: 120}
-	res, err = tool.Execute(context.Background(), json.RawMessage(`{}`), nil)
+	// Invalid theme or non-positive viewport rejected.
+	for _, bad := range []string{
+		`{"theme":"sepia"}`,
+		`{"viewport":{"width":0}}`,
+		`{"viewport":{"height":-5}}`,
+	} {
+		if _, err := tool.Execute(context.Background(), json.RawMessage(bad), nil); err == nil {
+			t.Fatalf("expected error for args %s", bad)
+		}
+	}
+
+	// Clean OK pass with screenshot metadata, clamped viewport, sanitized screenshot_name, and stripped base64.
+	b.lintRes = AppFrontendLintResult{
+		OK:               true,
+		DurationMs:       120,
+		ScreenshotBase64: "SHOULD_NEVER_LEAK_BASE64",
+		ScreenshotPath:   "_preview/combat-view.png",
+		ScreenshotWidth:  1280,
+		ScreenshotHeight: 720,
+		Theme:            "light",
+	}
+	res, err = tool.Execute(context.Background(), json.RawMessage(`{"screenshot":true,"screenshot_name":"../combat/view.png","theme":"light","viewport":{"width":200,"height":3000}}`), nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if txt := extractResultText(res); !strings.Contains(txt, "FRONTEND LINT OK (120ms)") {
+	if b.lintOpts.Screenshot == nil || !*b.lintOpts.Screenshot {
+		t.Fatalf("expected Screenshot=true, got %+v", b.lintOpts.Screenshot)
+	}
+	if b.lintOpts.ScreenshotName != "combat-view" {
+		t.Fatalf("expected sanitized ScreenshotName=combat-view, got %q", b.lintOpts.ScreenshotName)
+	}
+	if b.lintOpts.Theme != "light" || b.lintOpts.ViewportWidth != 320 || b.lintOpts.ViewportHeight != 1440 {
+		t.Fatalf("unexpected normalized lint opts: %+v", b.lintOpts)
+	}
+	txt = extractResultText(res)
+	if !strings.Contains(txt, "FRONTEND LINT OK (120ms)") {
 		t.Fatalf("unexpected OK text: %q", txt)
+	}
+	wantShotLine := `Screenshot saved: _preview/combat-view.png (1280x720, light) — call inspect_images({ paths: ["_preview/combat-view.png"], prompt: "..." }) to visually inspect the rendered UI, layout, canvas graphics, contrast, and polish.`
+	if !strings.Contains(txt, wantShotLine) {
+		t.Fatalf("missing screenshot guidance line:\nwant: %s\ngot:\n%s", wantShotLine, txt)
+	}
+	if strings.Contains(txt, "SHOULD_NEVER_LEAK_BASE64") {
+		t.Fatalf("raw base64 leaked into tool output text")
+	}
+	if envAttr(res, "screenshot") != "_preview/combat-view.png" {
+		t.Fatalf("expected screenshot attr, got %+v", res.Attrs)
+	}
+	detMap, _ := res.Details.(map[string]any)
+	if detLint, ok := detMap["lint"].(AppFrontendLintResult); !ok || detLint.ScreenshotBase64 != "" {
+		t.Fatalf("raw base64 leaked into Details[lint]: %+v", res.Details)
 	}
 
 	// Bridge error propagation.

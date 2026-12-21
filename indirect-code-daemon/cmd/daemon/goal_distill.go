@@ -110,6 +110,35 @@ Rules:
 - Language (STRICT): Detect the language the user wrote in <user_goal_prompt> and write EVERY field (objective, completion_criteria, notes) strictly in that exact same language. NEVER translate the goal into English or another language.
 - Keep objective concise.`
 
+const appBuilderGoalDistillSystemPromptAllowClarify = `You are a fast App Studio Goal distiller for Personal Apps.
+Read the user's app request (plus any existing app context or prior goal when editing) and choose ONE structured tool call:
+1. Call set_goal_definition when the request is clear enough to design and build right away (prefer proceeding immediately whenever the request is clear!).
+   - objective: crisp 1-2 sentence summary of the personal app or upgrade to build (NEVER copy long raw prompts verbatim).
+   - completion_criteria: 3-10 concrete, ambitious, verifiable acceptance criteria calibrated to the FULL allocated Time budget (e.g. for 15m, 30m, or 1h+, specify rich core systems, deep interactive functionality, visual craft & responsiveness, real persistence/edge cases, and complete verification). NEVER dumb down a complex request (such as an RPG, voxel sandbox, ERP, dashboard, or media/video app) into a toy prototype!
+   - ALWAYS include concrete app verification criteria: backend tests via app_backend_test (when a backend is needed), interactive UI and user-flow tests via app_frontend_lint with real test assertions, and a verified live deployment via app_deploy.
+   - notes: optional brief product preferences, visual direction, or scope boundaries.
+2. Call ask_goal_clarification ONLY when genuine product/experience ambiguity would risk building the wrong app.
+   - Ask 1-3 concise, warm, plain-language product/experience questions with concrete options (e.g. core style, key workflow, visual vibe, or feature focus).
+   - ZERO technical jargon! NEVER ask about React, QuickJS, CSS frameworks, RPC protocols, databases, or internal architecture.
+
+Rules:
+- ALWAYS respond via a tool call (set_goal_definition or ask_goal_clarification).
+- Do NOT implement or answer the request yourself.
+- Language (STRICT): Detect the exact language the user wrote in <user_goal_prompt> and write EVERY field strictly in that exact same language — including objective, completion_criteria, notes, and (when clarifying) every header, question, and selectable option. NEVER translate into English or another language.
+- Keep objective concise.`
+
+const appBuilderGoalDistillSystemPromptMustDefine = `You are a fast App Studio Goal distiller for Personal Apps.
+Read the user's app request, any existing app context, any prior goal, and any clarification answers, and call set_goal_definition.
+- objective: crisp 1-2 sentence summary of the personal app or upgrade to build (NEVER copy long raw prompts verbatim).
+- completion_criteria: 3-10 concrete, ambitious, verifiable acceptance criteria calibrated to the FULL allocated Time budget (e.g. for 15m, 30m, or 1h+, specify rich core systems, deep interactive functionality, visual craft & responsiveness, real persistence/edge cases, and complete verification). NEVER dumb down a complex request (such as an RPG, voxel sandbox, ERP, dashboard, or media/video app) into a toy prototype!
+- ALWAYS include concrete app verification criteria: backend tests via app_backend_test (when a backend is needed), interactive UI and user-flow tests via app_frontend_lint with real test assertions, and a verified live deployment via app_deploy.
+- notes: optional brief product preferences, visual direction, or scope boundaries (zero technical jargon).
+
+Rules:
+- ALWAYS call set_goal_definition. Do NOT ask further questions and do NOT implement or answer the request yourself.
+- Language (STRICT): Detect the exact language the user wrote in <user_goal_prompt> and write EVERY field (objective, completion_criteria, notes) strictly in that exact same language. NEVER translate into English or another language.
+- Keep objective concise.`
+
 // goalDistillQA pairs one clarification question with the user's selected answer(s).
 type goalDistillQA struct {
 	Question string
@@ -123,6 +152,8 @@ type goalDistillInput struct {
 	AllowClarification bool
 	HasDeadline        bool
 	DeadlineSummary    string
+	IsAppBuilder       bool
+	AppContext         string
 }
 
 type goalDefinition struct {
@@ -281,6 +312,15 @@ func parseAskGoalClarificationArgs(raw json.RawMessage) (*tools.QuestionRequest,
 
 func buildGoalDistillUserPrompt(in goalDistillInput) string {
 	var b strings.Builder
+	if in.IsAppBuilder && strings.TrimSpace(in.AppContext) != "" {
+		appCtx := strings.TrimSpace(in.AppContext)
+		if runes := []rune(appCtx); len(runes) > 3500 {
+			appCtx = string(runes[:3500]) + "…"
+		}
+		b.WriteString("<existing_app_context>\n")
+		b.WriteString(appCtx)
+		b.WriteString("\n</existing_app_context>\n\n")
+	}
 	if in.PriorGoal != nil && strings.TrimSpace(in.PriorGoal.Objective) != "" {
 		b.WriteString("<prior_goal>\n")
 		fmt.Fprintf(&b, "Objective: %s\n", strings.TrimSpace(in.PriorGoal.Objective))
@@ -331,6 +371,12 @@ func fallbackGoalDefinition(in goalDistillInput) *goalDefinition {
 	var criteria []string
 	if in.PriorGoal != nil && len(in.PriorGoal.CompletionCriteria) > 0 && strings.TrimSpace(in.RawPrompt) == "" {
 		criteria = append([]string(nil), in.PriorGoal.CompletionCriteria...)
+	} else if in.IsAppBuilder {
+		criteria = []string{
+			"Deliver a complete, polished, responsive personal app fulfilling every requirement in the prompt",
+			"Verify backend endpoints with app_backend_test (when backend is used) and interactive UI flows with app_frontend_lint",
+			"Deploy the verified app cleanly with app_deploy before concluding",
+		}
 	} else {
 		criteria = []string{
 			"Deliver all requirements stated in the user's goal prompt",
@@ -371,7 +417,14 @@ func distillGoal(ctx context.Context, client provider.Client, model provider.Mod
 
 	sysPrompt := goalDistillSystemPromptMustDefine
 	availTools := []provider.Tool{setGoalDefinitionTool}
-	if in.AllowClarification {
+	if in.IsAppBuilder {
+		if in.AllowClarification {
+			sysPrompt = appBuilderGoalDistillSystemPromptAllowClarify
+			availTools = []provider.Tool{setGoalDefinitionTool, askGoalClarificationTool}
+		} else {
+			sysPrompt = appBuilderGoalDistillSystemPromptMustDefine
+		}
+	} else if in.AllowClarification {
 		sysPrompt = goalDistillSystemPromptAllowClarify
 		availTools = []provider.Tool{setGoalDefinitionTool, askGoalClarificationTool}
 	}

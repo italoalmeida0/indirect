@@ -12,7 +12,15 @@ import type { DaemonCommand } from "../daemon-protocol";
 import { commandIcon, fileIcon, hasFileIcon } from "../files";
 import type { LightboxItem } from "../hooks/useImageLightbox";
 import { sharedBlobUrlCache } from "../utils/blobUrlCache";
-import { escapeHtml, highlightCodeSync, languageForPath, preloadCodeHighlight } from "../utils/lang";
+import {
+  escapeHtml,
+  highlightCodeSync,
+  isCodeHighlightReady,
+  isPlainCodeLanguage,
+  languageForPath,
+  preloadCodeHighlight,
+} from "../utils/lang";
+import { hasNonWhitespace } from "../live";
 import {
   parseLocalMarkdownFileHref,
   parseLocalMarkdownImagePath,
@@ -51,8 +59,21 @@ const validMathNodes = new WeakSet<Element>();
 const mathDelim = new WeakMap<Element, string>();
 const tableAlignments = new WeakMap<Element, string[]>();
 const highlightedAt = new WeakMap<Element, number>();
+const highlightedSource = new WeakMap<Element, string>();
+const GUTTER_LINE_RE = /^\d+:/m;
 const sourceCode = (code: Element) => codeSource.get(code) ?? code.textContent ?? "";
-const copyCode = (code: Element) => sourceCode(code).split("\n").map((line) => line.replace(/^\d+:/, "")).join("\n");
+const copyCode = (code: Element) => {
+  const raw = sourceCode(code);
+  return GUTTER_LINE_RE.test(raw) ? raw.replace(/^\d+:/gm, "") : raw;
+};
+
+/** Adaptive live highlight throttle while a recognized-language fence is still streaming. */
+function codeHighlightThrottleMs(len: number): number {
+  if (len < 512) return 100;
+  if (len <= 4096) return 220;
+  if (len <= 16384) return 450;
+  return 800;
+}
 
 /* ------------------------------------------------------------------ */
 /* Small classnames helper.      */
@@ -153,6 +174,8 @@ interface NodeStack {
   nodes: Element[];
   index: number;
   dirty: Set<Element>;
+  hreflessAnchors: Set<Element>;
+  dollarContainers: WeakSet<Element>;
   cleanup: (() => void)[];
   endingParser?: boolean;
 }
@@ -313,7 +336,14 @@ function decorateSwarmMarkdownLink(el: Element) {
 }
 
 function makeRenderer(root: HTMLElement, opts: TarnavRendererOptions) {
-  const data: NodeStack = { nodes: [root], index: 0, dirty: new Set(), cleanup: [] };
+  const data: NodeStack = {
+    nodes: [root],
+    index: 0,
+    dirty: new Set(),
+    hreflessAnchors: new Set(),
+    dollarContainers: new WeakSet(),
+    cleanup: [],
+  };
 
   function current(): Element {
     return data.nodes[data.index];
@@ -447,6 +477,7 @@ function makeRenderer(root: HTMLElement, opts: TarnavRendererOptions) {
       if (spec.tag === "a") {
         el.setAttribute("target", "_blank");
         el.setAttribute("rel", "noopener noreferrer");
+        data.hreflessAnchors.add(el);
       }
       if (spec.tag === "img") {
         el.setAttribute("loading", "lazy");
@@ -495,6 +526,14 @@ function makeRenderer(root: HTMLElement, opts: TarnavRendererOptions) {
       const last = el.lastChild;
       if (last?.nodeType === Node.TEXT_NODE) (last as Text).appendData(text);
       else el.appendChild(document.createTextNode(text));
+      if (text.includes("$")) {
+        for (let i = data.index; i >= 1; i--) {
+          const ancestor = data.nodes[i];
+          if (ancestor && DIGIT_MATH_CONTAINERS.has(ancestor.tagName)) {
+            data.dollarContainers.add(ancestor);
+          }
+        }
+      }
       data.dirty.add(el);
       // Tag code nodes touched by this push so the "block" strategy can
       // highlight/icons ONLY what changed (instead of the whole document).
@@ -512,6 +551,7 @@ function makeRenderer(root: HTMLElement, opts: TarnavRendererOptions) {
       }
       if (type === Attr.Href && el.tagName === "A") {
         el.setAttribute("href", value);
+        data.hreflessAnchors.delete(el);
         if (parseSwarmHref(value)) {
           if (el.hasAttribute("data-local-file-path")) {
             el.removeAttribute("data-local-file-path");
@@ -685,7 +725,7 @@ function looksLikeAccidentalDollarSpan(tex: string, host: HTMLElement): boolean 
   if (
     !/\\[a-zA-Z]+/.test(tex) &&
     (/^[A-Z]{2,}_[A-Z0-9_]{2,}(?:["'/\s,;:.)]|$)/.test(tex) ||
-      /^[A-Z]{2,}[A-Z0-9_]*["'/]/.test(tex))
+      /^[A-Z]{2}[A-Z0-9_]*["'/]/.test(tex))
   ) {
     return true;
   }
@@ -731,17 +771,18 @@ function katexOne(host: HTMLElement) {
   let seed = host.getAttribute("data-latex");
   if (seed == null) {
     seed = host.textContent ?? "";
-    if (!seed.trim()) return;
+    if (!hasNonWhitespace(seed)) return;
     host.setAttribute("data-latex", seed);
   } else {
     let extra = "";
-    for (const n of host.childNodes) {
-      if (n.nodeType === 3) extra += n.textContent ?? "";
+    for (let i = 0; i < host.childNodes.length; i++) {
+      const n = host.childNodes[i];
+      if (n && n.nodeType === 3) extra += n.textContent ?? "";
     }
     if (extra) seed = seed + extra;
   }
   const tex = seed;
-  if (!tex.trim()) return;
+  if (!hasNonWhitespace(tex)) return;
   const isBlock = host.tagName === "EQUATION-BLOCK";
   const delim = mathDelim.get(host) ?? (isBlock ? "$$" : "$");
   const isClosed = closedNodes.has(host);
@@ -751,8 +792,9 @@ function katexOne(host: HTMLElement) {
   host.setAttribute("data-latex", tex);
   host.setAttribute("data-katex-tex", renderKey);
   // Drop consumed raw text nodes (keep only the rendered span + future input).
-  for (const n of [...host.childNodes]) {
-    if (n.nodeType === 3) host.removeChild(n);
+  for (let i = host.childNodes.length - 1; i >= 0; i--) {
+    const n = host.childNodes[i];
+    if (n && n.nodeType === 3) host.removeChild(n);
   }
 
   // Closed single-dollar inline span that was aborted/unclosed or looks like
@@ -768,22 +810,20 @@ function katexOne(host: HTMLElement) {
     }
   }
 
-  // Still streaming: never flash red errors on half-typed formulas. Render
-  // only when the current prefix parses cleanly; otherwise show neutral raw text.
+  // Still streaming: never run throwing KaTeX parses + 28-regex repairs on
+  // half-typed formulas every frame. Mutate a single lightweight pending span
+  // in place until the closing delimiter arrives, then render KaTeX once.
   if (!isClosed) {
-    const span = document.createElement("span");
-    span.className = "katex-holder";
-    if ((!isBlock && delim === "$" && looksLikeAccidentalDollarSpan(tex, host)) || !renderKatexStrict(tex, span, isBlock)) {
-      if (!host.querySelector(".katex-holder")) {
-        const preview = document.createElement("span");
-        preview.className = "rc-math-pending";
-        preview.textContent = !isBlock && delim === "$" ? `$${tex}` : tex;
-        host.replaceChildren(preview);
-      }
-      return;
+    const rawPreview = !isBlock && delim === "$" ? `$${tex}` : tex;
+    const existing = host.children[0] as HTMLElement | undefined;
+    if (existing && existing.className === "rc-math-pending") {
+      existing.textContent = rawPreview;
+    } else {
+      const preview = document.createElement("span");
+      preview.className = "rc-math-pending";
+      preview.textContent = rawPreview;
+      host.replaceChildren(preview);
     }
-    ensureKatexCss();
-    host.replaceChildren(span);
     return;
   }
 
@@ -811,9 +851,9 @@ function katexOne(host: HTMLElement) {
 
 /** Map a fence language to an hljs id (same rules as the app's CodeBlock). */
 function hljsLang(fenceLang: string): string | undefined {
-  const l = fenceLang.toLowerCase();
-  if (!l) return undefined;
-  return (
+  const l = fenceLang.trim().split(/\s+/, 1)[0]?.toLowerCase() ?? "";
+  if (!l || isPlainCodeLanguage(l)) return undefined;
+  const mapped =
     languageForPath(`file.${l}`) ??
     (l === "ts" ? "typescript"
     : l === "js" ? "javascript"
@@ -821,8 +861,8 @@ function hljsLang(fenceLang: string): string | undefined {
     : l === "shell" || l === "sh" ? "bash"
     : l === "c++" ? "cpp"
     : l === "c#" ? "csharp"
-    : l)
-  );
+    : l);
+  return mapped && !isPlainCodeLanguage(mapped) ? mapped : undefined;
 }
 
 /**
@@ -830,12 +870,11 @@ function hljsLang(fenceLang: string): string | undefined {
  * carry `<number>:` prefixes (same split as the app's CodeBlock).
  */
 function applyCodeHtml(code: HTMLElement, text: string, html: string, noNestedScroll?: boolean) {
-  const lines = text.split("\n");
-  const hasGutter = lines.some((l) => /^\d+:/.test(l));
-  if (!hasGutter) {
+  if (!GUTTER_LINE_RE.test(text)) {
     code.innerHTML = html;
     return;
   }
+  const lines = text.split("\n");
   const htmlLines = html.split("\n");
   const rowCls = noNestedScroll
     ? "flex items-start py-0.5 leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] break-words hover:bg-surface-muted/40"
@@ -1501,23 +1540,58 @@ function postPassSync(host: HTMLElement, opts: TarnavRendererOptions, data: Node
   }
   for (const el of dirties) {
     if (!host.contains(el)) continue;
-    if (el.tagName === "A") unwrapHreflessAnchor(el);
+    if (el.tagName === "A") {
+      unwrapHreflessAnchor(el);
+      if (!host.contains(el) || el.hasAttribute("href")) data.hreflessAnchors.delete(el);
+    }
     else if (el.tagName === "IMG") hydrateMarkdownImage(el as HTMLImageElement, host, opts, data.cleanup);
     else if ((el.tagName === "EQUATION-INLINE" || el.tagName === "EQUATION-BLOCK") && opts.math !== false) katexOne(el as HTMLElement);
     else if (el.matches("code[data-hl]") && opts.highlight !== false) {
       const code = el as HTMLElement;
-      const text = sourceCode(code);
-      // Keep large fences live without repeatedly highlighting their entire
-      // growing source at display refresh rate. Completion always flushes.
-      const remaining = 120 - (performance.now() - (highlightedAt.get(code) ?? -Infinity));
-      if (text.length > 16384 && !closedNodes.has(code) && remaining > 0) {
-        data.dirty.add(code); retryIn = Math.min(retryIn, remaining); continue;
-      }
-      const html = highlightCodeSync(copyCode(code), hljsLang(code.parentElement?.getAttribute("data-language") ?? ""));
-      if (html != null) { applyCodeHtml(code, text, html, opts.noNestedScroll); highlightedAt.set(code, performance.now()); }
-      else data.dirty.add(el); // The initial async language load retries this set.
-      if (opts.mermaid !== false && closedNodes.has(code)) {
-        renderMermaidFence(code, host, data.cleanup);
+      const isClosed = closedNodes.has(code);
+      const rawLang = (code.parentElement?.getAttribute("data-language") ?? "").trim().split(/\s+/, 1)[0]?.toLowerCase() ?? "";
+      if (rawLang === "mermaid") {
+        // Never syntax-highlight mermaid fences: renderMermaidFence replaces the <pre> on close.
+        if (opts.mermaid !== false && isClosed) {
+          renderMermaidFence(code, host, data.cleanup);
+        }
+      } else {
+        const lang = hljsLang(rawLang);
+        const text = sourceCode(code);
+        if (lang && text.length > 0) {
+          const hlKey = `${lang}\0${text}`;
+          if (highlightedSource.get(code) !== hlKey) {
+            if (!isCodeHighlightReady()) {
+              data.dirty.add(code); // Retry once async hljs preload resolves.
+            } else {
+              const throttleMs = codeHighlightThrottleMs(text.length);
+              const now = performance.now();
+              const remaining = throttleMs - (now - (highlightedAt.get(code) ?? -Infinity));
+              if (!isClosed && remaining > 0) {
+                data.dirty.add(code);
+                retryIn = Math.min(retryIn, remaining);
+              } else {
+                const html = highlightCodeSync(copyCode(code), lang);
+                if (html != null) {
+                  applyCodeHtml(code, text, html, opts.noNestedScroll);
+                  highlightedAt.set(code, now);
+                  highlightedSource.set(code, hlKey);
+                } else if (isClosed) {
+                  if (GUTTER_LINE_RE.test(text)) {
+                    applyCodeHtml(code, text, escapeHtml(copyCode(code)), opts.noNestedScroll);
+                  }
+                  highlightedSource.set(code, hlKey);
+                }
+              }
+            }
+          }
+        } else if (isClosed && text.length > 0 && GUTTER_LINE_RE.test(text)) {
+          const hlKey = `plain\0${text}`;
+          if (highlightedSource.get(code) !== hlKey) {
+            applyCodeHtml(code, text, escapeHtml(copyCode(code)), opts.noNestedScroll);
+            highlightedSource.set(code, hlKey);
+          }
+        }
       }
     } else if (el.matches('code[data-streamdown="inline-code"]')) {
       unwrapBogusInlineCode(el);
@@ -1526,10 +1600,23 @@ function postPassSync(host: HTMLElement, opts: TarnavRendererOptions, data: Node
       normalizeTableRow(el, opts.noNestedScroll);
     }
     if (DIGIT_MATH_CONTAINERS.has(el.tagName) && closedNodes.has(el) && host.contains(el)) {
-      for (const anchor of [...el.querySelectorAll('a[data-streamdown="link"]:not([href])')]) {
-        unwrapHreflessAnchor(anchor);
+      if (data.hreflessAnchors.size > 0) {
+        for (const anchor of [...data.hreflessAnchors]) {
+          if (!host.contains(anchor) || anchor.hasAttribute("href")) {
+            data.hreflessAnchors.delete(anchor);
+            continue;
+          }
+          if (el.contains(anchor)) {
+            unwrapHreflessAnchor(anchor);
+            if (!host.contains(anchor) || anchor.hasAttribute("href")) {
+              data.hreflessAnchors.delete(anchor);
+            }
+          }
+        }
       }
-      if (opts.math !== false) hydrateDigitStartInlineMath(el);
+      if (opts.math !== false && data.dollarContainers.has(el)) {
+        hydrateDigitStartInlineMath(el);
+      }
     }
     el.removeAttribute("data-dirty");
   }
@@ -1577,7 +1664,17 @@ export function mountTarnavMarkdownHost(
   let host = initialHost!;
   let view: ReturnType<typeof makeRenderer> | undefined;
   let p: Parser | undefined;
-  let fed = "";
+  let fedLen = 0;
+  let lastFullRef = "";
+  let fedShort = "";
+  let fedHead = "";
+  let fedQ1 = "";
+  let fedQ1Pos = 0;
+  let fedMid = "";
+  let fedMidPos = 0;
+  let fedQ3 = "";
+  let fedQ3Pos = 0;
+  let fedTail = "";
   let previousCR = false;
   let sourceLine = "";
   let ended = false;
@@ -1586,6 +1683,50 @@ export function mountTarnavMarkdownHost(
   let mounted = Boolean(initialHost);
   let lastBasic: boolean | undefined;
   let lastMath: boolean | undefined;
+  function recordFedPrefix(full: string, end: number) {
+    lastFullRef = full;
+    fedLen = end;
+    if (end <= 256) {
+      fedShort = full.slice(0, end);
+      fedHead = "";
+      fedQ1 = "";
+      fedMid = "";
+      fedQ3 = "";
+      fedTail = "";
+      return;
+    }
+    fedShort = "";
+    fedHead = full.slice(0, 32);
+    fedTail = full.slice(end - 32, end);
+    fedQ1Pos = (end >>> 2) - 8;
+    fedQ1 = full.slice(fedQ1Pos, fedQ1Pos + 16);
+    fedMidPos = (end >>> 1) - 16;
+    fedMid = full.slice(fedMidPos, fedMidPos + 32);
+    fedQ3Pos = ((end * 3) >>> 2) - 8;
+    fedQ3 = full.slice(fedQ3Pos, fedQ3Pos + 16);
+  }
+  function matchesFedPrefix(full: string, streaming: boolean): boolean {
+    if (fedLen === 0) return true;
+    if (full === lastFullRef) return true;
+    if (full.length < fedLen) return false;
+    if (fedLen <= 256) return full.startsWith(fedShort);
+    if (full.length === fedLen) {
+      return full === (lastFullRef.length === fedLen ? lastFullRef : lastFullRef.slice(0, fedLen));
+    }
+    if (
+      !full.startsWith(fedHead) ||
+      full.slice(fedLen - 32, fedLen) !== fedTail ||
+      full.slice(fedMidPos, fedMidPos + 32) !== fedMid ||
+      full.slice(fedQ1Pos, fedQ1Pos + 16) !== fedQ1 ||
+      full.slice(fedQ3Pos, fedQ3Pos + 16) !== fedQ3
+    ) {
+      return false;
+    }
+    if (!streaming) {
+      return full.startsWith(lastFullRef.length === fedLen ? lastFullRef : lastFullRef.slice(0, fedLen));
+    }
+    return true;
+  }
   const isMathEnabled = (props: TarnavMarkdownProps) =>
     typeof props.math === "boolean" ? props.math : !props.mode || props.mode === "full";
   const renderOpts = (): TarnavRendererOptions => {
@@ -1636,7 +1777,18 @@ export function mountTarnavMarkdownHost(
     lastMath = isMathEnabled(props);
     view = makeRenderer(host, renderOpts());
     p = parser(view, { basic: lastBasic, math: lastMath });
-    view.data.parser = p; fed = ""; previousCR = false; sourceLine = ""; ended = false;
+    view.data.parser = p;
+    fedLen = 0;
+    lastFullRef = "";
+    fedShort = "";
+    fedHead = "";
+    fedQ1 = "";
+    fedMid = "";
+    fedQ3 = "";
+    fedTail = "";
+    previousCR = false;
+    sourceLine = "";
+    ended = false;
   }
   function hydrateLocalImages() {
     if (!mounted || !host || !view) return;
@@ -1653,10 +1805,19 @@ export function mountTarnavMarkdownHost(
     const full = props.children || "";
     const curBasic = props.mode === "basic";
     const curMath = isMathEnabled(props);
-    if (!p || curBasic !== lastBasic || curMath !== lastMath || !full.startsWith(fed) || (ended && full !== fed)) reset();
-    const end = syncFull ? full.length : Math.min(full.length, fed.length + 8192);
-    if (end > fed.length) {
-      const appended = full.slice(fed.length, end);
+    const needsReset =
+      !p ||
+      curBasic !== lastBasic ||
+      curMath !== lastMath ||
+      (ended
+        ? full.length !== fedLen ||
+          (full !== lastFullRef &&
+            full !== (lastFullRef.length === fedLen ? lastFullRef : lastFullRef.slice(0, fedLen)))
+        : !matchesFedPrefix(full, Boolean(props.streaming)));
+    if (needsReset) reset();
+    const end = syncFull ? full.length : Math.min(full.length, fedLen + 8192);
+    if (end > fedLen) {
+      const appended = full.slice(fedLen, end);
       // Normalize only the new slice; a CRLF pair can cross chunk boundaries.
       const chunk = previousCR && appended.startsWith("\n") ? appended.slice(1) : appended;
       previousCR = appended.endsWith("\r");
@@ -1677,7 +1838,7 @@ export function mountTarnavMarkdownHost(
       sourceLine += normalized.slice(start);
       parser_write(p!, normalized.slice(start));
     }
-    fed = full.slice(0, end);
+    recordFedPrefix(full, end);
     if (end === full.length && !props.streaming && !ended) {
       view!.data.endingParser = true;
       parser_end(p!);
@@ -1714,7 +1875,7 @@ export function mountTarnavMarkdownHost(
   }, () => {
     if (!mounted) return;
     const props = getProps();
-    if (!props.streaming && !ended && fed.length === 0 && visible() && (props.children || "").length > 0) {
+    if (!props.streaming && !ended && fedLen === 0 && visible() && (props.children || "").length > 0) {
       untrack(() => update(true));
       return;
     }

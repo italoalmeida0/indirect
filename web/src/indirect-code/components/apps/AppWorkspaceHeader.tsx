@@ -1,25 +1,39 @@
-import { Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show, useContext } from "solid-js";
 import { Icon as Iconify } from "../../../components/icon";
 import { SegmentedControl } from "../../../ds/components/segmented";
 import { press } from "../../../ds/motion/press";
-import { useAppsCtx, useSession, useUI } from "../../ctx";
-import type { AppRecord } from "../../types";
+import { GoalCtx, useAppsCtx, useSession, useUI } from "../../ctx";
+import type { AppRecord, GoalPhase, GoalState, GoalSummary } from "../../types";
+import {
+  formatGoalRemaining,
+  isGoalDeadlineWarning,
+  isGoalLivePhase,
+} from "../../utils/goalEvents";
 import { RadialSpokeSpinner } from "../LiveIndicators";
 import { SidebarToggle } from "../SidebarToggle";
 import { AppIcon } from "./AppIcon";
 
-function headerStatusMeta(app: AppRecord): {
+function headerStatusMeta(
+  app: AppRecord,
+  goalPhase?: GoalPhase | null,
+): {
   label: string;
   tone: "success" | "warning" | "danger" | "accent" | "muted";
   spinning?: boolean;
   beacon?: boolean;
-} {
+} | null {
   if (app.pendingApproval) return { label: "Needs attention", tone: "warning" };
-  if (app.phase === "building") return { label: "Building", tone: "accent", spinning: true };
+  if (app.phase === "building") {
+    if (goalPhase === "clarifying") return { label: "Planning", tone: "accent", spinning: true };
+    if (goalPhase === "paused") return { label: "Paused", tone: "muted" };
+    if (goalPhase === "time_limited") return { label: "Time reached", tone: "warning" };
+    if (goalPhase === "blocked") return { label: "Needs input", tone: "warning" };
+    return { label: "Building", tone: "accent", spinning: true };
+  }
   if (app.phase === "draft") return { label: "Draft", tone: "muted" };
   switch (app.runtimeStatus) {
     case "running":
-      return { label: "Running", tone: "success", beacon: true };
+      return null;
     case "starting":
       return { label: "Starting", tone: "accent", spinning: true };
     case "sleeping":
@@ -27,11 +41,9 @@ function headerStatusMeta(app: AppRecord): {
     case "error":
       return { label: "Needs attention", tone: "danger" };
     case "stopped":
-      return app.hasBackend
-        ? { label: "Stopped", tone: "muted" }
-        : { label: "Ready", tone: "muted" };
+      return app.hasBackend ? { label: "Stopped", tone: "muted" } : null;
     default:
-      return { label: "Ready", tone: "muted" };
+      return null;
   }
 }
 
@@ -43,6 +55,9 @@ export function AppWorkspaceHeader(props: {
   const ui = useUI();
   const apps = useAppsCtx();
   const s = useSession();
+  const goal = useContext(GoalCtx);
+
+  const [nowMs, setNowMs] = createSignal(Date.now());
 
   const route = () =>
     ui.appsRoute?.() ?? {
@@ -55,6 +70,75 @@ export function AppWorkspaceHeader(props: {
 
   const app = () => (route().appId ? apps.appById(route().appId) : null);
   const viewMode = () => route().viewMode;
+
+  const activeGoal = createMemo<GoalState | GoalSummary | null>(() => {
+    const sid = app()?.sessionId || "";
+    if (!sid) return null;
+    if (goal) {
+      if (typeof goal.goalForSession === "function") {
+        return goal.goalForSession(sid);
+      }
+      if (s.activeSessionId() === sid) {
+        const live = goal.visibleGoal?.() ?? goal.activeGoal?.() ?? null;
+        if (live) return live;
+        const map = goal.goalBySession?.();
+        if (map && sid in map) return null;
+      } else {
+        const mirrored = s.sessions?.().find((x) => x.id === sid)?.goal;
+        const sum = goal.goalSummaryFor?.(sid, mirrored);
+        if (sum) return sum;
+      }
+    }
+    const activeSess = s.activeSession?.();
+    if (activeSess?.id === sid && activeSess.goal) return activeSess.goal;
+    return s.sessions?.().find((x) => x.id === sid)?.goal ?? null;
+  });
+
+  const statusMeta = createMemo(() => {
+    const cur = app();
+    return cur ? headerStatusMeta(cur, activeGoal()?.phase) : null;
+  });
+
+  const isLinkedGoalLive = createMemo(() => isGoalLivePhase(activeGoal()?.phase));
+
+  const hasLiveGoalDeadline = createMemo(() => {
+    const g = activeGoal();
+    return Boolean(
+      isLinkedGoalLive() &&
+        g &&
+        !("wrapUpRequested" in g && g.wrapUpRequested) &&
+        typeof g.deadlineAt === "number" &&
+        g.deadlineAt > 0,
+    );
+  });
+
+  const headerRemainingMs = createMemo(() => {
+    const dl = activeGoal()?.deadlineAt;
+    return typeof dl === "number" && dl > 0 ? Math.max(0, dl - nowMs()) : 0;
+  });
+
+  const headerDeadlineWarning = createMemo(() => {
+    const g = activeGoal();
+    if (!g?.deadlineAt || g.deadlineAt <= 0) return false;
+    if ("wrapUpRequested" in g && g.wrapUpRequested) return true;
+    return isGoalDeadlineWarning(g.deadlineAt, g.totalDurationMs, nowMs());
+  });
+
+  createEffect(() => {
+    const g = activeGoal();
+    void g?.id;
+    void g?.phase;
+    void g?.deadlineAt;
+    void g?.revision;
+    setNowMs(Date.now());
+  });
+
+  createEffect(() => {
+    if (!hasLiveGoalDeadline()) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    onCleanup(() => clearInterval(timer));
+  });
 
   const goToStore = () => {
     if (props.fullscreen) props.onToggleFullscreen();
@@ -121,16 +205,14 @@ export function AppWorkspaceHeader(props: {
             {app()?.name || (route().appId ? "Apps" : "New app")}
           </span>
 
-          <Show when={Boolean(app())}>
+          <Show when={Boolean(app() && statusMeta())}>
             {(() => {
-              const meta = () => {
-                const cur = app();
-                return cur ? headerStatusMeta(cur) : { label: "Draft", tone: "muted" as const };
-              };
+              const meta = () => statusMeta() ?? { label: "", tone: "muted" as const };
               return (
                 <button
                   type="button"
                   ref={press}
+                  data-app-header-status
                   onClick={() => openInspector(app()?.pendingApproval ? "permissions" : "status")}
                   data-rc-tip="View app status"
                   data-rc-tip-placement="bottom"
@@ -181,6 +263,22 @@ export function AppWorkspaceHeader(props: {
               );
             })()}
           </Show>
+
+          <Show when={Boolean(app()) && hasLiveGoalDeadline()}>
+            <span
+              data-app-header-goal-countdown
+              data-rc-tip="Remaining build time"
+              data-rc-tip-placement="bottom"
+              class={`inline-flex shrink-0 items-center gap-1 rounded-pill border px-2 py-0.5 font-mono text-2xs font-medium tabular-nums select-none ${
+                headerDeadlineWarning()
+                  ? "border-warning/35 bg-warning-subtle text-warning"
+                  : "border-accent/30 bg-accent-subtle text-accent"
+              }`}
+            >
+              <Iconify icon="iconoven:timer" size={11} class="shrink-0" />
+              <span>{formatGoalRemaining(headerRemainingMs())}</span>
+            </span>
+          </Show>
         </div>
 
         <Show when={Boolean(app())}>
@@ -192,7 +290,16 @@ export function AppWorkspaceHeader(props: {
               onChange={switchMode}
               options={[
                 { value: "app" as const, label: "App" },
-                { value: "session" as const, label: "Session" },
+                {
+                  value: "session" as const,
+                  ariaLabel: "Edit",
+                  label: (
+                    <>
+                      <Iconify icon="iconoven:sparkles" size={12} class="text-accent shrink-0" />
+                      <span>Edit</span>
+                    </>
+                  ),
+                },
               ]}
             />
 
@@ -204,10 +311,10 @@ export function AppWorkspaceHeader(props: {
                 data-rc-tip="Clear conversation"
                 data-rc-tip-placement="bottom"
                 aria-label="Clear conversation"
-                class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-surface px-2 text-2xs font-medium text-fg-secondary hover:bg-surface-muted hover:text-fg transition-colors cursor-pointer"
+                data-app-header-clear-conversation
+                class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-surface-muted hover:text-fg transition-colors"
               >
-                <Iconify icon="iconoven:eraser" size={12} class="shrink-0" />
-                <span class="hidden md:inline">Clear conversation</span>
+                <Iconify icon="iconoven:eraser" size={14} />
               </button>
             </Show>
 

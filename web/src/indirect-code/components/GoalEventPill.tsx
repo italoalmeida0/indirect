@@ -23,7 +23,14 @@ function formatPillClock(ts?: number): string {
 function isUrgentMilestone(key?: string): boolean {
   if (!key) return false;
   const k = key.trim().toLowerCase();
-  return k === "final2m" || k === "2%" || k === "5%" || k === "10%";
+  return (
+    k === "final2m" ||
+    k === "2%" ||
+    k === "5%" ||
+    k === "10%" ||
+    k === "app_wrap_up" ||
+    k.startsWith("app_final_")
+  );
 }
 
 function pillMeta(event: GoalDeliveryEvent): {

@@ -10,7 +10,7 @@ import { InventorySearch } from "../plugins/Inventory";
 import { RadialSpokeSpinner } from "../LiveIndicators";
 import { AppIcon } from "./AppIcon";
 
-type StoreCategoryTab = "all" | "running" | "games" | "dashboards" | "productivity" | "ai" | "utilities" | "media";
+type StoreCategoryTab = "all" | "games" | "dashboards" | "productivity" | "ai" | "utilities" | "media";
 
 interface StarterIdea {
   title: string;
@@ -131,15 +131,6 @@ function AppLauncherTile(props: {
               class="rc-app-launcher-icon !w-[72px] !h-[72px] sm:!w-[80px] sm:!h-[80px]"
             />
 
-            <Show when={badge().kind === "running"}>
-              <span
-                aria-label="Running"
-                class="pointer-events-none absolute -bottom-0.5 -right-0.5 inline-flex size-3.5 items-center justify-center rounded-full bg-background ring-1 ring-border-subtle"
-              >
-                <span class="size-2 rounded-full bg-success" aria-hidden="true" />
-              </span>
-            </Show>
-
             <Show when={badge().kind === "spinning"}>
               <span
                 aria-label={badge().label}
@@ -171,15 +162,22 @@ function AppLauncherTile(props: {
           }}
           aria-haspopup="menu"
           aria-expanded={menuOpen()}
-          aria-label={`More actions for ${props.app.name || "app"}`}
-          data-rc-tip="App actions"
+          aria-label={
+            badge().kind === "running"
+              ? `Running · More actions for ${props.app.name || "app"}`
+              : `More actions for ${props.app.name || "app"}`
+          }
+          data-rc-tip={badge().kind === "running" ? "Running · App actions" : "App actions"}
+          data-running={badge().kind === "running" ? "true" : undefined}
           onClick={(e) => {
             e.stopPropagation();
             setMenuOpen((v) => !v);
           }}
-          class={`rc-app-tile-menu-btn absolute -top-1 -right-1 inline-flex size-6 items-center justify-center rounded-full border border-border bg-surface/95 text-fg-muted shadow-resting backdrop-blur-xs transition-opacity hover:border-border-strong hover:text-fg focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer ${
-            menuOpen() ? "opacity-100" : ""
-          }`}
+          class={`rc-app-tile-menu-btn absolute -top-1 -right-1 inline-flex size-6 items-center justify-center rounded-full border shadow-resting backdrop-blur-xs transition-all focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer ${
+            badge().kind === "running"
+              ? "border-success/50 bg-success-subtle text-success hover:border-success hover:bg-success-subtle"
+              : "border-border bg-surface/95 text-fg-muted hover:border-border-strong hover:text-fg"
+          } ${menuOpen() ? "opacity-100" : ""}`}
         >
           <Iconify icon="iconoven:more-horizontal" size={13} />
         </button>
@@ -273,6 +271,7 @@ export function AppsStoreView(props: {
   const h = useHost();
 
   const [categoryTab, setCategoryTab] = createSignal<StoreCategoryTab>("all");
+  const [runningOnly, setRunningOnly] = createSignal(false);
   const [query, setQuery] = createSignal("");
 
   const hostStatus = () => h.activeHost?.()?.status || "offline";
@@ -282,10 +281,11 @@ export function AppsStoreView(props: {
   const runningCount = createMemo(() => apps.runningCount());
 
   const filteredApps = createMemo(() => {
+    const onlyRunning = runningOnly();
     const tab = categoryTab();
     const q = query().trim().toLowerCase();
     return allApps().filter((app) => {
-      if (tab === "running") {
+      if (onlyRunning) {
         if (app.runtimeStatus !== "running" && app.runtimeStatus !== "starting") return false;
       } else if (tab !== "all") {
         if (app.category !== tab) return false;
@@ -308,8 +308,11 @@ export function AppsStoreView(props: {
               id="rc-apps-store-tabs"
               variant="line"
               label="App categories"
-              value={categoryTab()}
-              onChange={setCategoryTab}
+              value={runningOnly() ? ("" as StoreCategoryTab) : categoryTab()}
+              onChange={(next) => {
+                setRunningOnly(false);
+                setCategoryTab(next);
+              }}
               items={[
                 {
                   value: "all" as const,
@@ -318,18 +321,6 @@ export function AppsStoreView(props: {
                       <span>All</span>
                       <Show when={allApps().length > 0}>
                         <span class="text-2xs text-fg-muted tabular-nums">{allApps().length}</span>
-                      </Show>
-                    </span>
-                  ),
-                },
-                {
-                  value: "running" as const,
-                  label: (
-                    <span class="inline-flex items-center gap-1.5">
-                      <span>Running</span>
-                      <Show when={runningCount() > 0}>
-                        <span class="rc-status-beacon" aria-hidden="true" />
-                        <span class="text-2xs text-fg-muted tabular-nums">{runningCount()}</span>
                       </Show>
                     </span>
                   ),
@@ -345,6 +336,30 @@ export function AppsStoreView(props: {
           </div>
 
           <div class="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              ref={press}
+              aria-pressed={runningOnly()}
+              data-apps-running-filter
+              data-rc-tip={
+                runningOnly() ? "Show all apps" : "Filter running apps"
+              }
+              onClick={() => setRunningOnly((v) => !v)}
+              class={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer select-none ${
+                runningOnly()
+                  ? "border-success/60 bg-success-subtle text-success ring-1 ring-success/25"
+                  : runningCount() > 0
+                    ? "border-success/40 bg-success-subtle/80 text-success hover:border-success/60 hover:bg-success-subtle"
+                    : "border-border bg-surface text-fg-secondary hover:bg-surface-muted hover:text-fg"
+              }`}
+            >
+              <Iconify icon="iconoven:play" size={11} class="shrink-0" />
+              <span>Running</span>
+              <Show when={runningCount() > 0}>
+                <span class="font-mono text-2xs tabular-nums">{runningCount()}</span>
+              </Show>
+            </button>
+
             <Button
               variant="primary"
               size="xs"
@@ -460,7 +475,7 @@ export function AppsStoreView(props: {
                 <p class="text-sm font-medium text-fg">
                   {query().trim()
                     ? `No apps match "${query().trim()}"`
-                    : categoryTab() === "running"
+                    : runningOnly()
                       ? "No apps are running right now."
                       : "No apps in this category yet."}
                 </p>
