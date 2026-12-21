@@ -23,6 +23,7 @@
 import { REACT_RUNTIME_JS } from "./react-runtime";
 import { buildJsxModuleBody, escapeScriptClose, sanitizeModelJS } from "./model-code";
 import { KIT_MODULE_SPECIFIER } from "./kit";
+import { APP_KIT_MODULE_SPECIFIER } from "./app-kit";
 
 export { buildJsxModuleBody, escapeScriptClose, sanitizeModelJS };
 
@@ -797,13 +798,15 @@ export function escapeStyleClose(raw: string): string {
  */
 
 /** Runtime script of a widget document (see prompt_gen_ui.go for the contract). */
-export function buildRuntimeScript(params: { stateJSON: string; lintMode?: boolean }): string {
+export function buildRuntimeScript(params: { stateJSON: string; lintMode?: boolean; appMode?: boolean }): string {
   const stateJSON = params.stateJSON.trim() || "{}";
   const lintMode = params.lintMode === true;
+  const appMode = params.appMode === true;
   return `
 (function () {
   "use strict";
   var __lintMode = ${lintMode ? "true" : "false"};
+  var __appMode = ${appMode ? "true" : "false"};
   var __postToParent = (window.parent && typeof window.parent.postMessage === "function")
     ? window.parent.postMessage.bind(window.parent)
     : function () {};
@@ -1410,6 +1413,14 @@ export function buildRuntimeScript(params: { stateJSON: string; lintMode?: boole
   function __proxyImg(img) {
     if (!img || img.tagName !== "IMG") return;
     var src = img.getAttribute("src") || "";
+    if (__appMode) {
+      // Personal Apps enforce img-src data: blob: and never proxy external URLs.
+      var low = src.trim().toLowerCase();
+      if (low && low.indexOf("data:") !== 0 && low.indexOf("blob:") !== 0) {
+        img.removeAttribute("src");
+      }
+      return;
+    }
     // data:/blob:/same-origin untouched (no regex: the slash closes a
     // regex literal inside this template).
     if (src.indexOf("http://") !== 0 && src.indexOf("https://") !== 0) return;
@@ -1525,7 +1536,7 @@ export function buildRuntimeScript(params: { stateJSON: string; lintMode?: boole
   function __onWindowKeydown(ev) {
     if (!ev || ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     var t = ev.target;
-    if (ev.key === "Escape" && __isFullscreen && !__isNativeKeyControl(t)) {
+    if (ev.key === "Escape" && __isFullscreen && !__isTextInputControl(t)) {
       var defer = typeof queueMicrotask === "function" ? queueMicrotask : function (fn) { Promise.resolve().then(fn); };
       defer(function () {
         if (!ev.defaultPrevented && __isFullscreen) {
@@ -1965,8 +1976,12 @@ export function buildJsxImportMap(moduleUrls: {
   react: string;
   /** Optional URL for the prebuilt indirect/kit helper module. */
   kit?: string;
+  /** Optional URL for the prebuilt indirect/app helper module (Personal Apps only). */
+  appKit?: string;
   /** Specifier -> module URL (e.g. "three" -> "/.../lib/three.js"). */
   libs: Record<string, string>;
+  /** Optional extra specifier -> module URL mappings (e.g. multi-file app modules). */
+  extra?: Record<string, string>;
 }): string {
   const imports: Record<string, string> = {
     react: moduleUrls.react,
@@ -1977,6 +1992,9 @@ export function buildJsxImportMap(moduleUrls: {
   };
   if (moduleUrls.kit) {
     imports[KIT_MODULE_SPECIFIER] = moduleUrls.kit;
+  }
+  if (moduleUrls.appKit) {
+    imports[APP_KIT_MODULE_SPECIFIER] = moduleUrls.appKit;
   }
   for (const [name, url] of Object.entries(moduleUrls.libs)) imports[name] = url;
   // chart.js entry points resolve to the same chart module.
@@ -2006,6 +2024,9 @@ export function buildJsxImportMap(moduleUrls: {
   }
   if (moduleUrls.libs.graphology) {
     imports["graphology-library"] = moduleUrls.libs.graphology;
+  }
+  if (moduleUrls.extra) {
+    for (const [name, url] of Object.entries(moduleUrls.extra)) imports[name] = url;
   }
   return JSON.stringify({ imports });
 }
@@ -2083,7 +2104,7 @@ export function widgetMetaCSP(nonce: string, origin: string): string {
   ].join("; ");
 }
 
-const VALID_DOC_ACCENTS = new Set([
+export const VALID_DOC_ACCENTS = new Set([
   "neutral",
   "violet",
   "blue",

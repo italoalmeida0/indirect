@@ -32,6 +32,9 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "--js" {
 		os.Exit(jsMain(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--app-server" {
+		os.Exit(appServerMain(os.Args[2:]))
+	}
 	for i, a := range os.Args[1:] {
 		if a == "--" {
 			break

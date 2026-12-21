@@ -565,6 +565,12 @@ func buildNativeToolsList(cwd string, mode string) []DebugToolInfo {
 		&tools.SessionHistoryTool{},
 		&tools.ExploreTool{CWD: cwd, Sandbox: sb},
 		&tools.InspectImagesTool{CWD: cwd, Sandbox: sb},
+		tools.NewAppStageTool(nil),
+		tools.NewAppManifestSetTool(nil),
+		tools.NewAppBackendTestTool(nil),
+		tools.NewAppFrontendLintTool(nil),
+		tools.NewAppDeployTool(nil),
+		tools.NewAppServerLogsTool(nil),
 	}
 
 	normMode := canonicalSessionMode(mode)
@@ -662,9 +668,19 @@ func simulateSessionPromptWithRuntime(
 		&tools.AwaitSubagentsTool{SessionID: rec.ID},
 		&tools.ManageSubagentsTool{SessionID: rec.ID},
 	}
+	if isAppBuilderRecord(rec) {
+		baseTools = append(baseTools,
+			tools.NewAppStageTool(nil),
+			tools.NewAppManifestSetTool(nil),
+			tools.NewAppBackendTestTool(nil),
+			tools.NewAppFrontendLintTool(nil),
+			tools.NewAppDeployTool(nil),
+			tools.NewAppServerLogsTool(nil),
+		)
+	}
 	masterReg := core.NewRegistry(baseTools...)
 	store := skillRegistry().allWithWorkspace(pa, rec.CWD)
-	eff, _ := skills.ResolveWithOptions(store, rec.Skills, opt.Mode, skills.ResolveOptions{AllowInternalNever: isChildSession(rec)})
+	eff, _ := skills.ResolveWithOptions(store, rec.Skills, opt.Mode, skills.ResolveOptions{AllowInternalNever: isChildSession(rec) || isHarnessAssistantRecord(rec) || isAppBuilderRecord(rec)})
 
 	activeServers := ActiveServersForSession(mcpSup, pa, rec.CWD)
 	hasActiveMCP := len(activeServers) > 0

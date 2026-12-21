@@ -111,6 +111,7 @@ export interface SessionRowCtx {
   selectSession: (id: string) => void;
   setHistoryView: (v: boolean) => void;
   setPluginsView?: (v: boolean) => void;
+  setAppsView?: (v: boolean) => void;
   closeSidebarOnMobile: () => void;
   togglePin: (id: string, e: MouseEvent) => void;
   deleteSession: (id: string, e: MouseEvent) => void;
@@ -511,6 +512,7 @@ export function SessionRow(
           if (e.detail >= 2 && !isOverlay()) return;
           ctx.setHistoryView(false);
           ctx.setPluginsView?.(false);
+          ctx.setAppsView?.(false);
           ctx.selectSession(s.id);
           ctx.closeSidebarOnMobile();
         }}
@@ -527,6 +529,7 @@ export function SessionRow(
             }
             ctx.setHistoryView(false);
             ctx.setPluginsView?.(false);
+            ctx.setAppsView?.(false);
             ctx.selectSession(s.id);
             ctx.closeSidebarOnMobile();
           }

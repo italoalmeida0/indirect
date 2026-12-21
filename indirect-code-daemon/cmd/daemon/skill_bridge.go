@@ -92,8 +92,20 @@ func subagentToolsForbidden(sessionKind, agentRole, agentProfile string, active 
 	return false
 }
 
+var appBuilderToolNames = map[string]bool{
+	"app_stage":         true,
+	"app_manifest_set":  true,
+	"app_backend_test":  true,
+	"app_frontend_lint": true,
+	"app_deploy":        true,
+	"app_server_logs":   true,
+}
+
 func isSkillForbiddenForSession(skillName, sessionKind string, active map[string]skills.SessionSkill) bool {
 	if skillName == "harness_assistant" && !isHarnessAssistantSession(sessionKind) {
+		return true
+	}
+	if skillName == "app_builder" && !isAppBuilderSession(sessionKind) {
 		return true
 	}
 	if active["swarm_monitor"].Active {
@@ -257,6 +269,14 @@ func (w *turnBridge) configureHarnessSandbox() {
 	if ipc.Running && ipc.Port > 0 {
 		w.sandbox.BlockLoopbackPort(ipc.Port)
 	}
+	if w.env.appsSup != nil {
+		for p := range w.env.appsSup.ActiveControlPorts() {
+			w.sandbox.BlockLoopbackPort(p)
+		}
+	}
+	if isAppBuilderSession(w.snap.sessionKind) {
+		w.sandbox.Lock()
+	}
 }
 
 func hardDeniedToolReason(
@@ -285,6 +305,9 @@ func hardDeniedToolReason(
 		if toolName == "invoke_subagent" && depth >= maxSubagentDepth {
 			return fmt.Sprintf("subagent depth limit reached (max depth %d)", maxSubagentDepth)
 		}
+	}
+	if appBuilderToolNames[toolName] && !isAppBuilderSession(sessionKind) {
+		return fmt.Sprintf("tool %q is only available inside App Studio builder sessions", toolName)
 	}
 	if subagentToolNames[toolName] && subagentToolsForbidden(sessionKind, agentRole, agentProfile, active) {
 		return fmt.Sprintf("tool %q is disabled for this session role", toolName)
@@ -436,7 +459,7 @@ func (w *turnBridge) resolveSkillPolicy() error {
 		w.sessionSkillStore(),
 		w.snap.skills,
 		w.snap.options.Mode,
-		skills.ResolveOptions{AllowInternalNever: isChildSessionKind(w.snap.sessionKind) || isHarnessAssistantSession(w.snap.sessionKind)},
+		skills.ResolveOptions{AllowInternalNever: isChildSessionKind(w.snap.sessionKind) || isHarnessAssistantSession(w.snap.sessionKind) || isAppBuilderSession(w.snap.sessionKind)},
 	)
 	if err != nil {
 		return err

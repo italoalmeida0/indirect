@@ -53,6 +53,12 @@ func TestToolSchemasAreValidJSON(t *testing.T) {
 		&SwarmWaitTool{},
 		&SwarmPlanTool{},
 		&GoalTool{},
+		NewAppStageTool(nil),
+		NewAppManifestSetTool(nil),
+		NewAppBackendTestTool(nil),
+		NewAppFrontendLintTool(nil),
+		NewAppDeployTool(nil),
+		NewAppServerLogsTool(nil),
 	}
 	for _, tool := range tools {
 		raw := tool.Schema()

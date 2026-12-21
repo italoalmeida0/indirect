@@ -118,6 +118,8 @@ export function createSessionOptions(opts: {
   isChildSession?: () => boolean;
   /** True when the active session is a Harness Assistant session (mode & primary skill locked). */
   isHarnessAssistantSession?: () => boolean;
+  /** True when the active session is an App Builder session (mode, skills & access locked). */
+  isAppBuilderSession?: () => boolean;
   /** Optional causal pull clock tracker from the WS transport layer. */
   causalPullClock?: CausalPullClock;
 }) {
@@ -125,6 +127,10 @@ export function createSessionOptions(opts: {
     normalizeAccessMode(opts.getDefaultAccess?.(), "auto");
   const isLockedHarnessSession = (): boolean =>
     Boolean(opts.isHarnessAssistantSession?.());
+  const isLockedAppBuilderSession = (): boolean =>
+    Boolean(opts.isAppBuilderSession?.());
+  const isLockedSpecialSession = (): boolean =>
+    isLockedHarnessSession() || isLockedAppBuilderSession();
 
   const [effort, setEffort] = createSignal("medium");
   const [effortPreviewing, setEffortPreviewing] = createSignal(false);
@@ -133,7 +139,7 @@ export function createSessionOptions(opts: {
   // kept in sync from daemon snapshots and picker choices for the UI.
   const [agentMode, setAgentModeSignal] = createSignal("agentic");
   const setAgentMode = (v: string | ((prev: string) => string)) => {
-    if (isLockedHarnessSession()) {
+    if (isLockedSpecialSession()) {
       return setAgentModeSignal("agentic");
     }
     return setAgentModeSignal(v);
@@ -155,12 +161,18 @@ export function createSessionOptions(opts: {
   const setYoloMode = (v: boolean) => setAccessMode(v ? "full" : "ask");
   const [modeMenuOpen, setModeMenuOpenSignal] = createSignal(false);
   const setModeMenuOpen = (v: boolean | ((prev: boolean) => boolean)) => {
-    if (isLockedHarnessSession()) {
+    if (isLockedSpecialSession()) {
       return setModeMenuOpenSignal(false);
     }
     return setModeMenuOpenSignal(v);
   };
-  const [accessMenuOpen, setAccessMenuOpen] = createSignal(false);
+  const [accessMenuOpen, setAccessMenuOpenSignal] = createSignal(false);
+  const setAccessMenuOpen = (v: boolean | ((prev: boolean) => boolean)) => {
+    if (isLockedAppBuilderSession()) {
+      return setAccessMenuOpenSignal(false);
+    }
+    return setAccessMenuOpenSignal(v);
+  };
   let modeBtn: HTMLButtonElement | undefined;
   let accessBtn: HTMLButtonElement | undefined;
 
@@ -207,6 +219,14 @@ export function createSessionOptions(opts: {
       );
       return ["harness_assistant", ...withoutOtherBases];
     }
+    if (isLockedAppBuilderSession()) {
+      if (normalized.length === 0) return ["app_builder"];
+      if (normalized[0] === "app_builder") return normalized;
+      const withoutOtherBases = normalized.filter(
+        (n) => n !== "app_builder" && !allBaseSet().has(n),
+      );
+      return ["app_builder", ...withoutOtherBases];
+    }
     return ensureBaseSkill(normalized, availableBaseList(), allBaseSet(), {
       preserveUnavailable,
       pruneMissing: !opts.getSessionId(),
@@ -218,7 +238,7 @@ export function createSessionOptions(opts: {
    * derive from the primary skill's daemon metadata when loaded, preserving
    * the current `agentMode()` if the skill catalog has not hydrated yet. */
   function deriveModeOrKeep(sel: string[]): "agentic" | "talk" {
-    if (isLockedHarnessSession()) return "agentic";
+    if (isLockedSpecialSession()) return "agentic";
     const locked = opts.getLockedMode?.();
     if (locked) return locked;
     const first = sel[0];
@@ -490,13 +510,13 @@ export function createSessionOptions(opts: {
 
   function configureSession() {
     const isChild = Boolean(opts.isChildSession?.());
-    const isHarness = isLockedHarnessSession();
+    const isLockedSpecial = isLockedSpecialSession();
     const nextSelection: LocalSelection = {
       model: untrack(activeModel),
       ...sessionOptions(),
       ...(untrack(approvalMode) === "yolo" ? { userAccess: untrack(rawAccessMode) } : {}),
     };
-    if (!isChild && !isHarness) {
+    if (!isChild && !isLockedSpecial) {
       recordLocalSelection(nextSelection, true);
     }
     const sid = untrack(() => opts.getSessionId());
@@ -1064,7 +1084,7 @@ export function createSessionOptions(opts: {
    * invariant (exactly one mode skill first, when any exists). Passing no
    * diff (pure reorder) sends an empty set/unset. */
   function syncSkills(next: string[], usables?: Record<string, string>) {
-    if (isLockedHarnessSession()) return;
+    if (isLockedSpecialSession()) return;
     untrack(() => {
       const availableSet = new Set(availableBaseList());
       const picksNewAvailableBase = next.some((n) => availableSet.has(n));

@@ -103,10 +103,15 @@ export function Composer() {
   const wrapperClass = () => s.draftMode()
     ? "rc-draft flex-1 min-h-0 overflow-y-auto flex flex-col px-2.5 min-[480px]:px-4 sm:px-6 lg:px-8 py-10"
     : `rc-safe-bottom shrink-0 overflow-visible px-2.5 min-[480px]:px-4 sm:px-6 lg:px-8 pt-2 bg-background relative z-20${collapsed() || isKilledChild() ? " pb-3" : ""}`;
+  const isAppsOverlay = () =>
+    Boolean(
+      ui.appsView?.() &&
+        !(ui.appsRoute?.().appId && ui.appsRoute?.().viewMode === "session"),
+    );
   return (
 <>
 
-<Show when={!ui.historyView() && !ui.pluginsView?.()}>
+<Show when={!ui.historyView() && !ui.pluginsView?.() && !isAppsOverlay()}>
 <div class={wrapperClass()} data-composer-shell>
   <ScrollOverlays />
   <div class={`w-full ${ui.convWidthClass?.() ?? "max-w-3xl"} mx-auto my-auto shrink-0`}>

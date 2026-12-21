@@ -449,7 +449,8 @@ extern int guQjsRtModuleNormalize(uintptr_t handle, const char *base_name,
 extern int guQjsRtModuleLoad(uintptr_t handle, const char *module_name,
                              char **out_src, size_t *out_src_len,
                              char **out_file_url, char **out_filename,
-                             char **out_dirname, char **out_err);
+                             char **out_dirname, int *out_is_extra,
+                             char **out_err);
 
 #define RT_DEFAULT_MEMORY_LIMIT (512 * 1024 * 1024)
 #define RT_MAX_STACK (2 * 1024 * 1024)
@@ -506,6 +507,7 @@ struct QjsRuntime {
     JSValue unhandled_rejection_fn;
     JSValue uncaught_exception_fn;
     JSValue require_fn;
+    JSValue extra_host_obj;
     JSValue cjs_main_args;
     JSValue promise_hook_fn;
     JSValue main_promise;
@@ -2047,7 +2049,7 @@ static JSValue rt_throw_code_error(JSContext *ctx, const char *code, const char 
 
 static void rt_set_import_meta(JSContext *ctx, QjsRuntime *r, JSModuleDef *m,
                                const char *url, const char *filename,
-                               const char *dirname, int is_main)
+                               const char *dirname, int is_main, int is_extra)
 {
     JSValue meta = JS_GetImportMeta(ctx, m);
     if (JS_IsException(meta)) {
@@ -2075,6 +2077,9 @@ static void rt_set_import_meta(JSContext *ctx, QjsRuntime *r, JSModuleDef *m,
             JS_DefinePropertyValueStr(ctx, meta, "dirname", JS_NewString(ctx, dirname), JS_PROP_C_W_E);
         }
         JS_DefinePropertyValueStr(ctx, meta, "main", JS_NewBool(ctx, is_main != 0), JS_PROP_C_W_E);
+        if (is_extra != 0 && r && JS_IsObject(r->extra_host_obj)) {
+            JS_DefinePropertyValueStr(ctx, meta, "__host", JS_DupValue(ctx, r->extra_host_obj), 0);
+        }
         if (r && JS_IsFunction(ctx, r->require_fn)) {
             JS_DefinePropertyValueStr(ctx, meta, "__require", JS_DupValue(ctx, r->require_fn), 0);
             {
@@ -2222,7 +2227,7 @@ static JSValue js_rt_require_esm(JSContext *ctx, JSValueConst this_val, int argc
         return JS_ThrowInternalError(ctx, "module did not compile to a module");
     }
     m = (JSModuleDef *)JS_VALUE_GET_PTR(compiled);
-    rt_set_import_meta(ctx, r, m, file_url, filename, dirname, 0);
+    rt_set_import_meta(ctx, r, m, file_url, filename, dirname, 0, 0);
     existing = rt_register_esm(r, filename, m, self_tla, 0);
     if (free_file && filename) JS_FreeCString(ctx, filename);
     if (free_url && file_url) JS_FreeCString(ctx, file_url);
@@ -2345,6 +2350,7 @@ static JSModuleDef *rt_module_loader(JSContext *ctx, const char *module_name, vo
     JSModuleDef *m;
     QjsEsmEntry *existing;
     int self_tla = 0;
+    int is_extra = 0;
 
     if (!r) {
         JS_ThrowInternalError(ctx, "runtime is gone");
@@ -2362,7 +2368,7 @@ static JSModuleDef *rt_module_loader(JSContext *ctx, const char *module_name, vo
         return existing->m;
     }
     if (guQjsRtModuleLoad(r->handle, module_name, &src, &src_len,
-                          &file_url, &filename, &dirname, &err) != 0) {
+                          &file_url, &filename, &dirname, &is_extra, &err) != 0) {
         char code_buf[64];
         rt_extract_err_code(err, code_buf, sizeof(code_buf));
         rt_throw_code_error(ctx, code_buf, err ? err : "ERR_MODULE_NOT_FOUND: module not found");
@@ -2412,7 +2418,7 @@ static JSModuleDef *rt_module_loader(JSContext *ctx, const char *module_name, vo
         return NULL;
     }
     m = (JSModuleDef *)JS_VALUE_GET_PTR(compiled);
-    rt_set_import_meta(ctx, r, m, file_url, filename ? filename : module_name, dirname, 0);
+    rt_set_import_meta(ctx, r, m, file_url, filename ? filename : module_name, dirname, 0, is_extra);
     rt_register_esm(r, module_name, m, self_tla, 0);
     if (filename && strcmp(filename, module_name) != 0) {
         rt_register_esm(r, filename, m, self_tla, 0);
@@ -2449,6 +2455,7 @@ QjsRuntime *qjs_rt_new(uintptr_t handle, size_t memory_limit,
     r->unhandled_rejection_fn = JS_UNDEFINED;
     r->uncaught_exception_fn = JS_UNDEFINED;
     r->require_fn = JS_UNDEFINED;
+    r->extra_host_obj = JS_UNDEFINED;
     r->cjs_main_args = JS_UNDEFINED;
     r->promise_hook_fn = JS_UNDEFINED;
     r->main_promise = JS_UNDEFINED;
@@ -2543,6 +2550,7 @@ QjsRuntime *qjs_rt_new(uintptr_t handle, size_t memory_limit,
     r->unhandled_rejection_fn = JS_GetPropertyStr(ctx, global, "__qjs_unhandled_rejection");
     r->uncaught_exception_fn = JS_GetPropertyStr(ctx, global, "__qjs_uncaught_exception");
     r->require_fn = JS_GetPropertyStr(ctx, global, "__qjs_require");
+    r->extra_host_obj = JS_GetPropertyStr(ctx, global, "__qjs_extra_host");
     r->cjs_main_args = JS_GetPropertyStr(ctx, global, "__qjs_cjs_main_args");
     rt_delete_global_prop(ctx, global, "__qjs_dispatch");
     rt_delete_global_prop(ctx, global, "__qjs_after_microtasks");
@@ -2550,6 +2558,7 @@ QjsRuntime *qjs_rt_new(uintptr_t handle, size_t memory_limit,
     rt_delete_global_prop(ctx, global, "__qjs_unhandled_rejection");
     rt_delete_global_prop(ctx, global, "__qjs_uncaught_exception");
     rt_delete_global_prop(ctx, global, "__qjs_require");
+    rt_delete_global_prop(ctx, global, "__qjs_extra_host");
     rt_delete_global_prop(ctx, global, "__qjs_cjs_main_args");
     rt_delete_global_prop(ctx, global, "__qjs_require_esm");
     rt_delete_global_prop(ctx, global, "__qjs_set_promise_hook");
@@ -2866,8 +2875,8 @@ int qjs_rt_eval(QjsRuntime *r, const char *filename, const char *src,
             JSModuleDef *m = (JSModuleDef *)JS_VALUE_GET_PTR(mod);
             char *file_url = NULL, *fn = NULL, *dn = NULL, *merr = NULL;
             if (guQjsRtModuleLoad(r->handle, "__main_meta__", NULL, NULL,
-                                  &file_url, &fn, &dn, &merr) == 0) {
-                rt_set_import_meta(ctx, r, m, file_url, fn ? fn : filename, dn, 1);
+                                  &file_url, &fn, &dn, NULL, &merr) == 0) {
+                rt_set_import_meta(ctx, r, m, file_url, fn ? fn : filename, dn, 1, 0);
                 if (fn) {
                     rt_register_esm(r, fn, m, main_tla, 1);
                     if (JS_IsFunction(ctx, r->require_fn)) {
@@ -3057,6 +3066,7 @@ void qjs_rt_free(QjsRuntime *r)
         JS_FreeValue(r->ctx, r->unhandled_rejection_fn);
         JS_FreeValue(r->ctx, r->uncaught_exception_fn);
         JS_FreeValue(r->ctx, r->require_fn);
+        JS_FreeValue(r->ctx, r->extra_host_obj);
         JS_FreeValue(r->ctx, r->cjs_main_args);
         JS_FreeValue(r->ctx, r->promise_hook_fn);
         JS_FreeValue(r->ctx, r->main_promise);

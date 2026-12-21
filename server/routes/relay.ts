@@ -1,8 +1,9 @@
 import type { Server, ServerWebSocket } from "bun";
+import webpush from "web-push";
 import { db, stmts, type SessionRow } from "../db";
-import { GATEWAY_SECRET } from "../config";
+import { GATEWAY_SECRET, PUBLIC_URL } from "../config";
 import { b64Decode, jwtVerify, sha256Hex } from "../crypto";
-import { sendTurnPush, type TurnPush } from "../push";
+import { listSubscriptions, sendTurnPush, validatePushEndpoint, type TurnPush } from "../push";
 import { assertSessionPolicy } from "../auth-policy";
 
 export type WsData =
@@ -1033,6 +1034,11 @@ export const remoteRelayWsHandlers = {
       // Message originating from Daemon -> forward to user's web client(s)
       const { userId } = ws.data;
       broadcastToUserCompressed(userId, rawStr, shouldCompressRelayEvent(parsed));
+      // Personal App push notifications: fan out via Web Push whenever the user
+      // has active subscriptions (while still delivering the frame to open tabs).
+      if (isRelayRecord(parsed) && parsed.type === "app_push_notify") {
+        maybePushAppNotify(userId, ws.data.hostId, parsed);
+      }
       // Turn finished while the user has no tab open: wake the browser
       // via Web Push. Tabs open (Camada A) already notified — skip.
       maybePushTurnEnd(userId, ws.data.hostId, parsed);
@@ -1114,13 +1120,171 @@ const notifiedGoalTransitions = new Set<string>();
 const recentGoalTerminalAt = new Map<string, number>();
 const GOAL_TERMINAL_DEDUP_MS = 5_000;
 
+export interface AppPushNotification {
+  appId: string;
+  appName: string;
+  title: string;
+  body: string;
+  url: string;
+  tag: string;
+}
+
+async function sendAppPush(userId: string, push: AppPushNotification): Promise<void> {
+  const subs = listSubscriptions(userId);
+  if (subs.length === 0) return;
+  const payload = JSON.stringify({
+    title: push.title,
+    body: push.body,
+    url: push.url || `${PUBLIC_URL}/#/code`,
+    tag: push.tag,
+  });
+  await Promise.allSettled(
+    subs.map(async (s) => {
+      try {
+        await validatePushEndpoint(s.endpoint);
+        await webpush.sendNotification(
+          { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
+          payload,
+          { TTL: 3600 },
+        );
+      } catch (e: any) {
+        const code = e?.statusCode;
+        if (code === 404 || code === 410) {
+          try {
+            db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?").run(s.endpoint, userId);
+          } catch {}
+        } else {
+          console.warn(`[PUSH] app push send failed (${code ?? e?.message ?? e})`);
+        }
+      }
+    }),
+  );
+}
+
 let pushDispatcher: (userId: string, push: TurnPush) => Promise<void> = sendTurnPush;
+let appPushDispatcher: (userId: string, push: AppPushNotification) => Promise<void> = sendAppPush;
 
 /** @test-hook Override Web Push dispatcher in relay unit tests (pass null to restore). */
 export function setRelayPushDispatcherForTest(
   fn: ((userId: string, push: TurnPush) => Promise<void>) | null,
 ): void {
   pushDispatcher = fn ?? sendTurnPush;
+}
+
+const APP_PUSH_RATE_LIMIT_MAX = 20;
+const APP_PUSH_RATE_LIMIT_WINDOW_MS = 60_000;
+const APP_PUSH_RATE_LIMIT_MAX_USERS = 2000;
+const appPushWindowByUser = new Map<string, number[]>();
+
+function allowAppPushForUser(userId: string, now = Date.now()): boolean {
+  const cutoff = now - APP_PUSH_RATE_LIMIT_WINDOW_MS;
+  let timestamps = appPushWindowByUser.get(userId);
+  if (timestamps) {
+    let firstValid = 0;
+    while (firstValid < timestamps.length && timestamps[firstValid]! <= cutoff) {
+      firstValid++;
+    }
+    if (firstValid > 0) timestamps = timestamps.slice(firstValid);
+  } else {
+    timestamps = [];
+  }
+  if (timestamps.length >= APP_PUSH_RATE_LIMIT_MAX) {
+    appPushWindowByUser.delete(userId);
+    appPushWindowByUser.set(userId, timestamps);
+    return false;
+  }
+  timestamps.push(now);
+  appPushWindowByUser.delete(userId);
+  appPushWindowByUser.set(userId, timestamps);
+  if (appPushWindowByUser.size > APP_PUSH_RATE_LIMIT_MAX_USERS) {
+    const oldest = appPushWindowByUser.keys().next();
+    if (!oldest.done) appPushWindowByUser.delete(oldest.value);
+  }
+  return true;
+}
+
+/** @test-hook Override Personal App Web Push dispatcher in relay unit tests (pass null to restore). */
+export function setRelayAppPushDispatcherForTest(
+  fn: ((userId: string, push: AppPushNotification) => Promise<void>) | null,
+): void {
+  appPushDispatcher = fn ?? sendAppPush;
+  appPushWindowByUser.clear();
+}
+
+function hasCtrlChars(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function cleanPushText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== "string") return "";
+  const cap = Math.max(maxLen * 4, 256);
+  const bounded = raw.length > cap ? raw.slice(0, cap) : raw;
+  let stripped = "";
+  for (let i = 0; i < bounded.length; i++) {
+    const code = bounded.charCodeAt(i);
+    stripped += code <= 0x1f || code === 0x7f ? " " : bounded[i];
+  }
+  return stripped.replace(/\s+/g, " ").trim().slice(0, maxLen);
+}
+
+function sanitizeAppPushUrl(raw: unknown, appId: string): string {
+  const fallback = appId
+    ? `/#/code?view=apps&app=${encodeURIComponent(appId)}`
+    : "/#/code?view=apps";
+  if (typeof raw !== "string" || raw.length > 1024) return fallback;
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 512 ||
+    !trimmed.startsWith("/#/") ||
+    trimmed.includes("\\") ||
+    hasCtrlChars(trimmed)
+  ) {
+    return fallback;
+  }
+  try {
+    const parsed = new URL(trimmed, "https://local.invalid");
+    if (parsed.origin !== "https://local.invalid") return fallback;
+    if (parsed.pathname !== "/" || !parsed.hash.startsWith("#/")) return fallback;
+  } catch {
+    return fallback;
+  }
+  return trimmed;
+}
+
+function maybePushAppNotify(userId: string, hostId: string, parsed: Record<string, unknown>): void {
+  if (!allowAppPushForUser(userId)) return;
+  const appId = cleanPushText(parsed.appId ?? parsed.app_id, 128);
+  const appName = cleanPushText(parsed.appName ?? parsed.app_name, 80);
+  const title = cleanPushText(parsed.title, 140) || appName || "App Notification";
+  const host = db
+    .prepare<{ name: string; hostname: string }, [string]>("SELECT name, hostname FROM remote_hosts WHERE id = ?")
+    .get(hostId);
+  const hostLabel = host?.name || host?.hostname || "host";
+  const body =
+    cleanPushText(parsed.body ?? parsed.message, 400) ||
+    `${appName ? `${appName} · ` : ""}${hostLabel}`;
+  const safeUrl = sanitizeAppPushUrl(parsed.url, appId);
+  const rawTag = cleanPushText(parsed.tag, 80);
+  const tag =
+    rawTag ||
+    `app-${appId || hostId}-${Math.floor(Math.random() * 0xffffff)
+      .toString(16)
+      .padStart(6, "0")}`;
+
+  const push: AppPushNotification = {
+    appId,
+    appName,
+    title,
+    body,
+    url: safeUrl,
+    tag,
+  };
+  void appPushDispatcher(userId, push).catch((e) => console.warn("[PUSH] app fan-out failed:", e));
 }
 
 function turnKey(hostId: string, sessionId: string): string {
@@ -1335,7 +1499,9 @@ export function shouldCompressRelayEvent(parsed: unknown): boolean {
     t === "swarm_state" ||
     t === "swarm_board_page" ||
     t === "swarm_screenshot_data" ||
-    t === "project_files"
+    t === "project_files" ||
+    t === "app_bundle" ||
+    t === "app_logs_result"
   );
 }
 

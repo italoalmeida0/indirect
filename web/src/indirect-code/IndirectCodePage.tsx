@@ -41,6 +41,8 @@ import { Onboarding } from "./components/Onboarding";
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar";
 import { TranscriptView } from "./components/TranscriptView";
 import { Composer } from "./components/Composer";
+import { AppWorkspaceHeader } from "./components/apps/AppWorkspaceHeader";
+import { AppInspectorDrawer, ClearAppConversationDialog } from "./components/apps/AppInspectorDrawer";
 import { EffortPickerBody } from "./components/EffortPickerBody";
 import { ModelPickerBody } from "./components/ModelPickerBody";
 import {
@@ -69,7 +71,7 @@ import {
   type ComposerCtxValue, type HostCtxValue, type ModalCtxValue,
   type SessionCtxValue, type SubagentsCtxValue, type TranscriptCtxValue, type UICtxValue,
 } from "./ctx";
-import type { HarnessStarterSource, PluginScope, PluginsRouteState, SessionSummary, SubagentStatus } from "./types";
+import type { AppsRouteState, HarnessStarterSource, PluginScope, PluginsRouteState, SessionSummary, SubagentStatus } from "./types";
 import { parseDaemonMessage, type DaemonMessage, type WireSessionOptions } from "./daemon-protocol";
 import { createNotice } from "./hooks/useNotice";
 import { createTurnNotify } from "./hooks/useTurnNotify";
@@ -97,9 +99,10 @@ import { createWorkspace } from "./hooks/useWorkspace";
 import { createHosts } from "./hooks/useHosts";
 import { createSettings } from "./hooks/useSettings";
 import { createPlugins } from "./hooks/usePlugins";
+import { createApps } from "./hooks/useApps";
 import { createSessionAttention, type LiveSessionAttentionOverlay } from "./hooks/useSessionAttention";
 import { createActivePresence } from "./utils/activePresence";
-import { isChildSessionKind, isHarnessAssistantSession, normalizeAttentionKind, normalizeSession, type SessionKind } from "./store/sessions";
+import { isAppBuilderSession, isChildSessionKind, isHarnessAssistantSession, normalizeAttentionKind, normalizeSession, type SessionKind } from "./store/sessions";
 import { allBaseSkillNames, baseMode, effectiveBaseSkills } from "./utils/modeSkills";
 import { createVoiceController } from "./voice/useVoice";
 import { VoiceProvider } from "./voice/VoiceContext";
@@ -150,8 +153,9 @@ function WorkspaceHeader() {
 
   const isHistory = () => Boolean(ui.historyView?.());
   const isPlugins = () => Boolean(ui.pluginsView?.());
+  const isApps = () => Boolean(ui.appsView?.());
   const isChild = () =>
-    !isHistory() && !isPlugins() && !session.draftMode() && Boolean(session.isChildView?.());
+    !isHistory() && !isPlugins() && !isApps() && !session.draftMode() && Boolean(session.isChildView?.());
   const rootId = () => session.rootSessionId?.() || session.activeSessionId();
   const pluginsTab = () => ui.pluginsRoute?.().tab ?? "plugins";
   const pluginsTitle = () =>
@@ -172,23 +176,25 @@ function WorkspaceHeader() {
           : "iconoven:puzzle";
   const title = () => isHistory() ? "Conversation history"
     : isPlugins() ? pluginsTitle()
+    : isApps() ? "Apps"
     : session.draftMode() ? "New conversation" : session.activeSession()?.title || "Conversation";
-  const project = () => (!isHistory() && !isPlugins() ? session.currentProject?.() : null);
-  const running = () => !isHistory() && !isPlugins() && !session.draftMode() && transcript?.sessionStatus?.() === "running";
+  const project = () => (!isHistory() && !isPlugins() && !isApps() ? session.currentProject?.() : null);
+  const running = () => !isHistory() && !isPlugins() && !isApps() && !session.draftMode() && transcript?.sessionStatus?.() === "running";
 
   createEffect(() => {
     void session.activeSessionId();
     void isHistory();
     void isPlugins();
+    void isApps();
     setSubMenuOpen(false);
   });
 
   const activeSubs = () =>
-    !isHistory() && !isPlugins() && !session.draftMode() && subagents
+    !isHistory() && !isPlugins() && !isApps() && !session.draftMode() && subagents
       ? subagents.activeSubagents()
       : [];
   const subRunningCount = () => {
-    if (isHistory() || isPlugins() || session.draftMode()) return 0;
+    if (isHistory() || isPlugins() || isApps() || session.draftMode()) return 0;
     return resolveActiveSubagents(
       rootId(),
       session.parentSession?.() ?? session.activeSession(),
@@ -198,17 +204,17 @@ function WorkspaceHeader() {
   const subNeedsYou = () => (subagents ? subagents.needsYouCount() : 0);
 
   const activeSwarm = () =>
-    !isHistory() && !isPlugins() && !session.draftMode() && swarm
+    !isHistory() && !isPlugins() && !isApps() && !session.draftMode() && swarm
       ? swarm.activeSwarm()
       : null;
   const sessionSwarmSummary = () =>
-    !isHistory() && !isPlugins() && !session.draftMode()
+    !isHistory() && !isPlugins() && !isApps() && !session.draftMode()
       ? (session.parentSession?.()?.swarmSummary ?? session.activeSession()?.swarmSummary)
       : undefined;
   const hasSwarm = () =>
     Boolean(activeSwarm() || (sessionSwarmSummary() && (sessionSwarmSummary()!.active || sessionSwarmSummary()!.total > 0)));
   const swarmWorking = () => {
-    if (isHistory() || isPlugins() || session.draftMode()) return 0;
+    if (isHistory() || isPlugins() || isApps() || session.draftMode()) return 0;
     return resolveActiveSwarmWorkers(
       session.parentSession?.() ?? session.activeSession(),
       activeSwarm(),
@@ -376,7 +382,10 @@ function WorkspaceHeader() {
                 <Show when={isPlugins() && ui.sidebarOpen()}>
                   <Iconify icon={pluginsHeaderIcon()} size={13} class="shrink-0 text-fg-muted" />
                 </Show>
-                <span class={`min-w-0 truncate text-[12.5px] select-none ${session.draftMode() && !isHistory() && !isPlugins() ? "text-fg-muted" : "font-medium text-fg"}`}>
+                <Show when={isApps() && ui.sidebarOpen()}>
+                  <Iconify icon="iconoven:grid" size={13} class="shrink-0 text-fg-muted" />
+                </Show>
+                <span class={`min-w-0 truncate text-[12.5px] select-none ${session.draftMode() && !isHistory() && !isPlugins() && !isApps() ? "text-fg-muted" : "font-medium text-fg"}`}>
                   {title()}
                 </span>
                 <Show when={headerRunning()}>
@@ -741,7 +750,7 @@ function persistSidebarWidth(width: number): void {
 }
 
 /** One layout in browser and installed modes; WCO only changes header insets. */
-export function WorkspaceLayout(props: { sidebar: JSX.Element; children: JSX.Element; rightPane?: JSX.Element }) {
+export function WorkspaceLayout(props: { sidebar: JSX.Element; children: JSX.Element; rightPane?: JSX.Element; header?: JSX.Element }) {
   const ui = useUI();
   const narrowViewport = createNarrowViewportFlag();
   const overlaySidebar = () => ui.isMobile() || narrowViewport();
@@ -876,7 +885,7 @@ export function WorkspaceLayout(props: { sidebar: JSX.Element; children: JSX.Ele
         inert={(overlaySidebar() && ui.sidebarOpen()) || undefined}
         class="rc-wco-main flex-1 flex flex-col min-w-0 min-h-0 bg-background relative"
       >
-        <WorkspaceHeader />
+        {props.header ?? <WorkspaceHeader />}
         <div class="flex-1 flex min-h-0 min-w-0 relative">
           <div class="flex-1 flex flex-col min-w-0 min-h-0 relative">
             {props.children}
@@ -1069,7 +1078,15 @@ export default function IndirectCodePage() {
             const fresh = mirror.sessions();
             clearTimeout(restoreTimeout);
             restoreTimeout = undefined;
-            if (fresh.some((s) => s.id === saved)) {
+            const matchedSaved = fresh.find((s) => s.id === saved);
+            const savedIsApp =
+              isAppBuilderSession(matchedSaved) ||
+              apps.apps().some((a) => a.sessionId === saved);
+            if (savedIsApp) {
+              restoredHostId = hid;
+              restoringSessionId = "";
+              startNewConversation(undefined, { preserveView: true });
+            } else if (matchedSaved) {
               restoredHostId = hid;
               restoringSessionId = "";
               selectSession(saved, undefined, { preserveView: true });
@@ -1121,6 +1138,7 @@ export default function IndirectCodePage() {
       review.failPreview(undefined, "Host disconnected. Reconnect to view this file.");
       failWidgetFetch(undefined, "offline");
       plugins.onDisconnected();
+      apps.onDisconnected();
       dismissSecretUnlockLocal();
       goal.onDisconnected();
       mirror.dataLayer.disconnect();
@@ -1280,6 +1298,7 @@ export default function IndirectCodePage() {
     isOpen: () => relay.wsOpen(),
     getSessionId: () => activeSessionId(),
     isChildView: () => isChildView(),
+    isAppBuilderSession: () => isAppBuilder(),
     getHostId: () => hosts.activeHostId(),
     getProjectId: () => projects.activeProject()?.id || "",
     getOptions: () => options.sessionOptions(),
@@ -1351,6 +1370,11 @@ export default function IndirectCodePage() {
   const isHarnessAssistant = createMemo<boolean>(() => {
     if (draftMode() || isChildView()) return false;
     return isHarnessAssistantSession(activeSession());
+  });
+
+  const isAppBuilder = createMemo<boolean>(() => {
+    if (draftMode() || isChildView()) return false;
+    return isAppBuilderSession(activeSession());
   });
 
   const harnessStarterSource = createMemo<HarnessStarterSource>(() => {
@@ -1434,7 +1458,7 @@ export default function IndirectCodePage() {
    * still decides. */
   function lockedSessionMode(): "agentic" | "talk" | undefined {
     if (draftMode() || !activeSessionId()) return undefined;
-    if (isHarnessAssistant()) return "agentic";
+    if (isHarnessAssistant() || isAppBuilder()) return "agentic";
     return baseMode(activeSession()?.options?.mode || options.agentMode());
   }
   const options = createSessionOptions({
@@ -1464,6 +1488,7 @@ export default function IndirectCodePage() {
     getDefaultAccess: () => resolveDefaultAccess(mirror.configDoc()?.settings),
     isChildSession: () => isChildView(),
     isHarnessAssistantSession: () => isHarnessAssistant(),
+    isAppBuilderSession: () => isAppBuilder(),
     causalPullClock: {
       nextClock: () => ++causalClock,
       confirmedClock: (collection) => confirmedPullClocks[collection],
@@ -1529,6 +1554,7 @@ export default function IndirectCodePage() {
     checkWorkspace: () => workspace.checkWorkspace(),
     isHostOnline,
     isHarnessAssistantSession: () => isHarnessAssistant(),
+    isAppBuilderSession: () => isAppBuilder(),
     toast: notice.toast,
     t: transcript,
     o: {
@@ -1538,7 +1564,13 @@ export default function IndirectCodePage() {
       setModeMenuOpen: (open: boolean) => options.setModeMenuOpen(open),
       openPluginsView: (route?: Partial<PluginsRouteState>) => openPluginsView(route),
     },
-    onClearConversation: () => startNewConversation(),
+    onClearConversation: () => {
+      if (appsView() && activeAppRecord()) {
+        setClearAppConvOpen(true);
+        return;
+      }
+      startNewConversation();
+    },
     onBeginConversation: () => beginConversationWith(),
     isCreatingSession: () => creatingSession(),
     onGoalZeroArg: () => {
@@ -1563,19 +1595,37 @@ export default function IndirectCodePage() {
     else setSidebarOpen(!isMobile());
   });
 
-  const [mainView, setMainViewSignal] = createSignal<"chat" | "history" | "plugins">("chat");
+  const [mainView, setMainViewSignal] = createSignal<"chat" | "history" | "plugins" | "apps">("chat");
   const [pluginsRoute, setPluginsRoute] = createSignal<PluginsRouteState>({ tab: "plugins" });
+  const [appsRoute, setAppsRoute] = createSignal<AppsRouteState>({
+    appId: "",
+    viewMode: "app",
+    inspectorOpen: false,
+    inspectorTab: "status",
+    draftNew: false,
+  });
+  const [appFullscreen, setAppFullscreen] = createSignal(false);
+  const [clearAppConvOpen, setClearAppConvOpen] = createSignal(false);
   const historyView = () => mainView() === "history";
   const pluginsView = () => mainView() === "plugins";
+  const appsView = () => mainView() === "apps";
+  const isAppWorkspaceActive = () =>
+    appsView() && Boolean(appsRoute().appId || appsRoute().draftNew);
+  const isAppsOverlayView = () =>
+    appsView() && !(appsRoute().appId && appsRoute().viewMode === "session");
   const pluginsDetailOpen = () =>
     Boolean(pluginsRoute().pluginDir || pluginsRoute().mcpServerId || pluginsRoute().skillName || pluginsRoute().skillStem);
   const pluginsMcpDrillOpen = () =>
     Boolean((pluginsRoute().mcpServerId || pluginsRoute().skillName || pluginsRoute().skillStem) && pluginsRoute().backToPlugin);
   let previousActiveElement: HTMLElement | null = null;
-  function setMainView(next: "chat" | "history" | "plugins") {
+  function setMainView(next: "chat" | "history" | "plugins" | "apps") {
     const prev = mainView();
     if (next !== "chat") {
       if (overlaySidebar()) setSidebarOpen(false);
+    }
+    if (next !== "apps") {
+      setAppFullscreen(false);
+      setClearAppConvOpen(false);
     }
     if (next !== "chat" && prev === "chat") {
       if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
@@ -1606,6 +1656,36 @@ export default function IndirectCodePage() {
     } else if (next) {
       setMainView("plugins");
     }
+  }
+  function setAppsView(v: boolean | ((p: boolean) => boolean)) {
+    const next = typeof v === "function" ? v(appsView()) : v;
+    if (!next && mainView() === "apps") {
+      setMainView("chat");
+    } else if (next) {
+      setMainView("apps");
+    }
+  }
+  function openAppsView(route?: Partial<AppsRouteState>) {
+    closeMenus();
+    setAppsRoute((prev) => {
+      if (!route) {
+        return {
+          appId: "",
+          viewMode: "app",
+          inspectorOpen: false,
+          inspectorTab: "status",
+          draftNew: false,
+        };
+      }
+      return {
+        appId: route.appId !== undefined ? route.appId : prev.appId,
+        viewMode: route.viewMode !== undefined ? route.viewMode : prev.viewMode,
+        inspectorOpen: route.inspectorOpen !== undefined ? route.inspectorOpen : prev.inspectorOpen,
+        inspectorTab: route.inspectorTab !== undefined ? route.inspectorTab : prev.inspectorTab,
+        draftNew: route.draftNew !== undefined ? route.draftNew : prev.draftNew,
+      };
+    });
+    setMainView("apps");
   }
   function openPluginsView(route?: Partial<PluginsRouteState>) {
     closeMenus();
@@ -1668,6 +1748,58 @@ export default function IndirectCodePage() {
     toast: notice.toast,
   });
 
+  const apps = createApps({
+    send: (payload) => relay.send(payload),
+    isOpen: () => relay.wsOpen(),
+    isHostOnline,
+    getHostId: () => hosts.activeHostId(),
+    apps: () => mirror.apps(),
+    toast: notice.toast,
+    ensureSecretsUnlocked,
+  });
+
+  const activeAppRecord = createMemo(() => {
+    const id = appsRoute().appId;
+    return id ? apps.appById(id) : null;
+  });
+
+  createEffect(() => {
+    if (!appsView()) return;
+    const app = activeAppRecord();
+    if (!app?.sessionId) return;
+    if (untrack(activeSessionId) !== app.sessionId) {
+      untrack(() => selectSession(app.sessionId, undefined, { preserveView: true }));
+    }
+  });
+
+  createEffect(() => {
+    if (!appsView() || appsRoute().viewMode !== "app" || !appsRoute().appId) {
+      if (appFullscreen()) setAppFullscreen(false);
+    }
+  });
+
+  // If an open app disappears from the mirror (deleted here or on another device),
+  // return smoothly to the Apps Store without leaving a ghost workspace.
+  let knownAppIds = new Set<string>();
+  createEffect(() => {
+    const cur = new Set(apps.apps().map((a) => a.id));
+    const curRoute = untrack(appsRoute);
+    if (curRoute.appId && knownAppIds.has(curRoute.appId) && !cur.has(curRoute.appId)) {
+      batch(() => {
+        setAppFullscreen(false);
+        setClearAppConvOpen(false);
+        setAppsRoute({
+          appId: "",
+          viewMode: "app",
+          inspectorOpen: false,
+          inspectorTab: "status",
+          draftNew: false,
+        });
+      });
+    }
+    knownAppIds = cur;
+  });
+
   // If the vault becomes unlocked from another tab/view while the unlock modal
   // is open, close it and allow the held prompt or tool to proceed.
   createEffect(() => {
@@ -1694,19 +1826,25 @@ export default function IndirectCodePage() {
     wsOpen,
     isHostOnline,
     activeHostId: () => hosts.activeHostId(),
-    activeSessionId,
-    activeSession,
+    activeSessionId: () => (isAppBuilderSession(activeSession()) ? "" : activeSessionId()),
+    activeSession: () => (isAppBuilderSession(activeSession()) ? null : activeSession()),
     draftMode,
     historyView,
-    pluginsView,
+    pluginsView: () => pluginsView() || isAppsOverlayView(),
     updating: isActiveHostUpdating,
     isMobile,
     overlaySidebar,
     sidebarOpen,
     hosts: () => hosts.hosts(),
-    sessions: () => mirror.sessions(),
-    sessionsForHost: (hid) => mirror.sessionsForHost(hid),
-    liveSessionAttention,
+    sessions: () => mirror.sessions().filter((s) => !isAppBuilderSession(s)),
+    sessionsForHost: (hid) => mirror.sessionsForHost(hid).filter((s) => !isAppBuilderSession(s)),
+    liveSessionAttention: () => {
+      const live = liveSessionAttention();
+      if (!live) return null;
+      const cur = activeSession();
+      if (cur && cur.id === live.sessionId && isAppBuilderSession(cur)) return null;
+      return live;
+    },
     activePresence,
   });
 
@@ -1730,7 +1868,7 @@ export default function IndirectCodePage() {
     toast: notice.toast,
     showConfirm: modals.showConfirm,
     isHostOnline,
-    isSessionUnread: (s) => sessionAttention.isSessionUnread(s),
+    isSessionUnread: (s) => !isAppBuilderSession(s) && sessionAttention.isSessionUnread(s),
   });
 
   const currentProject = createMemo(() =>
@@ -1773,6 +1911,7 @@ export default function IndirectCodePage() {
     draftMode() ||
     historyView() ||
     pluginsView() ||
+    isAppsOverlayView() ||
     isActiveHostUpdating() ||
     (overlaySidebar() && sidebarOpen());
 
@@ -1805,7 +1944,31 @@ export default function IndirectCodePage() {
     onOpenSession: (hostId, sessionId) => {
       try { window.focus(); } catch {}
       if (hostId !== hosts.activeHostId()) hosts.setActiveHostId(hostId);
-      selectSession(sessionId);
+      const hostSessions =
+        hostId === hosts.activeHostId() ? mirror.sessions() : mirror.sessionsForHost(hostId);
+      const targetSess = hostSessions.find((s) => s.id === sessionId);
+      const linkedAppId =
+        targetSess?.appId ||
+        (hostId === hosts.activeHostId()
+          ? apps.apps().find((a) => a.sessionId === sessionId)?.id
+          : "") ||
+        "";
+      if (linkedAppId || isAppBuilderSession(targetSess)) {
+        selectSession(sessionId, undefined, { preserveView: true });
+        if (linkedAppId) {
+          openAppsView({
+            appId: linkedAppId,
+            viewMode: "session",
+            inspectorOpen: false,
+            inspectorTab: "status",
+            draftNew: false,
+          });
+        } else {
+          openAppsView();
+        }
+      } else {
+        selectSession(sessionId);
+      }
       try {
         if (location.hash !== "#/code") location.hash = "#/code";
       } catch {}
@@ -1924,7 +2087,7 @@ export default function IndirectCodePage() {
     }
   });
   createEffect(() => {
-    if (historyView() || pluginsView() || workspace.workspaceBlocked()) {
+    if (historyView() || pluginsView() || isAppsOverlayView() || workspace.workspaceBlocked()) {
       untrack(() => {
         if (voice.isActive()) voice.cancel();
         else voice.clearReveal();
@@ -2055,13 +2218,17 @@ export default function IndirectCodePage() {
     turnChanges.reset();
     transcript.beginLoad(id, messageIdx);
     setActiveSessionId(id);
+    const s = mirror.sessions().find((x) => x.id === id);
+    const isAppSess =
+      isAppBuilderSession(s) || apps.apps().some((a) => a.sessionId === id);
     try {
       const hid = hosts.activeHostId();
-      if (hid) localStorage.setItem(`llmgw-rc-session:${hid}`, id);
+      if (hid && !opts?.preserveView && !isAppSess) {
+        localStorage.setItem(`llmgw-rc-session:${hid}`, id);
+      }
     } catch {}
     projects.setSearchResults([]);
     composer.clearAttachments();
-    const s = mirror.sessions().find((x) => x.id === id);
     if (s) {
       transcript.setSessionStatus(s.status);
       if (s.model) options.setActiveModel(s.model);
@@ -2495,6 +2662,7 @@ export default function IndirectCodePage() {
       hosts.markActiveHostOffline();
     }
     if (plugins.handleMessage(msg)) return;
+    if (apps.handleMessage(msg as unknown as Record<string, unknown>)) return;
     if (msg.type === "secrets_unlock_required") {
       plugins.noteSecretsLockedFromDaemon();
       const reason = msg.reason === "tool" ? "tool" : "prompt";
@@ -2851,7 +3019,12 @@ export default function IndirectCodePage() {
           }
         }
         if (sid && sid === activeSessionId()) {
-          if (restoringSessionId === sid) restoringSessionId = "";
+          const wasRestoring = restoringSessionId === sid;
+          if (wasRestoring) restoringSessionId = "";
+          if (wasRestoring && !appsView() && isAppBuilderSession(r)) {
+            startNewConversation(undefined, { preserveView: true });
+            break;
+          }
           const rawKind = (r as any).kind ?? (r as any).sessionKind ?? (r as any).session_kind;
           if (isChildSessionKind(rawKind) || isChildView()) {
             const prevChild = untrack(activeChildSession);
@@ -3369,6 +3542,16 @@ export default function IndirectCodePage() {
                 }
               : {}),
           });
+        } else if (params.get("view") === "apps") {
+          const appId = params.get("app") || "";
+          const modeParam = params.get("mode");
+          openAppsView({
+            appId,
+            viewMode: modeParam === "session" && appId ? "session" : "app",
+            inspectorOpen: false,
+            inspectorTab: "status",
+            draftNew: false,
+          });
         }
       }
     } catch {}
@@ -3499,6 +3682,11 @@ export default function IndirectCodePage() {
           swarm.closePane();
           return;
         }
+        if (appFullscreen()) {
+          e.preventDefault();
+          setAppFullscreen(false);
+          return;
+        }
         if (historyView()) {
           e.preventDefault();
           setHistoryView(false);
@@ -3522,6 +3710,31 @@ export default function IndirectCodePage() {
           else setPluginsView(false);
           return;
         }
+        if (appsView()) {
+          const active = document.activeElement as HTMLElement | null;
+          if (
+            active &&
+            (active.tagName === "INPUT" ||
+              active.tagName === "TEXTAREA" ||
+              active.tagName === "SELECT" ||
+              active.isContentEditable)
+          ) {
+            active.blur();
+            return;
+          }
+          e.preventDefault();
+          const cur = appsRoute();
+          if (cur.inspectorOpen) {
+            setAppsRoute((prev) => ({ ...prev, inspectorOpen: false }));
+          } else if (cur.appId && cur.viewMode === "session") {
+            setAppsRoute((prev) => ({ ...prev, viewMode: "app" }));
+          } else if (cur.appId || cur.draftNew) {
+            openAppsView();
+          } else {
+            setAppsView(false);
+          }
+          return;
+        }
         closeMenus();
       }
     };
@@ -3541,6 +3754,7 @@ export default function IndirectCodePage() {
     setHostSyncSettled("");
     localRequestIds.clear();
     knownSessionIds = new Set();
+    knownAppIds = new Set();
     {
       // Switching hosts swaps the whole world: nothing from the previous
       // daemon may bleed through (frontend = dumb monitor).
@@ -3569,6 +3783,16 @@ export default function IndirectCodePage() {
         goal.reset();
         if (switchingHosts) {
           plugins.reset();
+          apps.reset();
+          setAppFullscreen(false);
+          setClearAppConvOpen(false);
+          setAppsRoute({
+            appId: "",
+            viewMode: "app",
+            inspectorOpen: false,
+            inspectorTab: "status",
+            draftNew: false,
+          });
           dismissSecretUnlockLocal();
           closePluginsDetail();
         }
@@ -3649,7 +3873,16 @@ export default function IndirectCodePage() {
     }
 
     const all = mirror.sessions();
-    if (all.some((s) => s.id === saved)) {
+    const matchedSaved = all.find((s) => s.id === saved);
+    if (isAppBuilderSession(matchedSaved) || apps.apps().some((a) => a.sessionId === saved)) {
+      restoredHostId = hid;
+      restoringSessionId = "";
+      clearTimeout(restoreTimeout);
+      restoreTimeout = undefined;
+      startNewConversation(undefined, { preserveView: true });
+      return;
+    }
+    if (matchedSaved) {
       restoredHostId = hid;
       restoringSessionId = "";
       clearTimeout(restoreTimeout);
@@ -3670,7 +3903,14 @@ export default function IndirectCodePage() {
       void st.sessions.isReady().then(() => {
         if (cancelled || restoredHostId === hid) return;
         const fresh = mirror.sessions();
-        if (fresh.some((s) => s.id === saved)) {
+        const found = fresh.find((s) => s.id === saved);
+        if (isAppBuilderSession(found) || apps.apps().some((a) => a.sessionId === saved)) {
+          restoredHostId = hid;
+          restoringSessionId = "";
+          clearTimeout(restoreTimeout);
+          restoreTimeout = undefined;
+          startNewConversation(undefined, { preserveView: true });
+        } else if (found) {
           restoredHostId = hid;
           restoringSessionId = "";
           clearTimeout(restoreTimeout);
@@ -3694,7 +3934,12 @@ export default function IndirectCodePage() {
     restoreTimeout = setTimeout(() => {
       if (cancelled || restoredHostId === hid) return;
       const fresh = mirror.sessions();
-      if (fresh.some((s) => s.id === saved)) {
+      const found = fresh.find((s) => s.id === saved);
+      if (isAppBuilderSession(found) || apps.apps().some((a) => a.sessionId === saved)) {
+        restoredHostId = hid;
+        restoringSessionId = "";
+        startNewConversation(undefined, { preserveView: true });
+      } else if (found) {
         restoredHostId = hid;
         restoringSessionId = "";
         selectSession(saved, undefined, { preserveView: true });
@@ -3793,9 +4038,17 @@ export default function IndirectCodePage() {
       updating: isActiveHostUpdating(),
       sidebarOpen: sidebarOpen(),
       historyView: historyView(),
-      pluginsView: pluginsView(),
-      pluginsDetailOpen: pluginsDetailOpen(),
-      pluginsMcpDrillOpen: pluginsMcpDrillOpen(),
+      pluginsView: pluginsView() || appsView(),
+      pluginsDetailOpen: pluginsView()
+        ? pluginsDetailOpen()
+        : appsView()
+          ? Boolean(appsRoute().appId || appsRoute().draftNew)
+          : false,
+      pluginsMcpDrillOpen: pluginsView()
+        ? pluginsMcpDrillOpen()
+        : appsView()
+          ? Boolean(appsRoute().inspectorOpen || (appsRoute().appId && appsRoute().viewMode === "session"))
+          : false,
       selectionMode: projects.selectionMode(),
       renamingId: projects.renamingId(),
       editingMsgIdx: transcript.editingMsgIdx(),
@@ -3804,7 +4057,7 @@ export default function IndirectCodePage() {
       swarmPaneOpen: swarm.paneOpen(),
       swarmInspectorOpen: swarm.inspectedMemberName() !== null,
       swarmLightboxOpen: swarm.lightboxIndex() !== null,
-      fullscreenWidget: hasFullscreenWidget(),
+      fullscreenWidget: hasFullscreenWidget() || appFullscreen(),
       showConfigModal: settings.showConfigModal(),
       showNewProjectModal: projects.showNewProjectModal(),
       folderNavDepth: projects.folderNavStack().length,
@@ -3845,10 +4098,26 @@ export default function IndirectCodePage() {
       closeSidebar: () => setSidebarOpen(false),
       closeHistoryView: () => setHistoryView(false),
       openHistoryView: () => setHistoryView(true),
-      closePluginsView: () => setPluginsView(false),
+      closePluginsView: () => {
+        if (appsView()) setAppsView(false);
+        else setPluginsView(false);
+      },
       openPluginsView: () => openPluginsView(),
-      closePluginsDetail: () => closePluginsDetail(),
-      stepBackPluginMcp: () => stepBackPluginMcp(),
+      closePluginsDetail: () => {
+        if (appsView()) openAppsView();
+        else closePluginsDetail();
+      },
+      stepBackPluginMcp: () => {
+        if (appsView()) {
+          if (appsRoute().inspectorOpen) {
+            setAppsRoute((prev) => ({ ...prev, inspectorOpen: false }));
+          } else {
+            setAppsRoute((prev) => ({ ...prev, viewMode: "app" }));
+          }
+          return;
+        }
+        stepBackPluginMcp();
+      },
       exitSelectionMode: () => projects.exitSelectionMode(),
       cancelRename: () => projects.setRenamingId(null),
       cancelEditMsg: () => transcript.cancelEditMsg(),
@@ -3861,6 +4130,10 @@ export default function IndirectCodePage() {
       closeSwarmInspector: () => swarm.closeMemberInspector(),
       closeSwarmLightbox: () => swarm.closeLightbox(),
       closeFullscreenWidget: () => {
+        if (appFullscreen()) {
+          setAppFullscreen(false);
+          return;
+        }
         closeTopFullscreenWidget();
       },
       closeSettingsModal: () => {
@@ -3958,7 +4231,7 @@ export default function IndirectCodePage() {
     selectSession,
     startNewConversation,
     deleteSession,
-    isSessionUnread: (s) => sessionAttention.isSessionUnread(s),
+    isSessionUnread: (s) => !isAppBuilderSession(s) && sessionAttention.isSessionUnread(s),
     sessionAttentionLabel: (s) => sessionAttention.labelForSession(s),
     pendingProjectId: projects.pendingProjectId,
     setPendingProjectId: projects.setPendingProjectId,
@@ -4059,6 +4332,11 @@ export default function IndirectCodePage() {
     openPluginsView,
     pluginsRoute,
     setPluginsRoute,
+    appsView,
+    setAppsView,
+    openAppsView,
+    appsRoute,
+    setAppsRoute,
     closeSidebarOnMobile,
     closeMenus,
     verboseChat,
@@ -4096,6 +4374,7 @@ export default function IndirectCodePage() {
       swarm={swarm}
       goal={goal}
       plugins={plugins}
+      apps={apps}
       modal={modalValue}
       ui={uiValue}
     >
@@ -4108,11 +4387,30 @@ export default function IndirectCodePage() {
         <WorkspaceLayout
           sidebar={<WorkspaceSidebar />}
           rightPane={<SwarmPane />}
+          header={
+            <Show when={isAppWorkspaceActive()} fallback={<WorkspaceHeader />}>
+              <AppWorkspaceHeader
+                fullscreen={appFullscreen()}
+                onToggleFullscreen={() => setAppFullscreen((v) => !v)}
+                onRequestClearConversation={() => setClearAppConvOpen(true)}
+              />
+            </Show>
+          }
         >
-          <TranscriptView />
+          <TranscriptView
+            appFullscreen={appFullscreen}
+            onExitAppFullscreen={() => setAppFullscreen(false)}
+          />
           <Composer />
         </WorkspaceLayout>
       </Show>
+
+      <AppInspectorDrawer onRequestClearConversation={() => setClearAppConvOpen(true)} />
+      <ClearAppConversationDialog
+        open={clearAppConvOpen()}
+        app={activeAppRecord()}
+        onClose={() => setClearAppConvOpen(false)}
+      />
 
       <NewProjectModal />
       <ProjectFilesModal />

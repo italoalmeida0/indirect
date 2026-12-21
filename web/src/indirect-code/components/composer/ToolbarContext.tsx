@@ -9,7 +9,7 @@ import { FloatMenu } from "../FloatMenu";
 import { MenuItem } from "../MenuItem";
 import { SkillIcon } from "../SkillIcon";
 import { canShowSetGoalAction } from "../../utils/goalEvents";
-import { isChildSessionKind, isHarnessAssistantSession } from "../../store/sessions";
+import { isAppBuilderSession, isChildSessionKind, isHarnessAssistantSession } from "../../store/sessions";
 import {
   allBaseSkillNames,
   baseMode,
@@ -184,7 +184,15 @@ export function ToolbarContext() {
       effectiveSelectedSkills()[0] === "harness_assistant"
     );
   });
-  const isMenuOpen = () => !isHarnessAssistant() && c.modeMenuOpen();
+  const isAppBuilder = createMemo<boolean>(() => {
+    if (s.draftMode() || isChildSession()) return false;
+    return (
+      isAppBuilderSession(s.activeSession?.()) ||
+      effectiveSelectedSkills()[0] === "app_builder"
+    );
+  });
+  const isLockedRole = () => isHarnessAssistant() || isAppBuilder();
+  const isMenuOpen = () => !isLockedRole() && c.modeMenuOpen();
 
   const arraysEqual = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
   const recordsEqual = (a: Record<string, string>, b: Record<string, string>) => {
@@ -225,7 +233,7 @@ export function ToolbarContext() {
 
   function applyDraft() {
     if (!isEditing()) return;
-    if (isHarnessAssistant()) {
+    if (isLockedRole()) {
       setIsEditing(false);
       return;
     }
@@ -316,7 +324,7 @@ export function ToolbarContext() {
 
   /** Enabled base skills for the current session/draft, purely metadata-driven. */
   const baseSkills = createMemo<SkillConfig[]>(() => {
-    if (isChildSession() || isHarnessAssistant() || !skillsLoaded()) return [];
+    if (isChildSession() || isLockedRole() || !skillsLoaded()) return [];
     const locked = s.draftMode() ? undefined : baseMode(effectiveAgentMode());
     return effectiveBaseSkills(savedCatalog(), locked);
   });
@@ -330,7 +338,7 @@ export function ToolbarContext() {
     reason: "Disabled" | "Removed";
     icon?: string;
   } | null>(() => {
-    if (isChildSession() || isHarnessAssistant() || s.draftMode() || !skillsLoaded()) return null;
+    if (isChildSession() || isLockedRole() || s.draftMode() || !skillsLoaded()) return null;
     const sel0 = effectiveSelectedSkills()[0];
     if (!sel0) return null;
     if (baseSkills().some((sk) => sk.name === sel0)) return null;
@@ -379,6 +387,7 @@ export function ToolbarContext() {
    * skill has approvalMode "yolo" — derived here from the daemon catalog
    * (with the daemon-sent session approvalMode as fallback). */
   function approvalSelectorHidden() {
+    if (isAppBuilder()) return true;
     const primary = effectiveSelectedSkills()[0];
     const saved = savedCatalog();
     const ap = primary
@@ -391,7 +400,7 @@ export function ToolbarContext() {
    * goes first in the active order (lowest priority number) and atomically
    * replaces any other active base skill (including disabled/removed ones). */
   function chooseBaseSkill(name: string) {
-    if (isHarnessAssistant()) return;
+    if (isLockedRole()) return;
     if (isEditing() && editingSession !== s.activeSessionId?.()) {
       c.setModeMenuOpen(false);
       return;
@@ -468,7 +477,7 @@ export function ToolbarContext() {
    * order under the primary base/profile skill; hidden gated subskills stay
    * preserved at the tail; unused rows are ignored. */
   function reorderAdditional(ids: string[]) {
-    if (isHarnessAssistant()) return;
+    if (isLockedRole()) return;
     const saved = savedCatalog();
     const unavail = unavailablePrimary()?.name;
     const isPrimary = (n: string) => isBaseEntry(n) || n === unavail || isInternalChildProfile(n);
@@ -488,7 +497,7 @@ export function ToolbarContext() {
   }
 
   function toggleAdditional(name: string) {
-    if (isHarnessAssistant() || isInternalChildProfile(name) || isIncompatibleAdditionalSkill(name)) return;
+    if (isLockedRole() || isInternalChildProfile(name) || isIncompatibleAdditionalSkill(name)) return;
     const saved = savedCatalog();
     if (isEditing()) {
       const sel = draftSkills();
@@ -511,7 +520,7 @@ export function ToolbarContext() {
    * "inherit" — no override on the wire — so a session never round-trips
    * to a value the daemon would echo back differently. */
   function cycleSkillUsable(name: string, defaultUsable?: string) {
-    if (isHarnessAssistant()) return;
+    if (isLockedRole()) return;
     if (originalUsable(defaultUsable) !== "ask") return;
     const order = ["ask", "yolo", "deny"];
     const idx = order.indexOf(shownUsable(name));
@@ -1190,6 +1199,7 @@ export function ToolbarContext() {
   const currentGoalMode = () => (c.pendingMode ? c.pendingMode() : baseMode(c.agentMode()));
   const canShowSetGoal = () =>
     Boolean(goal) &&
+    !isAppBuilder() &&
     canShowSetGoalAction({
       mode: currentGoalMode(),
       isChildSession:
@@ -1293,21 +1303,35 @@ export function ToolbarContext() {
 
 <div class="rc-mode-trigger flex shrink-0">
   <Show
-    when={!isHarnessAssistant()}
+    when={!isLockedRole()}
     fallback={
       <div
         role="status"
-        data-mode-locked="harness_assistant"
-        data-rc-tip="Mode is locked for Harness Assistant sessions"
-        aria-label="Mode is locked for Harness Assistant sessions"
+        data-mode-locked={isAppBuilder() ? "app_builder" : "harness_assistant"}
+        data-rc-tip={
+          isAppBuilder()
+            ? "Mode and skills are locked for app sessions"
+            : "Mode is locked for Harness Assistant sessions"
+        }
+        aria-label={
+          isAppBuilder()
+            ? "Mode and skills are locked for app sessions"
+            : "Mode is locked for Harness Assistant sessions"
+        }
         class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-subtle/75 px-2 text-xs font-medium text-fg-secondary select-none cursor-default"
       >
-        <Iconify icon="iconoven:wrench" size={13} class="text-accent shrink-0" />
+        <Iconify
+          icon={isAppBuilder() ? "iconoven:grid" : "iconoven:wrench"}
+          size={13}
+          class="text-accent shrink-0"
+        />
         <Show
           when={!ui.isMobile()}
-          fallback={<span class="sr-only">Harness Assistant</span>}
+          fallback={<span class="sr-only">{isAppBuilder() ? "App Builder" : "Harness Assistant"}</span>}
         >
-          <span class="hidden sm:inline text-fg truncate max-w-[10rem]">Harness Assistant</span>
+          <span class="hidden sm:inline text-fg truncate max-w-[10rem]">
+            {isAppBuilder() ? "App Builder" : "Harness Assistant"}
+          </span>
         </Show>
         <Iconify icon="iconoven:lock" size={11} class="shrink-0 text-fg-muted opacity-65" />
       </div>

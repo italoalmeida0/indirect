@@ -63,6 +63,14 @@ type ScriptOptions struct {
 	Listen        func(ctx context.Context, network, addr string) (net.Listener, error)
 	ListenPacket  func(ctx context.Context, network, addr string) (net.PacketConn, error)
 	ShellExec     func(ctx context.Context, cmd, cwd string, env []string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
+	// ExtraModules maps canonical module specifiers (e.g. "indirect:app") to
+	// ES module source code. Only extra modules receive import.meta.__host when
+	// ExtraHostCall is set.
+	ExtraModules map[string]string
+	// ExtraHostCall handles custom host operations dispatched from ExtraModules
+	// (via import.meta.__host) or unrecognized host op names. emitAsync pushes
+	// an rtEventAsyncOp completion back into the QuickJS event loop.
+	ExtraHostCall func(ctx context.Context, op, argsJSON string, inBin []byte, emitAsync func(id int32, jsonStr string, bin []byte)) (outJSON string, outBin []byte, hasBin bool, errCode string, err error)
 }
 
 const (
@@ -173,6 +181,8 @@ type rtEntry struct {
 	listen        func(ctx context.Context, network, addr string) (net.Listener, error)
 	listenPacket  func(ctx context.Context, network, addr string) (net.PacketConn, error)
 	shellExec     func(ctx context.Context, cmd, cwd string, env []string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
+	extraModules  map[string]string
+	extraHostCall func(ctx context.Context, op, argsJSON string, inBin []byte, emitAsync func(id int32, jsonStr string, bin []byte)) (outJSON string, outBin []byte, hasBin bool, errCode string, err error)
 
 	stdinMu             sync.Mutex
 	stdin               io.Reader
@@ -791,6 +801,14 @@ func RunScript(ctx context.Context, opts ScriptOptions) (int, error) {
 		stdinCredits <- struct{}{}
 	}
 
+	var extraModules map[string]string
+	if len(opts.ExtraModules) > 0 {
+		extraModules = make(map[string]string, len(opts.ExtraModules))
+		for k, v := range opts.ExtraModules {
+			extraModules[k] = v
+		}
+	}
+
 	en := &rtEntry{
 		parentCtx:        ctx,
 		ctx:              runCtx,
@@ -817,6 +835,8 @@ func RunScript(ctx context.Context, opts ScriptOptions) (int, error) {
 		listen:           opts.Listen,
 		listenPacket:     opts.ListenPacket,
 		shellExec:        opts.ShellExec,
+		extraModules:     extraModules,
+		extraHostCall:    opts.ExtraHostCall,
 		stdin:            opts.Stdin,
 		stdinCredits:     stdinCredits,
 		stdout:           stdout,
@@ -1185,12 +1205,16 @@ func guQjsRtModuleLoad(
 	outFileURL **C.char,
 	outFilename **C.char,
 	outDirname **C.char,
+	outIsExtra *C.int,
 	outErr **C.char,
 ) C.int {
 	en := rtLookup(uintptr(handle))
 	if en == nil {
 		*outErr = C.CString("runtime is closed")
 		return 1
+	}
+	if outIsExtra != nil {
+		*outIsExtra = 0
 	}
 	spec := C.GoString(moduleName)
 	if spec == "__main_meta__" {
@@ -1200,7 +1224,7 @@ func guQjsRtModuleLoad(
 		*outDirname = C.CString(en.entryDir)
 		return 0
 	}
-	src, fileURL, filename, dirname, err := en.loadModule(spec)
+	src, fileURL, filename, dirname, isExtra, err := en.loadModule(spec)
 	if err != nil {
 		*outErr = C.CString(err.Error())
 		return 1
@@ -1217,6 +1241,9 @@ func guQjsRtModuleLoad(
 	}
 	if dirname != "" {
 		*outDirname = C.CString(dirname)
+	}
+	if outIsExtra != nil && isExtra {
+		*outIsExtra = 1
 	}
 	return 0
 }
@@ -1509,6 +1536,11 @@ func canonicalBuiltinName(spec string) (string, bool) {
 }
 
 func (en *rtEntry) normalizeModule(baseName, moduleName string) (string, error) {
+	if len(en.extraModules) > 0 {
+		if _, ok := en.extraModules[moduleName]; ok {
+			return moduleName, nil
+		}
+	}
 	if canon, ok := canonicalBuiltinName(moduleName); ok {
 		return "node:" + canon, nil
 	}
@@ -1523,7 +1555,8 @@ func (en *rtEntry) normalizeModule(baseName, moduleName string) (string, error) 
 	}
 	baseDir := en.getCWD()
 	baseFile := filepath.Base(baseName)
-	if baseName != "" && baseName != "-" && !strings.HasPrefix(baseName, "node:") && !isYomguiNamespace(baseName) && !strings.HasPrefix(baseName, "<") && !strings.HasPrefix(baseFile, "[") && !strings.HasPrefix(baseFile, "<") {
+	_, baseIsExtra := en.extraModules[baseName]
+	if baseName != "" && baseName != "-" && !baseIsExtra && !strings.HasPrefix(baseName, "node:") && !isYomguiNamespace(baseName) && !strings.HasPrefix(baseName, "<") && !strings.HasPrefix(baseFile, "[") && !strings.HasPrefix(baseFile, "<") {
 		baseDir = filepath.Dir(baseName)
 	}
 	return en.resolveModulePath(baseDir, moduleName)
@@ -1538,19 +1571,24 @@ func stripUTF8BOM(b []byte) []byte {
 	return b
 }
 
-func (en *rtEntry) loadModule(spec string) (src, fileURL, filename, dirname string, err error) {
+func (en *rtEntry) loadModule(spec string) (src, fileURL, filename, dirname string, isExtra bool, err error) {
+	if len(en.extraModules) > 0 {
+		if extraSrc, ok := en.extraModules[spec]; ok {
+			return extraSrc, spec, spec, "", true, nil
+		}
+	}
 	if canon, _, ok := canonicalYomguiName(spec); ok {
 		src, err := yomguiESMSource(canon)
 		if err != nil {
-			return "", "", "", "", err
+			return "", "", "", "", false, err
 		}
-		return src, canon, canon, "", nil
+		return src, canon, canon, "", false, nil
 	}
 	if strings.HasPrefix(spec, "node:") {
 		canon := strings.TrimPrefix(spec, "node:")
 		exports, ok := builtinModuleExports[canon]
 		if !ok {
-			return "", "", "", "", fmt.Errorf("ERR_UNKNOWN_BUILTIN_MODULE: unknown built-in module %q", spec)
+			return "", "", "", "", false, fmt.Errorf("ERR_UNKNOWN_BUILTIN_MODULE: unknown built-in module %q", spec)
 		}
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "const __qjs_mod__ = import.meta.__require(%q);\nexport default __qjs_mod__;\n", "node:"+canon)
@@ -1561,16 +1599,16 @@ func (en *rtEntry) loadModule(spec string) (src, fileURL, filename, dirname stri
 			}
 			fmt.Fprintf(&sb, "const __qjs_e%d__ = __qjs_mod__[%q];\nexport { __qjs_e%d__ as %s };\n", idx, name, idx, name)
 		}
-		return sb.String(), spec, spec, "", nil
+		return sb.String(), spec, spec, "", false, nil
 	}
 
 	if jerr := en.checkPath(spec); jerr != nil {
-		return "", "", "", "", jerr
+		return "", "", "", "", false, jerr
 	}
 
 	raw, err := readFileBounded(spec, maxModuleSourceBytes)
 	if err != nil {
-		return "", "", "", "", err
+		return "", "", "", "", false, err
 	}
 	raw = stripUTF8BOM(raw)
 	fileURL = pathToFileURLString(spec)
@@ -1583,16 +1621,16 @@ func (en *rtEntry) loadModule(spec string) (src, fileURL, filename, dirname stri
 			content = "null"
 		}
 		quoted, _ := json.Marshal(content)
-		return "export default JSON.parse(" + string(quoted) + ");\n", fileURL, filename, dirname, nil
+		return "export default JSON.parse(" + string(quoted) + ");\n", fileURL, filename, dirname, false, nil
 	}
 
 	code := string(raw)
 	lowerSpec := strings.ToLower(spec)
 	if strings.HasSuffix(lowerSpec, ".cjs") || (!strings.HasSuffix(lowerSpec, ".mjs") && en.looksLikeCJS(spec, code)) {
-		return en.synthesizeCJSWrapper(spec, code), fileURL, filename, dirname, nil
+		return en.synthesizeCJSWrapper(spec, code), fileURL, filename, dirname, false, nil
 	}
 
-	return code, fileURL, filename, dirname, nil
+	return code, fileURL, filename, dirname, false, nil
 }
 
 var (

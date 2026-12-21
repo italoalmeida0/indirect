@@ -23,6 +23,7 @@ import (
 
 	"indirect/indirect-code-daemon/internal/durable"
 	"indirect/indirect-code-daemon/packages/agent/tools"
+	"indirect/indirect-code-daemon/packages/apps"
 	"indirect/indirect-code-daemon/packages/mcp"
 	"indirect/indirect-code-daemon/packages/plugins"
 	"indirect/indirect-code-daemon/packages/processutil"
@@ -479,6 +480,8 @@ func (s *adminIPCServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.routeMCPs(w, r)
 	case p == "/v1/skills" || strings.HasPrefix(p, "/v1/skills/"):
 		s.routeSkills(w, r)
+	case p == "/v1/apps" || strings.HasPrefix(p, "/v1/apps/"):
+		s.routeApps(w, r)
 	case p == "/v1/logs":
 		if r.Method != http.MethodGet {
 			s.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET required", "")
@@ -496,6 +499,7 @@ func (s *adminIPCServer) safePathsMap() map[string]string {
 		"slot":        s.dataDir,
 		"config":      filepath.Join(s.configDir, "config.json"),
 		"sessions":    filepath.Join(s.dataDir, "sessions"),
+		"apps":        filepath.Join(s.dataDir, "apps"),
 		"skills":      filepath.Join(s.dataDir, "skills"),
 		"plugins":     filepath.Join(s.rootDir, "plugins"),
 		"logs":        filepath.Join(s.rootDir, "logs"),
@@ -2972,4 +2976,384 @@ func (s *adminIPCServer) handleSkillDelete(w http.ResponseWriter, stem string) {
 		"stem":    stem,
 		"deleted": true,
 	})
+}
+
+// ---- Personal Apps Admin IPC routes (/v1/apps*) ----
+
+type appDoctorIssue struct {
+	AppID    string `json:"appId,omitempty"`
+	Severity string `json:"severity"` // "error" | "warn"
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+}
+
+type appDoctorReport struct {
+	OK      bool             `json:"ok"`
+	Healthy bool             `json:"healthy"`
+	AppsDir string           `json:"appsDir"`
+	Total   int              `json:"total"`
+	Running int              `json:"running"`
+	Issues  []appDoctorIssue `json:"issues"`
+}
+
+func diagnoseApps(dataDir string, sup *appsSupervisor) appDoctorReport {
+	st := apps.NewStore(dataDir)
+	appsDir := filepath.Join(dataDir, "apps")
+	rep := appDoctorReport{
+		OK:      true,
+		Healthy: true,
+		AppsDir: appsDir,
+		Issues:  []appDoctorIssue{},
+	}
+	entries, err := os.ReadDir(appsDir)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			rep.Healthy = false
+			rep.Issues = append(rep.Issues, appDoctorIssue{
+				Severity: "error",
+				Code:     "apps_dir_unreadable",
+				Message:  err.Error(),
+			})
+		}
+		return rep
+	}
+
+	sessStore := newDiskStore(dataDir)
+	for _, ent := range entries {
+		if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+			continue
+		}
+		id := ent.Name()
+		if err := apps.ValidateAppID(id); err != nil {
+			rep.Healthy = false
+			rep.Issues = append(rep.Issues, appDoctorIssue{
+				AppID:    id,
+				Severity: "error",
+				Code:     "invalid_app_id",
+				Message:  err.Error(),
+			})
+			continue
+		}
+		rep.Total++
+		rec, err := st.LoadApp(id)
+		if err != nil {
+			rep.Healthy = false
+			rep.Issues = append(rep.Issues, appDoctorIssue{
+				AppID:    id,
+				Severity: "error",
+				Code:     "load_failed",
+				Message:  err.Error(),
+			})
+			continue
+		}
+		if err := apps.ValidateManifest(&rec.Manifest); err != nil {
+			rep.Healthy = false
+			rep.Issues = append(rep.Issues, appDoctorIssue{
+				AppID:    id,
+				Severity: "error",
+				Code:     "invalid_manifest",
+				Message:  err.Error(),
+			})
+		}
+		if strings.TrimSpace(rec.IconSvg) != "" {
+			if _, err := apps.ValidateAndSanitizeIconSVG(rec.IconSvg); err != nil {
+				rep.Healthy = false
+				rep.Issues = append(rep.Issues, appDoctorIssue{
+					AppID:    id,
+					Severity: "warn",
+					Code:     "invalid_icon_svg",
+					Message:  err.Error(),
+				})
+			}
+		}
+		appDir, _ := st.AppDir(id)
+		if rec.Phase == apps.PhaseReady {
+			if _, serr := os.Stat(filepath.Join(appDir, "frontend", "App.tsx")); serr != nil {
+				rep.Healthy = false
+				rep.Issues = append(rep.Issues, appDoctorIssue{
+					AppID:    id,
+					Severity: "error",
+					Code:     "missing_frontend",
+					Message:  "ready app is missing frontend/App.tsx",
+				})
+			}
+		}
+		if rec.SessionID != "" {
+			if _, merr := sessStore.readMeta(rec.SessionID); merr != nil {
+				rep.Issues = append(rep.Issues, appDoctorIssue{
+					AppID:    id,
+					Severity: "warn",
+					Code:     "missing_builder_session",
+					Message:  fmt.Sprintf("linked session %q not found on disk", rec.SessionID),
+				})
+			}
+		}
+		if rec.PendingApproval {
+			rep.Issues = append(rep.Issues, appDoctorIssue{
+				AppID:    id,
+				Severity: "warn",
+				Code:     "pending_approval",
+				Message:  "app requests elevated capabilities pending user approval",
+			})
+		}
+		if sup != nil {
+			status, lastErr, _ := sup.RuntimeSnapshot(id)
+			if status == apps.RuntimeRunning {
+				rep.Running++
+			}
+			if status == apps.RuntimeCrashed {
+				rep.Healthy = false
+				msg := "backend crashed"
+				if lastErr != "" {
+					msg = lastErr
+				}
+				rep.Issues = append(rep.Issues, appDoctorIssue{
+					AppID:    id,
+					Severity: "error",
+					Code:     "runtime_crashed",
+					Message:  msg,
+				})
+			}
+		}
+	}
+	return rep
+}
+
+func listAppSourceFiles(appDir string) map[string][]string {
+	out := map[string][]string{
+		"frontend": {},
+		"backend":  {},
+	}
+	for _, sub := range []string{"frontend", "backend"} {
+		root := filepath.Join(appDir, sub)
+		var files []string
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, werr error) error {
+			if werr != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			if rel, rerr := filepath.Rel(appDir, p); rerr == nil {
+				files = append(files, filepath.ToSlash(rel))
+			}
+			return nil
+		})
+		sort.Strings(files)
+		out[sub] = files
+	}
+	return out
+}
+
+func (s *adminIPCServer) routeApps(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Path
+	var sup *appsSupervisor
+	if s.server != nil {
+		sup = s.server.appsSup
+	}
+	hostID := ""
+	if s.server != nil {
+		hostID = s.server.host()
+	}
+
+	if p == "/v1/apps" {
+		if r.Method != http.MethodGet {
+			s.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET required", "")
+			return
+		}
+		if sup != nil {
+			items := sup.PullPayload(hostID)
+			s.writeJSON(w, http.StatusOK, map[string]any{
+				"ok":    true,
+				"apps":  items,
+				"count": len(items),
+			})
+			return
+		}
+		st := apps.NewStore(s.dataDir)
+		list, err := st.ListApps()
+		if err != nil {
+			s.writeError(w, http.StatusInternalServerError, "apps_list_failed", err.Error(), "")
+			return
+		}
+		s.writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"apps":  list,
+			"count": len(list),
+		})
+		return
+	}
+
+	if p == "/v1/apps/doctor" {
+		if r.Method != http.MethodGet {
+			s.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET required", "")
+			return
+		}
+		rep := diagnoseApps(s.dataDir, sup)
+		s.writeJSON(w, http.StatusOK, rep)
+		return
+	}
+
+	parts, ok := splitEscapedPathAfter(r, "/v1/apps/")
+	if !ok || len(parts) == 0 || strings.TrimSpace(parts[0]) == "" {
+		s.writeError(w, http.StatusNotFound, "not_found", "unknown apps route", "")
+		return
+	}
+	appID := strings.TrimSpace(parts[0])
+	if err := apps.ValidateAppID(appID); err != nil {
+		s.writeError(w, http.StatusBadRequest, "invalid_app_id", err.Error(), "")
+		return
+	}
+
+	if len(parts) == 1 {
+		switch r.Method {
+		case http.MethodGet:
+			st := apps.NewStore(s.dataDir)
+			rec, err := st.LoadApp(appID)
+			if err != nil {
+				if os.IsNotExist(err) {
+					s.writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("app %q not found", appID), "")
+					return
+				}
+				s.writeError(w, http.StatusInternalServerError, "load_failed", err.Error(), "")
+				return
+			}
+			appDir, _ := st.AppDir(appID)
+			var wire any = rec
+			if sup != nil {
+				wire = sup.appWireMap(sup.enrichRecord(rec), hostID)
+			}
+			s.writeJSON(w, http.StatusOK, map[string]any{
+				"ok":    true,
+				"app":   wire,
+				"dir":   appDir,
+				"files": listAppSourceFiles(appDir),
+			})
+			return
+		case http.MethodDelete:
+			if sup == nil {
+				s.writeError(w, http.StatusServiceUnavailable, "unavailable", "apps supervisor unavailable", "")
+				return
+			}
+			if err := sup.DeleteApp(appID); err != nil {
+				s.writeError(w, http.StatusInternalServerError, "delete_failed", err.Error(), "")
+				return
+			}
+			s.writeJSON(w, http.StatusOK, map[string]any{
+				"ok":      true,
+				"appId":   appID,
+				"deleted": true,
+			})
+			return
+		default:
+			s.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET or DELETE required", "")
+			return
+		}
+	}
+
+	if len(parts) == 2 {
+		action := parts[1]
+		switch action {
+		case "logs":
+			if r.Method != http.MethodGet {
+				s.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "GET required", "")
+				return
+			}
+			tail := 200
+			if rawTail := strings.TrimSpace(r.URL.Query().Get("tail")); rawTail != "" {
+				if n, err := strconv.Atoi(rawTail); err == nil && n > 0 {
+					tail = n
+				}
+			}
+			clearLogs := r.URL.Query().Get("clear") == "1" || strings.EqualFold(r.URL.Query().Get("clear"), "true")
+			var (
+				lines []apps.LogLine
+				err   error
+			)
+			if sup != nil {
+				lines, err = sup.ReadLogs(appID, tail, clearLogs)
+			} else {
+				st := apps.NewStore(s.dataDir)
+				if clearLogs {
+					err = st.ClearLogs(appID)
+				} else {
+					lines, err = st.ReadLogs(appID, tail)
+				}
+			}
+			if err != nil {
+				s.writeError(w, http.StatusInternalServerError, "logs_failed", err.Error(), "")
+				return
+			}
+			if lines == nil {
+				lines = []apps.LogLine{}
+			}
+			s.writeJSON(w, http.StatusOK, map[string]any{
+				"ok":    true,
+				"appId": appID,
+				"logs":  lines,
+			})
+			return
+
+		case "start":
+			if r.Method != http.MethodPost {
+				s.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "POST required", "")
+				return
+			}
+			if sup == nil {
+				s.writeError(w, http.StatusServiceUnavailable, "unavailable", "apps supervisor unavailable", "")
+				return
+			}
+			if err := sup.StartApp(r.Context(), appID); err != nil {
+				s.writeError(w, http.StatusBadRequest, "start_failed", err.Error(), "")
+				return
+			}
+			st, _, _ := sup.RuntimeSnapshot(appID)
+			s.writeJSON(w, http.StatusOK, map[string]any{
+				"ok":            true,
+				"appId":         appID,
+				"runtimeStatus": string(st),
+			})
+			return
+
+		case "stop":
+			if r.Method != http.MethodPost {
+				s.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "POST required", "")
+				return
+			}
+			if sup == nil {
+				s.writeError(w, http.StatusServiceUnavailable, "unavailable", "apps supervisor unavailable", "")
+				return
+			}
+			if err := sup.StopApp(appID); err != nil {
+				s.writeError(w, http.StatusBadRequest, "stop_failed", err.Error(), "")
+				return
+			}
+			s.writeJSON(w, http.StatusOK, map[string]any{
+				"ok":            true,
+				"appId":         appID,
+				"runtimeStatus": string(apps.RuntimeStopped),
+			})
+			return
+
+		case "restart":
+			if r.Method != http.MethodPost {
+				s.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "POST required", "")
+				return
+			}
+			if sup == nil {
+				s.writeError(w, http.StatusServiceUnavailable, "unavailable", "apps supervisor unavailable", "")
+				return
+			}
+			if err := sup.RestartApp(r.Context(), appID); err != nil {
+				s.writeError(w, http.StatusBadRequest, "restart_failed", err.Error(), "")
+				return
+			}
+			st, _, _ := sup.RuntimeSnapshot(appID)
+			s.writeJSON(w, http.StatusOK, map[string]any{
+				"ok":            true,
+				"appId":         appID,
+				"runtimeStatus": string(st),
+			})
+			return
+		}
+	}
+
+	s.writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("unknown apps route %q", p), "")
 }

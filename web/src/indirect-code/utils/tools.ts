@@ -48,6 +48,12 @@ export const DAEMON_BUILTIN_TOOLS = [
   "list_resources",
   "read_resource",
   "mcp_tool_schema",
+  "app_stage",
+  "app_manifest_set",
+  "app_backend_test",
+  "app_frontend_lint",
+  "app_deploy",
+  "app_server_logs",
 ] as const;
 
 const DAEMON_BUILTIN_SET: ReadonlySet<string> = new Set<string>(DAEMON_BUILTIN_TOOLS);

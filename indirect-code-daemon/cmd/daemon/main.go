@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"indirect/indirect-code-daemon/packages/agent/tools"
+	"indirect/indirect-code-daemon/packages/apps"
 	"indirect/indirect-code-daemon/packages/mcp"
 	"indirect/indirect-code-daemon/packages/plugins"
 	"indirect/indirect-code-daemon/packages/qjs"
@@ -63,6 +64,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--js" {
 		os.Exit(jsMain(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--app-server" {
+		os.Exit(appServerMain(os.Args[2:]))
+	}
 	// Runner role first: it is spec-driven (stdin) and flag-agnostic.
 	for _, a := range os.Args[1:] {
 		if a == "--" {
@@ -84,6 +88,71 @@ func main() {
 		return
 	}
 	bootMain()
+}
+
+func readStdinConfigLine(r *bufio.Reader, maxBytes int) ([]byte, bool, error) {
+	var buf []byte
+	for {
+		chunk, err := r.ReadSlice('\n')
+		buf = append(buf, chunk...)
+		if len(buf) > maxBytes {
+			return nil, false, fmt.Errorf("stdin config exceeds %d byte limit", maxBytes)
+		}
+		if err == nil {
+			return buf, false, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			return buf, true, nil
+		}
+		return nil, false, err
+	}
+}
+
+func appServerMain(_ []string) int {
+	stdinReader := bufio.NewReaderSize(os.Stdin, 64*1024)
+	raw, gotEOF, err := readStdinConfigLine(stdinReader, 8<<20)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "app-server: read stdin config: %v\n", err)
+		return 1
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		fmt.Fprintln(os.Stderr, "app-server: empty stdin config")
+		return 1
+	}
+	var wireCfg appServerStdinConfig
+	if err := json.Unmarshal(raw, &wireCfg); err != nil {
+		fmt.Fprintf(os.Stderr, "app-server: decode stdin config: %v\n", err)
+		return 1
+	}
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	runCtx, cancel := context.WithCancel(sigCtx)
+	defer cancel()
+
+	// Watch stdin pipe EOF so if the parent daemon dies unexpectedly (including
+	// SIGKILL), the child --app-server shuts down cleanly instead of leaking.
+	if !gotEOF {
+		go func() {
+			var scratch [64]byte
+			for {
+				_, rerr := stdinReader.Read(scratch[:])
+				if rerr != nil {
+					cancel()
+					return
+				}
+			}
+		}()
+	}
+
+	if err := apps.RunAppServer(runCtx, wireCfg.toServerConfig()); err != nil {
+		fmt.Fprintf(os.Stderr, "app-server: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 func jsMain(args []string) int {
@@ -736,6 +805,7 @@ func (l *link) dropConn() {
 	l.mu.Unlock()
 	if hadConn && srv != nil {
 		srv.cancelAllFileReads()
+		srv.cancelAllAppRPCs()
 		srv.clearSecretsTransport()
 	}
 }
@@ -750,6 +820,7 @@ func (l *link) clearConn(conn *websocket.Conn) {
 	l.mu.Unlock()
 	if cleared && srv != nil {
 		srv.cancelAllFileReads()
+		srv.cancelAllAppRPCs()
 		srv.clearSecretsTransport()
 	}
 }
@@ -921,7 +992,11 @@ func (r *root) shutdown(reason string) {
 		r.mcpSup.control <- shutdownMsg{}
 		pluginMCPDones = append(pluginMCPDones, r.mcpSup.done)
 	}
-	waitActors("plugins/mcp", 5*time.Second, pluginMCPDones)
+	if r.appsSup != nil {
+		r.appsSup.control <- shutdownMsg{}
+		pluginMCPDones = append(pluginMCPDones, r.appsSup.done)
+	}
+	waitActors("plugins/mcp/apps", 5*time.Second, pluginMCPDones)
 	r.closePDFIngest()
 	// WS last: completion snapshots must still flush to the socket.
 	r.ws.control <- shutdownMsg{}

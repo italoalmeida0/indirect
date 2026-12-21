@@ -1007,6 +1007,7 @@ func recordMeta(rec *SessionRecord) metaLine {
 		SeenSeq:         rec.SeenSeq,
 		AttentionKind:   rec.AttentionKind,
 		SessionKind:     rec.SessionKind,
+		AppID:           rec.AppID,
 		ParentSessionID: rec.ParentSessionID,
 		RootSessionID:   rec.RootSessionID,
 		SwarmID:         rec.SwarmID,

@@ -1195,7 +1195,7 @@ describe("ApprovalCard child provenance SSR & useTranscript pa.sessionId routing
     expect(killedInfo?.killed).toBe(true);
 
     const transcriptSrc = readWeb("web/src/indirect-code/components/TranscriptView.tsx");
-    expect(transcriptSrc).toContain("showFork={!isChildView() && !isKilledChild()}");
+    expect(transcriptSrc).toContain("showFork={!isChildView() && !isKilledChild() && !isAppBuilder()}");
     expect(transcriptSrc).toContain("showEdit={!isKilledChild()}");
     expect(transcriptSrc).toContain("showRegenerate={!isKilledChild()}");
 

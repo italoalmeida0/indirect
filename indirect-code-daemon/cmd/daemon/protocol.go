@@ -677,3 +677,11 @@ type goalCompactionReanchorMsg struct {
 type goalCompactionReanchorResult struct {
 	Reminder string
 }
+
+// clearAppSessionMsg wipes the conversation transcript/history of a linked
+// app_builder session while keeping the session identity, AppID, CWD, locked
+// app_builder skill, options, model, and all app files untouched.
+type clearAppSessionMsg struct {
+	AppID string
+	Reply chan error
+}

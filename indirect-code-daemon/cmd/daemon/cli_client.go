@@ -45,6 +45,7 @@ func (p cliResolvedPaths) safePathMap() map[string]string {
 		"slot":     p.DataDir,
 		"config":   filepath.Join(p.DataDir, "config.json"),
 		"sessions": filepath.Join(p.DataDir, "sessions"),
+		"apps":     filepath.Join(p.DataDir, "apps"),
 		"skills":   filepath.Join(p.DataDir, "skills"),
 		"plugins":  filepath.Join(p.RootDir, "plugins"),
 		"logs":     filepath.Join(p.RootDir, "logs"),

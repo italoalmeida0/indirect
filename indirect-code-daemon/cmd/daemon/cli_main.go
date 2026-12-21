@@ -124,6 +124,8 @@ var cliSubcommands = map[string]string{
 	"skill":    "skills",
 	"projects": "projects",
 	"project":  "projects",
+	"apps":     "apps",
+	"app":      "apps",
 	"logs":     "logs",
 	"docs":     "docs",
 }
@@ -282,6 +284,8 @@ checkSubcommand:
 		code = c.runSkills(cleanedSubArgs)
 	case "projects":
 		code = c.runProjects(cleanedSubArgs)
+	case "apps":
+		code = c.runApps(cleanedSubArgs)
 	default:
 		code = c.fail(1, "unknown_command", fmt.Sprintf("unknown command %q", canonCmd), "Run 'indirect-code help'")
 	}
@@ -317,6 +321,9 @@ func (c *cliContext) runHelp(args []string) int {
 			case "projects":
 				c.printProjectsHelp()
 				return 0
+			case "apps":
+				c.printAppsHelp()
+				return 0
 			}
 		}
 	}
@@ -342,7 +349,7 @@ func (c *cliContext) printTopHelp() {
 	c.println("")
 	c.println("CLI Subcommands:")
 	c.println("  status             Show daemon online/offline status, PID, paths, and counts")
-	c.println("  paths [KEY]        Print safe installation paths (root|slot|config|sessions|skills|plugins|logs|backups|brain)")
+	c.println("  paths [KEY]        Print safe installation paths (root|slot|config|sessions|apps|skills|plugins|logs|backups|brain)")
 	c.println("  doctor             Run 6-subsystem diagnostics (--dry-run, --fix)")
 	c.println("  logs               Tail secret-redacted daemon/install/boot logs")
 	c.println("  config             Inspect, validate, and edit safe config.json settings")
@@ -351,6 +358,7 @@ func (c *cliContext) printTopHelp() {
 	c.println("  mcp                List, show, add, update, remove, toggle, test, or reload MCP servers")
 	c.println("  skills             List, show, inspect builtins, validate (QuickJS), create, delete, or reload skills")
 	c.println("  projects           List, add, or remove registered workspace projects")
+	c.println("  apps               List, inspect, start, stop, restart, check logs, diagnose, or delete Personal Apps")
 	c.println("  docs [TOPIC]       Read embedded always-in-sync documentation (list|<topic> [--outline|--section])")
 	c.println("  help [COMMAND]     Show help for a command")
 	c.println("")

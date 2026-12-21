@@ -192,13 +192,13 @@ export default {
 		}
 	}
 
-	// Run v7 -> v8 migration.
+	// Run v7 -> CurrentVersion migration (includes v8).
 	applied, err := Migrate(slotDir)
 	if err != nil {
-		t.Fatalf("Migrate v7->v8 failed: %v", err)
+		t.Fatalf("Migrate v7->v%d failed: %v", CurrentVersion, err)
 	}
-	if len(applied) != 1 || applied[0] != 8 {
-		t.Fatalf("applied = %v, want [8]", applied)
+	if len(applied) != CurrentVersion-7 || applied[0] != 8 || applied[len(applied)-1] != CurrentVersion {
+		t.Fatalf("applied = %v, want chain 8..%d", applied, CurrentVersion)
 	}
 	if v, err := StoredVersion(slotDir); err != nil || v != CurrentVersion {
 		t.Fatalf("StoredVersion = %d (err=%v), want %d", v, err, CurrentVersion)

@@ -260,8 +260,14 @@
     }
   }
 
-  const init = JSON.parse(hostCall("runtime.init", ""));
+  const init = _primJSONParse(hostCall("runtime.init", ""));
   isWinHost = init.platform === "win32";
+  const extraModuleNames = _primObjCreate(null);
+  if (init && _primArrayIsArray(init.extraModules)) {
+    for (let i = 0; i < init.extraModules.length; i++) {
+      extraModuleNames[_primString(init.extraModules[i])] = true;
+    }
+  }
   const builtins = Object.create(null);
   globalThis.__qjs_builtins = builtins;
   globalThis.global = globalThis;
@@ -2431,13 +2437,80 @@
       }
       pendingAsyncOps.set(id, { resolve, reject, cleanup });
       try {
-        hostCall("async.call", JSON.stringify({ id, op: String(op), args: argsStr ? String(argsStr) : "" }), binData);
+        hostCall("async.call", _primJSONStringify({ id, op: _primString(op), args: argsStr ? _primString(argsStr) : "" }), binData);
       } catch (err) {
         pendingAsyncOps.delete(id);
         cleanup();
         decRef();
         reject(err);
       }
+    });
+  }
+
+  if (init.hasExtraHostCall) {
+    // Scoped host bridge captured & removed from globalThis by shim.c before any
+    // script runs, then injected solely onto import.meta.__host of ExtraModules.
+    const extraWaitAsync = (fn, signal) => {
+      return new Promise((resolve, reject) => {
+        if (signal) {
+          if (typeof signal !== "object" || typeof signal.aborted !== "boolean") {
+            reject(makeNodeError("ERR_INVALID_ARG_TYPE", "The \"options.signal\" property must be an instance of AbortSignal", TypeError));
+            return;
+          }
+          if (signal.aborted) {
+            reject(Object.assign(new Error("The operation was aborted"), { name: "AbortError", code: "ABORT_ERR", cause: signal.reason }));
+            return;
+          }
+        }
+        const id = nextAsyncId++;
+        incRef();
+        let onAbort = null;
+        const cleanup = () => {
+          if (onAbort && signal && typeof signal.removeEventListener === "function") {
+            signal.removeEventListener("abort", onAbort);
+          }
+        };
+        if (signal && typeof signal.addEventListener === "function") {
+          onAbort = () => {
+            if (pendingAsyncOps.has(id)) {
+              pendingAsyncOps.delete(id);
+              cleanup();
+              decRef();
+              reject(Object.assign(new Error("The operation was aborted"), { name: "AbortError", code: "ABORT_ERR", cause: signal.reason }));
+            }
+          };
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+        pendingAsyncOps.set(id, { resolve, reject, cleanup });
+        try {
+          fn(id);
+        } catch (err) {
+          if (pendingAsyncOps.has(id)) {
+            pendingAsyncOps.delete(id);
+            cleanup();
+            decRef();
+          }
+          reject(err);
+        }
+      });
+    };
+    globalThis.__qjs_extra_host = Object.freeze({
+      call(op, args, bin) {
+        const payload = _primJSONStringify({
+          op: _primString(op),
+          args: args === undefined || args === null ? "" : _primString(args),
+        });
+        return hostCall("extra.call", payload, bin);
+      },
+      callAsync(op, args, bin, signal) {
+        const opStr = _primString(op);
+        const argsStr = args === undefined || args === null ? "" : _primString(args);
+        return extraWaitAsync((id) => {
+          const payload = _primJSONStringify({ id, op: opStr, args: argsStr });
+          hostCall("extra.callAsync", payload, bin);
+        }, signal);
+      },
+      waitAsync: extraWaitAsync,
     });
   }
 
@@ -2476,7 +2549,7 @@
         incRef();
       }
       timersMap.set(this._id, this);
-      hostCall("timer.start", JSON.stringify({ id: this._id, delayMs: this._delay }));
+      hostCall("timer.start", _primJSONStringify({ id: this._id, delayMs: this._delay }));
     }
     ref() {
       this._wantRef = true;
@@ -2499,7 +2572,7 @@
     }
     refresh() {
       if (this._destroyed) return this;
-      hostCall("timer.cancel", String(this._id));
+      hostCall("timer.cancel", _primString(this._id));
       this._startTimer();
       return this;
     }
@@ -2511,7 +2584,7 @@
         decRef();
       }
       timersMap.delete(this._id);
-      hostCall("timer.cancel", String(this._id));
+      hostCall("timer.cancel", _primString(this._id));
     }
     [Symbol.toPrimitive]() {
       return this._id;
@@ -2857,7 +2930,7 @@
         let strVal = String(value);
         const nulIdx = strVal.indexOf("\0");
         if (nulIdx !== -1) strVal = strVal.slice(0, nulIdx);
-        hostCall("process.setEnv", JSON.stringify({ key: k, value: strVal }));
+        hostCall("process.setEnv", _primJSONStringify({ key: k, value: strVal }));
         target[k] = strVal;
       }
       return true;
@@ -2869,7 +2942,7 @@
         let strVal = String(desc.value);
         const nulIdx = strVal.indexOf("\0");
         if (nulIdx !== -1) strVal = strVal.slice(0, nulIdx);
-        hostCall("process.setEnv", JSON.stringify({ key: k, value: strVal }));
+        hostCall("process.setEnv", _primJSONStringify({ key: k, value: strVal }));
         target[k] = strVal;
       }
       return true;
@@ -3409,7 +3482,7 @@
       return perfObj.now() / 1000;
     },
     memoryUsage() {
-      return JSON.parse(hostCall("process.memoryUsage", ""));
+      return _primJSONParse(hostCall("process.memoryUsage", ""));
     },
     cpuUsage(prev) {
       const u = Math.floor(perfObj.now() * 1000);
@@ -3453,7 +3526,7 @@
           return true;
         }
       }
-      hostCall("process.kill", JSON.stringify({ pid, signal: typeof signal === "number" ? signal : String(signal) }));
+      hostCall("process.kill", _primJSONStringify({ pid, signal: typeof signal === "number" ? signal : String(signal) }));
       return true;
     },
     umask(mask) {
@@ -4674,7 +4747,7 @@
       if (cached) return cached;
       let info;
       try {
-        info = JSON.parse(hostCall("time.tzOffset", JSON.stringify({ ms: truncMs, tz: tzStr })));
+        info = _primJSONParse(hostCall("time.tzOffset", _primJSONStringify({ ms: truncMs, tz: tzStr })));
       } catch (err) {
         if (err && err.code === "RangeError") {
           throw new RangeError(err.message || `Invalid time zone specified: ${tz}`, { cause: err });
@@ -8920,7 +8993,7 @@
     } else {
       const flag = options && typeof options === "object" && options.flag !== undefined ? options.flag : null;
       if (flag !== null) {
-        raw = hostCall("fs.readFile", JSON.stringify({ path: normPathArg(path), flag }));
+        raw = hostCall("fs.readFile", _primJSONStringify({ path: normPathArg(path), flag }));
       } else {
         raw = hostCall("fs.readFile", normPathArg(path));
       }
@@ -8949,7 +9022,7 @@
     }
     const mode = options && typeof options === "object" && options.mode !== undefined ? options.mode : 0o666;
     const flag = options && typeof options === "object" && options.flag ? options.flag : "w";
-    hostCall("fs.writeFile", JSON.stringify({ path: normPathArg(path), mode, flag }), bytes);
+    hostCall("fs.writeFile", _primJSONStringify({ path: normPathArg(path), mode, flag }), bytes);
   }
 
   function appendFileSync(path, data, options) {
@@ -8972,7 +9045,7 @@
     }
     const mode = options && typeof options === "object" && options.mode !== undefined ? options.mode : 0o666;
     const flag = options && typeof options === "object" && options.flag ? options.flag : "a";
-    hostCall("fs.appendFile", JSON.stringify({ path: normPathArg(path), mode, flag }), bytes);
+    hostCall("fs.appendFile", _primJSONStringify({ path: normPathArg(path), mode, flag }), bytes);
   }
 
   function existsSync(path) {
@@ -8985,7 +9058,7 @@
 
   function statSync(path, options = {}) {
     try {
-      const raw = JSON.parse(hostCall("fs.stat", normPathArg(path)));
+      const raw = _primJSONParse(hostCall("fs.stat", normPathArg(path)));
       return new Stats(raw, Boolean(options && options.bigint));
     } catch (err) {
       if (options && options.throwIfNoEntry === false && err && err.code === "ENOENT") return undefined;
@@ -8995,7 +9068,7 @@
 
   function lstatSync(path, options = {}) {
     try {
-      const raw = JSON.parse(hostCall("fs.lstat", normPathArg(path)));
+      const raw = _primJSONParse(hostCall("fs.lstat", normPathArg(path)));
       return new Stats(raw, Boolean(options && options.bigint));
     } catch (err) {
       if (options && options.throwIfNoEntry === false && err && err.code === "ENOENT") return undefined;
@@ -9009,7 +9082,7 @@
     const recursive = Boolean(options && typeof options === "object" && options.recursive);
     const wantBuf = isBufferEncoding(options);
     const callerBase = normPathArg(path);
-    const entries = JSON.parse(hostCall("fs.readdir", JSON.stringify({ path: callerBase, recursive }))) || [];
+    const entries = _primJSONParse(hostCall("fs.readdir", _primJSONStringify({ path: callerBase, recursive }))) || [];
     if (withFileTypes) {
       const isRel = !activePath.isAbsolute(callerBase);
       return entries.map((e) => {
@@ -9044,19 +9117,19 @@
       recursive = Boolean(options.recursive);
       if (options.mode !== undefined) mode = options.mode;
     }
-    const created = hostCall("fs.mkdir", JSON.stringify({ path: normPathArg(path), recursive, mode }));
+    const created = hostCall("fs.mkdir", _primJSONStringify({ path: normPathArg(path), recursive, mode }));
     return recursive ? (created || undefined) : undefined;
   }
 
   function rmSync(path, options = {}) {
     const recursive = Boolean(options && options.recursive);
     const force = Boolean(options && options.force);
-    hostCall("fs.rm", JSON.stringify({ path: normPathArg(path), recursive, force }));
+    hostCall("fs.rm", _primJSONStringify({ path: normPathArg(path), recursive, force }));
   }
 
   function rmdirSync(path, options = {}) {
     const recursive = Boolean(options && options.recursive);
-    hostCall("fs.rmdir", JSON.stringify({ path: normPathArg(path), recursive }));
+    hostCall("fs.rmdir", _primJSONStringify({ path: normPathArg(path), recursive }));
   }
 
   function unlinkSync(path) {
@@ -9064,11 +9137,11 @@
   }
 
   function renameSync(oldPath, newPath) {
-    hostCall("fs.rename", JSON.stringify({ oldPath: normPathArg(oldPath), newPath: normPathArg(newPath) }));
+    hostCall("fs.rename", _primJSONStringify({ oldPath: normPathArg(oldPath), newPath: normPathArg(newPath) }));
   }
 
   function copyFileSync(src, dest, mode = 0) {
-    hostCall("fs.copyFile", JSON.stringify({ src: normPathArg(src), dest: normPathArg(dest), flags: Number(mode) || 0 }));
+    hostCall("fs.copyFile", _primJSONStringify({ src: normPathArg(src), dest: normPathArg(dest), flags: Number(mode) || 0 }));
   }
 
   function cpSync(src, dest, options = {}) {
@@ -9086,7 +9159,7 @@
         const lst = lstatSync(curSrc);
         if (lst.isSymbolicLink()) {
           if (!dereference) {
-            hostCall("fs.cp", JSON.stringify({ src: curSrc, dest: curDest, recursive: false, force, errorOnExist, dereference: false }));
+            hostCall("fs.cp", _primJSONStringify({ src: curSrc, dest: curDest, recursive: false, force, errorOnExist, dereference: false }));
             return;
           }
           const realCur = realpathSync(curSrc);
@@ -9114,7 +9187,7 @@
             }
             return;
           }
-          hostCall("fs.cp", JSON.stringify({ src: curSrc, dest: curDest, recursive: false, force, errorOnExist, dereference: true }));
+          hostCall("fs.cp", _primJSONStringify({ src: curSrc, dest: curDest, recursive: false, force, errorOnExist, dereference: true }));
           return;
         }
         if (lst.isDirectory()) {
@@ -9145,13 +9218,13 @@
             if (key !== null) activeReal.delete(key);
           }
         } else {
-          hostCall("fs.cp", JSON.stringify({ src: curSrc, dest: curDest, recursive: false, force, errorOnExist, dereference }));
+          hostCall("fs.cp", _primJSONStringify({ src: curSrc, dest: curDest, recursive: false, force, errorOnExist, dereference }));
         }
       }
       copyFiltered(sPath, dPath);
       return;
     }
-    hostCall("fs.cp", JSON.stringify({ src: normPathArg(src), dest: normPathArg(dest), recursive, force, errorOnExist, dereference }));
+    hostCall("fs.cp", _primJSONStringify({ src: normPathArg(src), dest: normPathArg(dest), recursive, force, errorOnExist, dereference }));
   }
 
   function realpathSync(path, options) {
@@ -9177,19 +9250,19 @@
   }
 
   function chmodSync(path, mode) {
-    hostCall("fs.chmod", JSON.stringify({ path: normPathArg(path), mode: parseFileMode(mode) }));
+    hostCall("fs.chmod", _primJSONStringify({ path: normPathArg(path), mode: parseFileMode(mode) }));
   }
 
   function fchmodSync(fd, mode) {
-    hostCall("fs.fchmod", JSON.stringify({ fd: validateFD(fd), mode: parseFileMode(mode) }));
+    hostCall("fs.fchmod", _primJSONStringify({ fd: validateFD(fd), mode: parseFileMode(mode) }));
   }
 
   function chownSync(path, uid, gid) {
-    hostCall("fs.chown", JSON.stringify({ path: normPathArg(path), uid: Number(uid), gid: Number(gid) }));
+    hostCall("fs.chown", _primJSONStringify({ path: normPathArg(path), uid: Number(uid), gid: Number(gid) }));
   }
 
   function lchownSync(path, uid, gid) {
-    hostCall("fs.lchown", JSON.stringify({ path: normPathArg(path), uid: Number(uid), gid: Number(gid) }));
+    hostCall("fs.lchown", _primJSONStringify({ path: normPathArg(path), uid: Number(uid), gid: Number(gid) }));
   }
 
   function validateFD(fd) {
@@ -9207,7 +9280,7 @@
   }
 
   function fchownSync(fd, uid, gid) {
-    hostCall("fs.fchown", JSON.stringify({ fd: validateFD(fd), uid: Number(uid), gid: Number(gid) }));
+    hostCall("fs.fchown", _primJSONStringify({ fd: validateFD(fd), uid: Number(uid), gid: Number(gid) }));
   }
 
   function toUtimeMs(t, name) {
@@ -9236,11 +9309,11 @@
   }
 
   function utimesSync(path, atime, mtime) {
-    hostCall("fs.utimes", JSON.stringify({ path: normPathArg(path), atime: toUtimeMs(atime, "atime"), mtime: toUtimeMs(mtime, "mtime") }));
+    hostCall("fs.utimes", _primJSONStringify({ path: normPathArg(path), atime: toUtimeMs(atime, "atime"), mtime: toUtimeMs(mtime, "mtime") }));
   }
 
   function futimesSync(fd, atime, mtime) {
-    hostCall("fs.futimes", JSON.stringify({ fd: validateFD(fd), atime: toUtimeMs(atime, "atime"), mtime: toUtimeMs(mtime, "mtime") }));
+    hostCall("fs.futimes", _primJSONStringify({ fd: validateFD(fd), atime: toUtimeMs(atime, "atime"), mtime: toUtimeMs(mtime, "mtime") }));
   }
 
   class Dir {
@@ -9303,7 +9376,7 @@
   }
 
   function accessSync(path, mode = fsConstants.F_OK) {
-    hostCall("fs.access", JSON.stringify({ path: normPathArg(path), mode }));
+    hostCall("fs.access", _primJSONStringify({ path: normPathArg(path), mode }));
   }
 
   function mkdtempSync(prefix, options) {
@@ -9312,7 +9385,7 @@
   }
 
   function truncateSync(path, len = 0) {
-    hostCall("fs.truncate", JSON.stringify({ path: normPathArg(path), len: Number(len) || 0 }));
+    hostCall("fs.truncate", _primJSONStringify({ path: normPathArg(path), len: Number(len) || 0 }));
   }
 
   function readlinkSync(path, options) {
@@ -9321,11 +9394,11 @@
   }
 
   function symlinkSync(target, path) {
-    hostCall("fs.symlink", JSON.stringify({ target: normPathArg(target), path: normPathArg(path) }));
+    hostCall("fs.symlink", _primJSONStringify({ target: normPathArg(target), path: normPathArg(path) }));
   }
 
   function linkSync(existingPath, newPath) {
-    hostCall("fs.link", JSON.stringify({ existingPath: normPathArg(existingPath), newPath: normPathArg(newPath) }));
+    hostCall("fs.link", _primJSONStringify({ existingPath: normPathArg(existingPath), newPath: normPathArg(newPath) }));
   }
 
   function globSync(pattern, options = {}) {
@@ -9336,7 +9409,7 @@
     const strExcludes = Array.isArray(excludeOpt) ? excludeOpt.filter((x) => typeof x === "string") : [];
     const seen = new Set();
     for (const pat of patterns) {
-      const list = JSON.parse(hostCall("fs.glob", JSON.stringify({ pattern: String(pat), cwd, exclude: strExcludes }))) || [];
+      const list = _primJSONParse(hostCall("fs.glob", _primJSONStringify({ pattern: String(pat), cwd, exclude: strExcludes }))) || [];
       for (const item of list) seen.add(item);
     }
     let items = Array.from(seen);
@@ -9372,7 +9445,7 @@
 
   function openSync(path, flags = "r", mode = 0o666) {
     const flagVal = typeof flags === "string" || typeof flags === "number" ? flags : "r";
-    return Number(hostCall("fs.open", JSON.stringify({ path: normPathArg(path), flag: flagVal, mode: mode !== undefined ? mode : 0o666 })));
+    return Number(hostCall("fs.open", _primJSONStringify({ path: normPathArg(path), flag: flagVal, mode: mode !== undefined ? mode : 0o666 })));
   }
 
   function readSync(fd, buffer, offset = 0, length = buffer && buffer.byteLength ? buffer.byteLength - offset : 0, position = null) {
@@ -9415,7 +9488,7 @@
       targetView.set(slice, offset);
       return n;
     }
-    const raw = hostCall("fs.read", JSON.stringify({ fd, length, position }));
+    const raw = hostCall("fs.read", _primJSONStringify({ fd, length, position }));
     if (!raw || raw.byteLength === 0) return 0;
     const targetView = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer.buffer || buffer, buffer.byteOffset || 0, buffer.byteLength);
     targetView.set(raw, offset);
@@ -9444,7 +9517,7 @@
       const pos = typeof offsetOrPos === "number" ? offsetOrPos : null;
       const enc = typeof offsetOrPos === "string" ? offsetOrPos : typeof lengthOrEnc === "string" ? lengthOrEnc : "utf8";
       const bytes = Buffer.from(bufferOrStr, enc);
-      return Number(hostCall("fs.write", JSON.stringify({ fd, position: pos }), bytes));
+      return Number(hostCall("fs.write", _primJSONStringify({ fd, position: pos }), bytes));
     }
     if (!bufferOrStr || (!ArrayBuffer.isView(bufferOrStr) && !(bufferOrStr instanceof ArrayBuffer))) {
       const err = new TypeError("The \"buffer\" argument must be an instance of Buffer, TypedArray, or DataView, or a string");
@@ -9474,7 +9547,7 @@
     const baseBuf = bufferOrStr instanceof ArrayBuffer ? bufferOrStr : bufferOrStr.buffer;
     const baseOff = bufferOrStr instanceof ArrayBuffer ? 0 : (bufferOrStr.byteOffset || 0);
     const slice = new Uint8Array(baseBuf, baseOff + offset, length);
-    return Number(hostCall("fs.write", JSON.stringify({ fd, position: pos }), slice));
+    return Number(hostCall("fs.write", _primJSONStringify({ fd, position: pos }), slice));
   }
 
   function writevSync(fd, buffers, position = null) {
@@ -9497,11 +9570,11 @@
   }
 
   function fstatSync(fd, options = {}) {
-    return new Stats(JSON.parse(hostCall("fs.fstat", String(validateFD(fd)))), Boolean(options && options.bigint));
+    return new Stats(_primJSONParse(hostCall("fs.fstat", String(validateFD(fd)))), Boolean(options && options.bigint));
   }
 
   function ftruncateSync(fd, len = 0) {
-    hostCall("fs.ftruncate", JSON.stringify({ fd: validateFD(fd), len: Number(len) || 0 }));
+    hostCall("fs.ftruncate", _primJSONStringify({ fd: validateFD(fd), len: Number(len) || 0 }));
   }
 
   function fsyncSync(fd) {
@@ -9561,7 +9634,7 @@
       }
       const toRead = Math.min(chunkSize, remaining);
       stream._readingChunk = true;
-      hostAsyncCall("fs.read", JSON.stringify({ fd, length: toRead, position: pos })).then(
+      hostAsyncCall("fs.read", _primJSONStringify({ fd, length: toRead, position: pos })).then(
         (raw) => {
           stream._readingChunk = false;
           if (stream._eof || stream.destroyed) return;
@@ -9802,7 +9875,7 @@
     const enc = extractEncoding(options);
     const sig = extractSignal(options);
     const flag = options && typeof options === "object" && options.flag !== undefined ? options.flag : null;
-    const argStr = flag !== null ? JSON.stringify({ path: normPathArg(path), flag }) : normPathArg(path);
+    const argStr = flag !== null ? _primJSONStringify({ path: normPathArg(path), flag }) : normPathArg(path);
     const raw = await hostAsyncCall("fs.readFile", argStr, undefined, sig);
     const buf = raw ? new Buffer(raw.buffer, raw.byteOffset, raw.byteLength) : Buffer.alloc(0);
     return enc ? buf.toString(enc) : buf;
@@ -9824,7 +9897,7 @@
     const sig = extractSignal(options);
     const mode = options && typeof options === "object" && options.mode !== undefined ? options.mode : 0o666;
     const flag = options && typeof options === "object" && options.flag ? options.flag : "w";
-    await hostAsyncCall("fs.writeFile", JSON.stringify({ path: normPathArg(path), mode, flag }), bytes, sig);
+    await hostAsyncCall("fs.writeFile", _primJSONStringify({ path: normPathArg(path), mode, flag }), bytes, sig);
   }
 
   async function appendFileAsync(path, data, options) {
@@ -9843,7 +9916,7 @@
     const sig = extractSignal(options);
     const mode = options && typeof options === "object" && options.mode !== undefined ? options.mode : 0o666;
     const flag = options && typeof options === "object" && options.flag ? options.flag : "a";
-    await hostAsyncCall("fs.appendFile", JSON.stringify({ path: normPathArg(path), mode, flag }), bytes, sig);
+    await hostAsyncCall("fs.appendFile", _primJSONStringify({ path: normPathArg(path), mode, flag }), bytes, sig);
   }
 
   class FileHandle extends EventEmitter {
@@ -10178,7 +10251,7 @@
   async function statAsync(path, options = {}) {
     checkFsSignal([options]);
     try {
-      const raw = JSON.parse(await hostAsyncCall("fs.stat", normPathArg(path), undefined, extractSignal(options)));
+      const raw = _primJSONParse(await hostAsyncCall("fs.stat", normPathArg(path), undefined, extractSignal(options)));
       return new Stats(raw, Boolean(options && options.bigint));
     } catch (err) {
       if (options && options.throwIfNoEntry === false && err && err.code === "ENOENT") return undefined;
@@ -10189,7 +10262,7 @@
   async function lstatAsync(path, options = {}) {
     checkFsSignal([options]);
     try {
-      const raw = JSON.parse(await hostAsyncCall("fs.lstat", normPathArg(path), undefined, extractSignal(options)));
+      const raw = _primJSONParse(await hostAsyncCall("fs.lstat", normPathArg(path), undefined, extractSignal(options)));
       return new Stats(raw, Boolean(options && options.bigint));
     } catch (err) {
       if (options && options.throwIfNoEntry === false && err && err.code === "ENOENT") return undefined;
@@ -10204,7 +10277,7 @@
     const recursive = Boolean(options && typeof options === "object" && options.recursive);
     const wantBuf = isBufferEncoding(options);
     const callerBase = normPathArg(path);
-    const rawStr = await hostAsyncCall("fs.readdir", JSON.stringify({ path: callerBase, recursive }), undefined, extractSignal(options));
+    const rawStr = await hostAsyncCall("fs.readdir", _primJSONStringify({ path: callerBase, recursive }), undefined, extractSignal(options));
     const entries = JSON.parse(rawStr) || [];
     if (withFileTypes) {
       const isRel = !activePath.isAbsolute(callerBase);
@@ -10241,7 +10314,7 @@
       recursive = Boolean(options.recursive);
       if (options.mode !== undefined) mode = options.mode;
     }
-    const created = await hostAsyncCall("fs.mkdir", JSON.stringify({ path: normPathArg(path), recursive, mode }), undefined, extractSignal(options));
+    const created = await hostAsyncCall("fs.mkdir", _primJSONStringify({ path: normPathArg(path), recursive, mode }), undefined, extractSignal(options));
     return recursive ? (created || undefined) : undefined;
   }
 
@@ -10249,13 +10322,13 @@
     checkFsSignal([options]);
     const recursive = Boolean(options && options.recursive);
     const force = Boolean(options && options.force);
-    await hostAsyncCall("fs.rm", JSON.stringify({ path: normPathArg(path), recursive, force }), undefined, extractSignal(options));
+    await hostAsyncCall("fs.rm", _primJSONStringify({ path: normPathArg(path), recursive, force }), undefined, extractSignal(options));
   }
 
   async function rmdirAsync(path, options = {}) {
     checkFsSignal([options]);
     const recursive = Boolean(options && options.recursive);
-    await hostAsyncCall("fs.rmdir", JSON.stringify({ path: normPathArg(path), recursive }), undefined, extractSignal(options));
+    await hostAsyncCall("fs.rmdir", _primJSONStringify({ path: normPathArg(path), recursive }), undefined, extractSignal(options));
   }
 
   async function unlinkAsync(path) {
@@ -10263,11 +10336,11 @@
   }
 
   async function renameAsync(oldPath, newPath) {
-    await hostAsyncCall("fs.rename", JSON.stringify({ oldPath: normPathArg(oldPath), newPath: normPathArg(newPath) }));
+    await hostAsyncCall("fs.rename", _primJSONStringify({ oldPath: normPathArg(oldPath), newPath: normPathArg(newPath) }));
   }
 
   async function copyFileAsync(src, dest, mode = 0) {
-    await hostAsyncCall("fs.copyFile", JSON.stringify({ src: normPathArg(src), dest: normPathArg(dest), flags: Number(mode) || 0 }));
+    await hostAsyncCall("fs.copyFile", _primJSONStringify({ src: normPathArg(src), dest: normPathArg(dest), flags: Number(mode) || 0 }));
   }
 
   async function cpAsync(src, dest, options = {}) {
@@ -10279,7 +10352,7 @@
     const force = options && options.force !== undefined ? Boolean(options.force) : true;
     const errorOnExist = Boolean(options && options.errorOnExist);
     const dereference = Boolean(options && options.dereference);
-    await hostAsyncCall("fs.cp", JSON.stringify({ src: normPathArg(src), dest: normPathArg(dest), recursive, force, errorOnExist, dereference }), undefined, extractSignal(options));
+    await hostAsyncCall("fs.cp", _primJSONStringify({ src: normPathArg(src), dest: normPathArg(dest), recursive, force, errorOnExist, dereference }), undefined, extractSignal(options));
   }
 
   async function realpathAsync(path, options) {
@@ -10288,23 +10361,23 @@
   }
 
   async function chmodAsync(path, mode) {
-    await hostAsyncCall("fs.chmod", JSON.stringify({ path: normPathArg(path), mode: parseFileMode(mode) }));
+    await hostAsyncCall("fs.chmod", _primJSONStringify({ path: normPathArg(path), mode: parseFileMode(mode) }));
   }
 
   async function chownAsync(path, uid, gid) {
-    await hostAsyncCall("fs.chown", JSON.stringify({ path: normPathArg(path), uid: Number(uid), gid: Number(gid) }));
+    await hostAsyncCall("fs.chown", _primJSONStringify({ path: normPathArg(path), uid: Number(uid), gid: Number(gid) }));
   }
 
   async function lchownAsync(path, uid, gid) {
-    await hostAsyncCall("fs.lchown", JSON.stringify({ path: normPathArg(path), uid: Number(uid), gid: Number(gid) }));
+    await hostAsyncCall("fs.lchown", _primJSONStringify({ path: normPathArg(path), uid: Number(uid), gid: Number(gid) }));
   }
 
   async function utimesAsync(path, atime, mtime) {
-    await hostAsyncCall("fs.utimes", JSON.stringify({ path: normPathArg(path), atime: toUtimeMs(atime, "atime"), mtime: toUtimeMs(mtime, "mtime") }));
+    await hostAsyncCall("fs.utimes", _primJSONStringify({ path: normPathArg(path), atime: toUtimeMs(atime, "atime"), mtime: toUtimeMs(mtime, "mtime") }));
   }
 
   async function accessAsync(path, mode = fsConstants.F_OK) {
-    await hostAsyncCall("fs.access", JSON.stringify({ path: normPathArg(path), mode }));
+    await hostAsyncCall("fs.access", _primJSONStringify({ path: normPathArg(path), mode }));
   }
 
   async function mkdtempAsync(prefix, options) {
@@ -10313,7 +10386,7 @@
   }
 
   async function truncateAsync(path, len = 0) {
-    await hostAsyncCall("fs.truncate", JSON.stringify({ path: normPathArg(path), len: Number(len) || 0 }));
+    await hostAsyncCall("fs.truncate", _primJSONStringify({ path: normPathArg(path), len: Number(len) || 0 }));
   }
 
   async function readlinkAsync(path, options) {
@@ -10322,11 +10395,11 @@
   }
 
   async function symlinkAsync(target, path) {
-    await hostAsyncCall("fs.symlink", JSON.stringify({ target: normPathArg(target), path: normPathArg(path) }));
+    await hostAsyncCall("fs.symlink", _primJSONStringify({ target: normPathArg(target), path: normPathArg(path) }));
   }
 
   async function linkAsync(existingPath, newPath) {
-    await hostAsyncCall("fs.link", JSON.stringify({ existingPath: normPathArg(existingPath), newPath: normPathArg(newPath) }));
+    await hostAsyncCall("fs.link", _primJSONStringify({ existingPath: normPathArg(existingPath), newPath: normPathArg(newPath) }));
   }
 
   const fsPromises = {
@@ -10662,7 +10735,7 @@
   const initialOSMetrics = init.osMetrics || {};
   function fetchLiveOSMetrics() {
     try {
-      return JSON.parse(hostCall("os.info", ""));
+      return _primJSONParse(hostCall("os.info", ""));
     } catch (_) {
       return initialOSMetrics;
     }
@@ -10721,8 +10794,8 @@
       const la = m.loadavg || m.loadAvg;
       return Array.isArray(la) && la.length === 3 ? la : [0, 0, 0];
     },
-    userInfo: () => JSON.parse(hostCall("os.userInfo", "")),
-    networkInterfaces: () => JSON.parse(hostCall("os.networkInterfaces", "")),
+    userInfo: () => _primJSONParse(hostCall("os.userInfo", "")),
+    networkInterfaces: () => _primJSONParse(hostCall("os.networkInterfaces", "")),
     getPriority: () => 0,
     setPriority: () => {},
     constants: {
@@ -11052,7 +11125,7 @@
       this.stdout._onPull = (n) => {
         if (this._id) {
           try {
-            hostCall("cp.pullOutput", JSON.stringify({ id: this._id, out: "stdout", n: n || 1 }));
+            hostCall("cp.pullOutput", _primJSONStringify({ id: this._id, out: "stdout", n: n || 1 }));
           } catch (_) {}
         }
       };
@@ -11061,7 +11134,7 @@
       this.stderr._onPull = (n) => {
         if (this._id) {
           try {
-            hostCall("cp.pullOutput", JSON.stringify({ id: this._id, out: "stderr", n: n || 1 }));
+            hostCall("cp.pullOutput", _primJSONStringify({ id: this._id, out: "stderr", n: n || 1 }));
           } catch (_) {}
         }
       };
@@ -11098,7 +11171,7 @@
       const isZero = signal === 0 || signal === "0";
       const resolvedSig = isZero ? 0 : validateKillSignal(signal, "signal");
       if (!this._id) return false;
-      const ok = hostCall("cp.killChild", JSON.stringify({ id: this._id, signal: resolvedSig })) === "true";
+      const ok = hostCall("cp.killChild", _primJSONStringify({ id: this._id, signal: resolvedSig })) === "true";
       if (!isZero && ok) {
         this.killed = true;
         this.signalCode = typeof resolvedSig === "string" ? resolvedSig : "SIGTERM";
@@ -11110,7 +11183,7 @@
         this._refed = true;
         incRef();
         if (this._id) {
-          try { hostCall("cp.setRef", JSON.stringify({ id: this._id, ref: true })); } catch (_) {}
+          try { hostCall("cp.setRef", _primJSONStringify({ id: this._id, ref: true })); } catch (_) {}
         }
       }
       return this;
@@ -11120,7 +11193,7 @@
         this._refed = false;
         decRef();
         if (this._id) {
-          try { hostCall("cp.setRef", JSON.stringify({ id: this._id, ref: false })); } catch (_) {}
+          try { hostCall("cp.setRef", _primJSONStringify({ id: this._id, ref: false })); } catch (_) {}
         }
       }
       return this;
@@ -11197,7 +11270,7 @@
     };
 
     try {
-      const meta = JSON.parse(hostCall("cp.spawnAsync", JSON.stringify(req), input));
+      const meta = _primJSONParse(hostCall("cp.spawnAsync", _primJSONStringify(req), input));
       if (meta.error) {
         activeChildren.delete(id);
         cp._closed = true;
@@ -11444,7 +11517,7 @@
     }
     options = options || {};
     const ipcId = nextAsyncId++;
-    const listenInfo = JSON.parse(hostCall("worker.listen", String(ipcId)));
+    const listenInfo = _primJSONParse(hostCall("worker.listen", String(ipcId)));
     const childEnv = Object.assign({}, options.env || processObj.env, {
       __INDIRECT_FORK_IPC: "1",
       __INDIRECT_WT_CTL_PORT: String(listenInfo.port),
@@ -11497,7 +11570,7 @@
     const cleanupFork = () => {
       const wasConnected = cp.connected;
       cp.connected = false;
-      try { hostCall("worker.close", JSON.stringify({ id: ipcId, wait: true })); } catch (_) {}
+      try { hostCall("worker.close", _primJSONStringify({ id: ipcId, wait: true })); } catch (_) {}
       setImmediate(() => {
         activeForks.delete(ipcId);
         if (wasConnected) cp.emit("disconnect");
@@ -11920,7 +11993,7 @@
       this._finalized = true;
       const data = Buffer.concat(this._chunks);
       const payload = Buffer.concat([this._key, data]);
-      const res = hostCall("crypto.hmac", JSON.stringify({ alg: this._alg, keyLen: this._key.byteLength }), payload);
+      const res = hostCall("crypto.hmac", _primJSONStringify({ alg: this._alg, keyLen: this._key.byteLength }), payload);
       return encodeDigestOutput(res, encoding);
     }
   }
@@ -13489,7 +13562,7 @@
     }
     generateKeys(encoding, _format) {
       const res = JSON.parse(
-        hostCall("crypto.webcrypto", JSON.stringify({ op: "ecdhRaw", namedCurve: this._crv, format: "generate" }))
+        hostCall("crypto.webcrypto", _primJSONStringify({ op: "ecdhRaw", namedCurve: this._crv, format: "generate" }))
       );
       this._priv = Buffer.from(res.priv, "base64");
       this._pub = Buffer.from(res.pub, "base64");
@@ -13522,7 +13595,7 @@
     constructor(sizeOrKey, keyEncoding, generator, genEncoding) {
       if (typeof sizeOrKey === "number") {
         const bits = Math.max(64, Number(sizeOrKey));
-        const pBytes = hostCall("crypto.webcrypto", JSON.stringify({ op: "generatePrime", modulusLength: bits, safe: false }));
+        const pBytes = hostCall("crypto.webcrypto", _primJSONStringify({ op: "generatePrime", modulusLength: bits, safe: false }));
         this._prime = new Buffer(pBytes.buffer, pBytes.byteOffset, pBytes.byteLength);
       } else {
         this._prime = typeof sizeOrKey === "string" ? Buffer.from(sizeOrKey, keyEncoding || "utf8") : Buffer.from(toBytesInput(sizeOrKey));
@@ -13609,7 +13682,7 @@
       bytes = toBytesInput(candidate);
     }
     const checks = options && options.checks ? Number(options.checks) : 0;
-    return hostCall("crypto.webcrypto", JSON.stringify({ op: "checkPrime", saltLength: checks }), bytes) === "true";
+    return hostCall("crypto.webcrypto", _primJSONStringify({ op: "checkPrime", saltLength: checks }), bytes) === "true";
   }
 
   function checkPrime(candidate, options, cb) {
@@ -13680,7 +13753,7 @@
 
   class X509Certificate {
     constructor(buffer) {
-      const info = JSON.parse(hostCall("crypto.webcrypto", JSON.stringify({ op: "parseX509" }), toBytesInput(buffer)));
+      const info = _primJSONParse(hostCall("crypto.webcrypto", _primJSONStringify({ op: "parseX509" }), toBytesInput(buffer)));
       this.subject = info.subject || "";
       this.issuer = info.issuer || "";
       this.validFrom = info.validFrom || "";
@@ -13907,7 +13980,7 @@
               return;
             }
             try {
-              const raw = hostCall("zlib.transform", JSON.stringify({ mode, streamId, level, maxOutputLength, flush: false, finish: false }), bytes);
+              const raw = hostCall("zlib.transform", _primJSONStringify({ mode, streamId, level, maxOutputLength, flush: false, finish: false }), bytes);
               if (raw && raw.byteLength > 0) {
                 this.push(new Buffer(raw.buffer, raw.byteOffset, raw.byteLength));
               }
@@ -13924,7 +13997,7 @@
             }
             finished = true;
             try {
-              const raw = hostCall("zlib.transform", JSON.stringify({ mode, streamId, level, maxOutputLength, flush: false, finish: true }), new Uint8Array(0));
+              const raw = hostCall("zlib.transform", _primJSONStringify({ mode, streamId, level, maxOutputLength, flush: false, finish: true }), new Uint8Array(0));
               if (raw && raw.byteLength > 0) {
                 this.push(new Buffer(raw.buffer, raw.byteOffset, raw.byteLength));
               }
@@ -13938,7 +14011,7 @@
         st.destroy = function (err) {
           if (!finished) {
             finished = true;
-            try { hostCall("zlib.transform", JSON.stringify({ mode, streamId, cancel: true }), new Uint8Array(0)); } catch (_) {}
+            try { hostCall("zlib.transform", _primJSONStringify({ mode, streamId, cancel: true }), new Uint8Array(0)); } catch (_) {}
           }
           return origDestroy(err);
         };
@@ -13946,7 +14019,7 @@
           if (typeof kind === "function") cb = kind;
           if (!finished) {
             try {
-              const raw = hostCall("zlib.transform", JSON.stringify({ mode, streamId, level, maxOutputLength, flush: true, finish: false }), new Uint8Array(0));
+              const raw = hostCall("zlib.transform", _primJSONStringify({ mode, streamId, level, maxOutputLength, flush: true, finish: false }), new Uint8Array(0));
               if (raw && raw.byteLength > 0) {
                 st.push(new Buffer(raw.buffer, raw.byteOffset, raw.byteLength));
               }
@@ -14461,7 +14534,7 @@
         throw err;
       }
       if (b.byteLength > 0) {
-        const ok = hostCall("http.writeFetchBody", JSON.stringify({ id, eof: false }), b);
+        const ok = hostCall("http.writeFetchBody", _primJSONStringify({ id, eof: false }), b);
         if (ok === "closed") return false;
       }
       return true;
@@ -14498,7 +14571,7 @@
       });
     }
     if (pendingFetches.has(id)) {
-      hostCall("http.writeFetchBody", JSON.stringify({ id, eof: true }), new Uint8Array(0));
+      hostCall("http.writeFetchBody", _primJSONStringify({ id, eof: true }), new Uint8Array(0));
     }
   }
 
@@ -15866,7 +15939,7 @@
         }
         if (this._fetchId && !this._aborted) {
           try {
-            const ok = hostCall("http.writeFetchBody", JSON.stringify({ id: this._fetchId, eof: false }), b);
+            const ok = hostCall("http.writeFetchBody", _primJSONStringify({ id: this._fetchId, eof: false }), b);
             if (ok === "closed") {
               this._backpressured = true;
               cb();
@@ -15897,7 +15970,7 @@
           const tail = this._chunks.length > 0 ? Buffer.concat(this._chunks) : new Uint8Array(0);
           this._chunks.length = 0;
           try {
-            hostCall("http.writeFetchBody", JSON.stringify({ id: this._fetchId, eof: true }), tail);
+            hostCall("http.writeFetchBody", _primJSONStringify({ id: this._fetchId, eof: true }), tail);
           } catch (_) {}
         }
         return;
@@ -16299,7 +16372,7 @@
     }
     closeIdleConnections() {
       try {
-        hostCall("http.serverCloseConns", JSON.stringify({ id: this._id, idleOnly: true }));
+        hostCall("http.serverCloseConns", _primJSONStringify({ id: this._id, idleOnly: true }));
       } catch (_) {}
     }
     listen(port = 0, host = "", backlog, cb) {
@@ -16689,7 +16762,7 @@
       this._onPull = (n) => {
         if (this._id && !this.destroyed) {
           try {
-            hostCall("net.pullConn", JSON.stringify({ id: this._id, n: n || 1 }));
+            hostCall("net.pullConn", _primJSONStringify({ id: this._id, n: n || 1 }));
           } catch (_) {}
         }
       };
@@ -16840,11 +16913,11 @@
             decRef();
           }
           try {
-            hostCall("net.closeConn", JSON.stringify({ id: this._id, halfClose: false }));
+            hostCall("net.closeConn", _primJSONStringify({ id: this._id, halfClose: false }));
           } catch (_) {}
         } else {
           try {
-            hostCall("net.closeConn", JSON.stringify({ id: this._id, halfClose: true }));
+            hostCall("net.closeConn", _primJSONStringify({ id: this._id, halfClose: true }));
           } catch (_) {}
         }
       }
@@ -16859,7 +16932,7 @@
           this._refed = false;
           decRef();
         }
-        try { hostCall("net.closeConn", JSON.stringify({ id: this._id, destroy: true })); } catch (_) {}
+        try { hostCall("net.closeConn", _primJSONStringify({ id: this._id, destroy: true })); } catch (_) {}
       }
       return super.destroy(err);
     }
@@ -16964,7 +17037,7 @@
           }
         }
         const info = JSON.parse(
-          hostCall("net.listen", JSON.stringify(listenPayload))
+          hostCall("net.listen", _primJSONStringify(listenPayload))
         );
         this._addr = info;
         this._listening = true;
@@ -17295,12 +17368,12 @@
       family = options.family || 0;
       all = Boolean(options.all);
     }
-    const raw = await hostAsyncCall("dns.lookup", JSON.stringify({ hostname: String(hostname), family, all }));
-    return JSON.parse(raw);
+    const raw = await hostAsyncCall("dns.lookup", _primJSONStringify({ hostname: _primString(hostname), family, all }));
+    return _primJSONParse(raw);
   }
   async function dnsResolveAsync(hostname, rrtype = "A") {
-    const raw = await hostAsyncCall("dns.resolve", JSON.stringify({ hostname: String(hostname), rrtype: String(rrtype) }));
-    return JSON.parse(raw);
+    const raw = await hostAsyncCall("dns.resolve", _primJSONStringify({ hostname: _primString(hostname), rrtype: _primString(rrtype) }));
+    return _primJSONParse(raw);
   }
   async function dnsLookupServiceAsync(address, port) {
     const p = Number(port);
@@ -17552,7 +17625,7 @@
     const yg = resolveYomguiMeta(s);
     if (yg !== null) return resolveYomguiId(yg, s);
     if (s in builtins) return s;
-    return hostCall("module.resolve", JSON.stringify({ id: s, baseDir: baseDir || processObj.cwd() }));
+    return hostCall("module.resolve", _primJSONStringify({ id: s, baseDir: baseDir || processObj.cwd() }));
   }
 
   function stripJSCommentsAndStrings(code) {
@@ -17643,6 +17716,9 @@
     const getBaseDir = () => (fromFile ? activePath.dirname(fromFile) : processObj.cwd());
     function req(id) {
       if (typeof id !== "string" || !id) throw new TypeError("The 'id' argument must be a non-empty string");
+      if (_primHasOwn(extraModuleNames, id)) {
+        throw makeNodeError("ERR_REQUIRE_ESM", `Module "${id}" is ESM-only and cannot be loaded with require(); use import instead`);
+      }
       if (_primStrStartsWith(id, "node:")) {
         const name = _primStrSlice(id, 5);
         if (name in builtins) return builtins[name];
@@ -17652,6 +17728,9 @@
       if (id in builtins) return builtins[id];
 
       const resolved = resolveCJS(id, getBaseDir());
+      if (_primHasOwn(extraModuleNames, resolved)) {
+        throw makeNodeError("ERR_REQUIRE_ESM", `Module "${resolved}" is ESM-only and cannot be loaded with require(); use import instead`);
+      }
       if (_primStrStartsWith(resolved, "node:")) {
         return builtins[_primStrSlice(resolved, 5)];
       }
@@ -17754,7 +17833,7 @@
         if (s.startsWith("file://")) {
           try {
             const p = fileURLToPath(s);
-            const resolved = hostCall("module.resolve", JSON.stringify({ id: p, baseDir: processObj.cwd(), isESM: true }));
+            const resolved = hostCall("module.resolve", _primJSONStringify({ id: p, baseDir: processObj.cwd(), isESM: true }));
             return pathToFileURL(resolved).href;
           } catch (_) {
             return new URL(s).href;
@@ -17770,7 +17849,7 @@
         } catch (_) {}
       }
       try {
-        const resolved = hostCall("module.resolve", JSON.stringify({ id: s, baseDir, isESM: true }));
+        const resolved = hostCall("module.resolve", _primJSONStringify({ id: s, baseDir, isESM: true }));
         if (resolved.startsWith("node:")) return resolved;
         return pathToFileURL(resolved).href;
       } catch (err) {
@@ -18600,7 +18679,7 @@
       if (options && Array.isArray(options.argv)) {
         args.push(...options.argv.map(String));
       }
-      const listenInfo = JSON.parse(hostCall("worker.listen", String(this.threadId)));
+      const listenInfo = _primJSONParse(hostCall("worker.listen", String(this.threadId)));
       const kShareEnv = Symbol.for("nodejs.worker_threads.SHARE_ENV");
       const envSource = (!options || options.env === undefined || options.env === kShareEnv) ? processObj.env : options.env;
       const childEnv = Object.assign({}, envSource, {
@@ -18677,7 +18756,7 @@
       this._exitCode = 0;
       const cleanupWorkerResources = (waitDrain = false) => {
         try {
-          hostCall("worker.close", JSON.stringify({ id: this.threadId, wait: Boolean(waitDrain) }));
+          hostCall("worker.close", _primJSONStringify({ id: this.threadId, wait: Boolean(waitDrain) }));
         } catch (_) {}
         for (const tf of tempFiles) {
           try { unlinkSync(tf); } catch (_) {}
@@ -18972,7 +19051,7 @@
       vmDeadlineStack.push(effectiveDeadline);
       if (Number.isFinite(effectiveDeadline)) {
         const rem = Math.max(1, effectiveDeadline - now);
-        hostCall("vm.setDeadline", JSON.stringify({ ms: rem }));
+        hostCall("vm.setDeadline", _primJSONStringify({ ms: rem }));
       }
       try {
         return fn();
@@ -18989,9 +19068,9 @@
         const nextEffective = vmDeadlineStack.length > 0 ? vmDeadlineStack[vmDeadlineStack.length - 1] : Infinity;
         if (Number.isFinite(nextEffective)) {
           const rem = Math.max(1, nextEffective - Date.now());
-          try { hostCall("vm.setDeadline", JSON.stringify({ ms: rem })); } catch (_) {}
+          try { hostCall("vm.setDeadline", _primJSONStringify({ ms: rem })); } catch (_) {}
         } else {
-          try { hostCall("vm.setDeadline", JSON.stringify({ ms: 0 })); } catch (_) {}
+          try { hostCall("vm.setDeadline", _primJSONStringify({ ms: 0 })); } catch (_) {}
         }
       }
     }
@@ -19815,7 +19894,7 @@
         }
       } else {
         try {
-          hostCall("timer.start", JSON.stringify({ id: t._id, delayMs: 0 }));
+          hostCall("timer.start", _primJSONStringify({ id: t._id, delayMs: 0 }));
         } catch (_) {}
         break;
       }
@@ -20033,7 +20112,7 @@
           req._onPull = (n) => {
             if (!req.destroyed && !req.complete) {
               try {
-                hostCall("http.pullRequest", JSON.stringify({ serverId: id, reqId: meta.reqId, n: n || 1 }));
+                hostCall("http.pullRequest", _primJSONStringify({ serverId: id, reqId: meta.reqId, n: n || 1 }));
               } catch (_) {}
             }
           };
@@ -20052,7 +20131,7 @@
           // Server accepted incoming connection
           const srv = activeNetListeners.get(id);
           if (!srv) {
-            try { hostCall("net.closeConn", JSON.stringify({ id: meta.connId, destroy: true })); } catch (_) {}
+            try { hostCall("net.closeConn", _primJSONStringify({ id: meta.connId, destroy: true })); } catch (_) {}
             return;
           }
           const sockOpts = {
@@ -20091,7 +20170,7 @@
           const sock = activeNetSockets.get(id);
           if (!sock) {
             if (!meta.error) {
-              try { hostCall("net.closeConn", JSON.stringify({ id, destroy: true })); } catch (_) {}
+              try { hostCall("net.closeConn", _primJSONStringify({ id, destroy: true })); } catch (_) {}
             }
             return;
           }
@@ -20170,7 +20249,7 @@
               decRef();
             }
             try {
-              hostCall("net.closeConn", JSON.stringify({ id, halfClose: false }));
+              hostCall("net.closeConn", _primJSONStringify({ id, halfClose: false }));
             } catch (_) {}
           }
           sock.push(null);
@@ -20324,7 +20403,7 @@
         pendingAsyncOps.delete(id);
         if (entry.cleanup) entry.cleanup();
         decRef();
-        const meta = jsonStr ? JSON.parse(jsonStr) : {};
+        const meta = jsonStr ? _primJSONParse(jsonStr) : {};
         if (meta.errMsg || meta.errCode) {
           const msg = meta.errMsg || meta.errCode;
           let err;

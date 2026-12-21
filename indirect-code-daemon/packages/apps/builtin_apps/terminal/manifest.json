@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "terminal",
+  "name": "Terminal",
+  "description": "Multi-tab terminal with readline shortcuts, autocomplete, snippets, and AI helper",
+  "category": "utilities",
+  "accent": "green",
+  "icon": "icon.svg",
+  "version": "1.0.0",
+  "frontend": {
+    "entry": "App.tsx",
+    "layout": "full"
+  },
+  "backend": {
+    "mode": "on-demand",
+    "entry": "server.js",
+    "memoryMB": 256,
+    "idleTimeoutSec": 300,
+    "schedules": []
+  },
+  "capabilities": {
+    "ai": true,
+    "storage": true,
+    "notifications": false,
+    "shell": true,
+    "network": {
+      "allowAllHttps": false,
+      "domains": [],
+      "localNetwork": false
+    },
+    "fs": {
+      "mode": "full-pc",
+      "paths": []
+    },
+    "secrets": []
+  }
+}

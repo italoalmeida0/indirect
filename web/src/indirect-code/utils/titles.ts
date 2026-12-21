@@ -204,6 +204,12 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   const swarmReads = count("read_board");
   const swarmWaits = count("swarm_wait");
   const swarmPlans = count("swarm_plan");
+  const appStages = count("app_stage");
+  const appManifests = count("app_manifest_set");
+  const appBackendTests = count("app_backend_test");
+  const appFrontendChecks = count("app_frontend_lint");
+  const appDeploys = count("app_deploy");
+  const appLogs = count("app_server_logs");
   const mcp = names.filter((n) => isMcpToolName(n)).length;
 
   const accounted =
@@ -240,6 +246,12 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
     swarmReads +
     swarmWaits +
     swarmPlans +
+    appStages +
+    appManifests +
+    appBackendTests +
+    appFrontendChecks +
+    appDeploys +
+    appLogs +
     mcp;
   const others = Math.max(0, units.length - accounted);
 
@@ -288,6 +300,12 @@ export function specialTitle(units: ToolUnit[], extra?: { texts?: number; though
   if (swarmReads > 0) push(`Read board${swarmReads > 1 ? ` (${swarmReads})` : ""}`, swarmReads);
   if (swarmPlans > 0) push("Updated swarm plan", swarmPlans);
   if (swarmWaits > 0) push("Waited on board", swarmWaits);
+  if (appDeploys > 0) push("Launched app", appDeploys);
+  if (appManifests > 0) push("Updated app details", appManifests);
+  if (appBackendTests > 0) push(`Tested app logic${appBackendTests > 1 ? ` (${appBackendTests})` : ""}`, appBackendTests);
+  if (appFrontendChecks > 0) push(`Checked app interface${appFrontendChecks > 1 ? ` (${appFrontendChecks})` : ""}`, appFrontendChecks);
+  if (appLogs > 0) push(`Checked app logs${appLogs > 1 ? ` (${appLogs})` : ""}`, appLogs);
+  if (appStages > 0) push("Updated build progress", appStages);
   if (mcp > 0) push(`Used ${plural(mcp, "MCP tool")}`, mcp);
   if (others > 0) push(plural(others, "call"), others);
   if ((extra?.texts || 0) > 0) push(plural(extra!.texts!, "note"), extra!.texts!);

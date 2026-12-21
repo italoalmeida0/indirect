@@ -46,7 +46,7 @@ func summaryFromMeta(meta metaLine) SessionSummary {
 	opts := meta.Options
 	opts.Access = effectiveSessionAccess(opts.Access, meta.Jailed)
 	kind := ""
-	if isChildSessionKind(meta.SessionKind) || isHarnessAssistantSession(meta.SessionKind) {
+	if isChildSessionKind(meta.SessionKind) || isHarnessAssistantSession(meta.SessionKind) || isAppBuilderSession(meta.SessionKind) {
 		kind = meta.SessionKind
 	}
 	return SessionSummary{ID: meta.ID, CWD: resolvePath(meta.CWD), Title: meta.Title,
@@ -62,6 +62,7 @@ func summaryFromMeta(meta metaLine) SessionSummary {
 		SeenSeq:         meta.SeenSeq,
 		AttentionKind:   meta.AttentionKind,
 		Kind:            kind,
+		AppID:           meta.AppID,
 		ParentSessionID: meta.ParentSessionID,
 		Goal:            goalSummaryFromState(meta.Goal)}
 }
@@ -88,6 +89,9 @@ func sessionListItem(s SessionSummary) map[string]any {
 	}
 	if s.Kind != "" && s.Kind != SessionKindMain {
 		item["kind"] = s.Kind
+	}
+	if s.AppID != "" {
+		item["appId"] = s.AppID
 	}
 	if s.ParentSessionID != "" {
 		item["parentSessionId"] = s.ParentSessionID
@@ -353,7 +357,7 @@ func (a *sessionAdmin) createSessionWithKind(cwd, title, model string, options S
 		addonPrio := 1
 		for _, choice := range options.Skills {
 			name := strings.TrimSpace(choice.Name)
-			if name == "" || name == "harness_assistant" || seenChoice[name] {
+			if name == "" || name == "harness_assistant" || name == "app_builder" || seenChoice[name] {
 				continue
 			}
 			sk, ok := skillRegistry().get(name)
@@ -389,7 +393,7 @@ func (a *sessionAdmin) createSessionWithKind(cwd, title, model string, options S
 		seenChoice := map[string]bool{}
 		for _, choice := range options.Skills {
 			name := strings.TrimSpace(choice.Name)
-			if name == "" || name == "harness_assistant" || seenChoice[name] {
+			if name == "" || name == "harness_assistant" || name == "app_builder" || seenChoice[name] {
 				continue
 			}
 			sk, ok := skillRegistry().get(name)
@@ -450,4 +454,190 @@ func (a *sessionAdmin) createSessionWithKind(cwd, title, model string, options S
 		a.onEvent("sessions")
 	}
 	return true
+}
+
+// createAppBuilderSession provisions the dedicated 1:1 app_builder session for
+// a Personal App. Its CWD is locked to the app directory, its primary skill is
+// locked to "app_builder" at priority 1, and its access mode stays jailed
+// ("auto") so the builder agent is confined to <slot>/apps/<appId>/.
+func (a *sessionAdmin) createAppBuilderSession(appID, appDir, title, model, effort string) (string, error) {
+	appID = strings.TrimSpace(appID)
+	if appID == "" {
+		return "", fmt.Errorf("appId is required")
+	}
+	absDir, err := filepath.Abs(strings.TrimSpace(appDir))
+	if err != nil {
+		return "", fmt.Errorf("resolve app dir: %w", err)
+	}
+	if err := os.MkdirAll(absDir, 0o755); err != nil {
+		return "", fmt.Errorf("ensure app dir: %w", err)
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = appID
+	}
+	model = strings.TrimSpace(model)
+	if model == "" && a.cfg != nil {
+		if cfg := a.cfg.load(); cfg != nil {
+			if cfg.LastSelection != nil && strings.TrimSpace(cfg.LastSelection.Model) != "" {
+				model = strings.TrimSpace(cfg.LastSelection.Model)
+			}
+		}
+	}
+	effort = strings.TrimSpace(effort)
+	if effort == "" && a.cfg != nil {
+		if cfg := a.cfg.load(); cfg != nil {
+			if cfg.LastSelection != nil && strings.TrimSpace(cfg.LastSelection.Effort) != "" {
+				effort = strings.TrimSpace(cfg.LastSelection.Effort)
+			} else if strings.TrimSpace(cfg.Settings.Reasoning) != "" {
+				effort = strings.TrimSpace(cfg.Settings.Reasoning)
+			}
+		}
+	}
+	norm := normalizedOptions(SessionOptions{
+		Mode:   "agentic",
+		Effort: effort,
+		Access: "auto",
+	})
+	norm.Mode = "agentic"
+	norm.Access = "auto"
+
+	sessID := "sess_" + randomID8() + randomID8()
+	now := time.Now().UnixMilli()
+	rec := &SessionRecord{
+		ID:          sessID,
+		CWD:         absDir,
+		Title:       title,
+		TitleSource: "manual",
+		Model:       model,
+		Status:      "idle",
+		Jailed:      true,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		Options:     norm,
+		SessionKind: SessionKindAppBuilder,
+		AppID:       appID,
+		Skills: map[string]skills.SessionSkill{
+			"app_builder": {Priority: 1, Active: true, Usable: "never"},
+		},
+	}
+	st := newDiskStore(a.dataDir)
+	if err := st.writeMetaV2(rec.ID, recordMeta(rec)); err != nil {
+		return "", fmt.Errorf("create app builder session: %w", err)
+	}
+	if eng := a.search; eng != nil {
+		_ = eng.UpdateSessionMeta(rec.ID, rec.Title, rec.CWD, rec.UpdatedAt)
+	} else if eng := getSearchEngine(a.dataDir); eng != nil {
+		_ = eng.UpdateSessionMeta(rec.ID, rec.Title, rec.CWD, rec.UpdatedAt)
+	}
+	if a.onEvent != nil {
+		a.onEvent("sessions")
+	}
+	return sessID, nil
+}
+
+// clearAppSession cancels any running turn on the linked app_builder session
+// and clears ONLY its conversation transcript/history/todos/compaction/balloons
+// while preserving SessionKind, AppID, CWD, Skills, Options, Model, and all
+// app files on disk.
+func (a *sessionAdmin) clearAppSession(sessionID, appID string) error {
+	if !validSessionID(sessionID) {
+		return fmt.Errorf("invalid session id")
+	}
+	if a.route == nil {
+		return fmt.Errorf("session router unavailable")
+	}
+	res := a.route(sessionID, false)
+	if res.Error != "" {
+		return fmt.Errorf("%s", res.Error)
+	}
+
+	tryClear := func() error {
+		reply := make(chan error, 1)
+		select {
+		case res.Inbox <- Envelope{SessionID: sessionID, Payload: clearAppSessionMsg{AppID: appID, Reply: reply}}:
+		case <-time.After(replyTimeout):
+			return fmt.Errorf("session mailbox busy")
+		}
+		select {
+		case err := <-reply:
+			return err
+		case <-time.After(replyTimeout):
+			return fmt.Errorf("clear app session timed out")
+		}
+	}
+
+	err := tryClear()
+	if err == nil {
+		return nil
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "busy") {
+		return err
+	}
+	// Cancel an active turn and retry briefly until the actor reaches idle.
+	select {
+	case res.Control <- cancelTurnMsg{Reason: "user"}:
+	case <-time.After(time.Second):
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+		err = tryClear()
+		if err == nil {
+			return nil
+		}
+		if !strings.Contains(strings.ToLower(err.Error()), "busy") {
+			return err
+		}
+	}
+	return err
+}
+
+// renameAppBuilderSession updates the linked app_builder session title when
+// the app manifest name changes.
+func (a *sessionAdmin) renameAppBuilderSession(sessionID, title string) {
+	title = strings.TrimSpace(title)
+	if title == "" || !validSessionID(sessionID) {
+		return
+	}
+	if a.route != nil {
+		res := a.route(sessionID, false)
+		if res.Error == "" && res.Inbox != nil {
+			reply := make(chan any, 1)
+			select {
+			case res.Inbox <- Envelope{SessionID: sessionID, Payload: renameMsg{Title: title, Reply: reply}}:
+				select {
+				case r := <-reply:
+					if err, ok := r.(error); !ok || err == nil {
+						if a.emit != nil {
+							a.emit(map[string]any{"type": "session_renamed", "hostId": a.host(), "sessionId": sessionID, "title": title})
+						}
+						return
+					}
+				case <-time.After(2 * time.Second):
+				}
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
+	// Disk fallback if session could not be routed.
+	st := newDiskStore(a.dataDir)
+	meta, err := st.readMeta(sessionID)
+	if err != nil || meta.ID != sessionID {
+		return
+	}
+	meta.Title = title
+	meta.TitleSource = "manual"
+	meta.UpdatedAt = time.Now().UnixMilli()
+	if err := st.rewriteMetaOnly(sessionID, meta); err == nil {
+		if a.search != nil {
+			_ = a.search.UpdateSessionMeta(sessionID, title, meta.CWD, meta.UpdatedAt)
+		}
+		if a.emit != nil {
+			a.emit(map[string]any{"type": "session_renamed", "hostId": a.host(), "sessionId": sessionID, "title": title})
+		}
+		if a.onEvent != nil {
+			a.onEvent("sessions")
+		}
+	}
 }

@@ -215,6 +215,7 @@ export function createTranscript(opts: {
   isOpen: () => boolean;
   getSessionId: () => string;
   isChildView?: () => boolean;
+  isAppBuilderSession?: () => boolean;
   getHostId: () => string;
   getProjectId?: () => string;
   getOptions?: () => WireSessionOptions;
@@ -1122,8 +1123,10 @@ export function createTranscript(opts: {
 
   async function applySessionContent(sessionId: string, rawMsgs: any[], compaction?: any, history?: any, overlay?: any) {
     if(sessionId!==opts.getSessionId()) return;
-    // Preserve detached mid-history window against unsolicited background tail updates.
+    // Preserve detached mid-history window against unsolicited background tail updates
+    // (never skip an empty cleared snapshot).
     if (
+      rawMsgs.length > 0 &&
       untrack(historyHasNewer) &&
       !history?.hasNewer &&
       history?.targetMsgIdx == null &&
@@ -1199,7 +1202,7 @@ export function createTranscript(opts: {
           ...(typeof history.firstIndex === "number" ? { firstIndex: history.firstIndex } : {}),
           ...(typeof history.targetMsgIdx === "number" ? { targetMsgIdx: history.targetMsgIdx } : {}),
         });
-      } else if (paged) {
+      } else if (paged && rawMsgs.length > 0) {
         if (shouldReplaceTail) {
           setMessages(orderedMessages(tail));
           setSealedBlocks(buildSealList([], rawMsgs, history));
@@ -1215,8 +1218,9 @@ export function createTranscript(opts: {
           setHistoryCursor((prev) => nextHistoryCursor(shouldReplaceTail ? null : prev, history, sealedBlocks()));
         }
       } else {
-        setMessages((prev) => preserveTransientToolPreviews(prev, tail));
-        if (!overlay?.applyMetadata) {
+        setMessages((prev) => (rawMsgs.length === 0 ? [] : preserveTransientToolPreviews(prev, tail)));
+        clearSeals();
+        if (!overlay?.applyMetadata || rawMsgs.length === 0) {
           setHistoryCursor(null);
         }
       }
@@ -1278,6 +1282,7 @@ export function createTranscript(opts: {
   /** Transcript-owned block of the session_data event (model/options live in
    * the options domain; workspace in the workspace domain — the page composes). */
   function applySnapshot(sid: string, r: any, onApplied?:()=>void, snapOpts?: { requestId?: string }) {
+    const rawMsgs = r.messages || r.Messages || [];
     const applyMetadata = () => {
     setSessionLoaded(true);
     if (r.workspace) setWorkspaceSnapshot(r.workspace);
@@ -1286,13 +1291,14 @@ export function createTranscript(opts: {
     setCompactingText("");
     setTurnActivity(previous => normalizeTurnActivity(r.turn, previous));
     setTurnClock(Date.now());
-    if (r.history && typeof r.history.oldestTurn === "number") {
+    if (r.history && typeof r.history.oldestTurn === "number" && rawMsgs.length > 0) {
       const tailHistory = r.history;
       // A tail snapshot must not regress the pagination frontier once the
       // reader pulled older turns and a seal proves they are loaded.
       setHistoryCursor((prev) => nextHistoryCursor(prev, tailHistory, sealedBlocks()));
     } else {
       setHistoryCursor(null);
+      clearSeals();
     }
     setLoadingOlder(false);
     setTodos(r.todos || []);
@@ -1309,12 +1315,15 @@ export function createTranscript(opts: {
     );
     if (r.thinkingStartedAt && r.status === "running") startThinkingTimer(r.thinkingStartedAt);
     else stopThinkingTimer();
-    if (r.usage) applyUsage(sid, r.usage, null);
+    const hasInputTokens = Number(r.usage?.input_tokens ?? r.usage?.inTok ?? 0) > 0;
+    if (rawMsgs.length === 0 && !hasInputTokens) {
+      setSessionUsage((prev) => mergeUsage(prev, sid, null, null, true));
+    } else if (r.usage) {
+      applyUsage(sid, r.usage, null);
+    }
     setSessionContexts((prev) => ({ ...prev, [sid]: r.context ?? null }));
     onApplied?.();
     };
-
-    const rawMsgs = r.messages || r.Messages || [];
     if (
       !snapOpts?.requestId &&
       sid === opts.getSessionId() &&
@@ -1523,7 +1532,7 @@ export function createTranscript(opts: {
   function forkMessage(block: RenderBlock) {
     const sid = opts.getSessionId();
     const host = opts.getHostId();
-    if (!sid || !opts.isOpen() || forking() || opts.isChildView?.()) return;
+    if (!sid || !opts.isOpen() || forking() || opts.isChildView?.() || opts.isAppBuilderSession?.()) return;
     const last = block.kind === "series" ? block.extras.at(-1) || block.msg : block.msg;
     if (last.srcIdx == null) return;
     forkRequestId = crypto.randomUUID();
@@ -1572,9 +1581,9 @@ export function createTranscript(opts: {
     if (!userMsg) return;
     const userText = userMsg ? messageText(userMsg) : "";
 
-    const isChild = Boolean(opts.isChildView?.());
+    const noFork = Boolean(opts.isChildView?.() || opts.isAppBuilderSession?.());
     const choice = await opts.showChoice(
-      isChild
+      noFork
         ? {
             title: "Regenerate response?",
             message: "Regenerating here replaces this reply and anything after it.",
@@ -1896,9 +1905,9 @@ export function createTranscript(opts: {
     let attachmentIds: string[] | undefined;
     try {
     if (regen) {
-      const isChild = Boolean(opts.isChildView?.());
+      const noFork = Boolean(opts.isChildView?.() || opts.isAppBuilderSession?.());
       const choice = await opts.showChoice(
-        isChild
+        noFork
           ? {
               title: "Resend edited message?",
               message: "Resending here replaces replies after this message.",

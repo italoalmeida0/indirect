@@ -121,6 +121,7 @@ type sessionSupervisor struct {
 	search          *searchindex.Engine
 	plugins         *pluginsActor
 	mcpSup          *mcpSupervisor
+	appsSup         *appsSupervisor
 	pdfIngest       *pdfIngestService
 	secrets         *secretsStore
 	subagents        *subagentSupervisor
@@ -469,6 +470,7 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 	act.swarms = s.swarms
 	act.plugins = s.plugins
 	act.mcpSup = s.mcpSup
+	act.appsSup = s.appsSup
 	act.pdfIngest = s.pdfIngest
 	act.secrets = s.secrets
 	act.notifyConfigPolicyChanged = s.notifyResidentsConfigPolicyChanged
@@ -619,7 +621,7 @@ func (s *sessionSupervisor) routeCold(id string, forRead bool) spawnResult {
 		}
 		env := workerEnv{
 			cfg: cfgRef, store: store, emit: emitFn, inbox: inbox,
-			actorID: act.id, bg: act.bg, subagents: act.subagents, swarms: act.swarms, plugins: act.plugins, mcpSup: act.mcpSup, pdfIngest: act.pdfIngest, secrets: act.secrets,
+			actorID: act.id, bg: act.bg, subagents: act.subagents, swarms: act.swarms, plugins: act.plugins, mcpSup: act.mcpSup, appsSup: act.appsSup, pdfIngest: act.pdfIngest, secrets: act.secrets,
 			rootDir:  rootDir,
 			done:     done,
 			hostID:   func() string { return cfgRef.load().HostID },
@@ -1319,6 +1321,7 @@ func newResumeSnapshot(rec *SessionRecord, header *walHeader) *workerSnapshot {
 		incoming:        append([]filetrack.TrackedFile(nil), header.Incoming...),
 		resume:          opened,
 		sessionKind:     rec.SessionKind,
+		appID:           rec.AppID,
 		parentSessionID: rec.ParentSessionID,
 		rootSessionID:   rec.RootSessionID,
 		swarmID:         rec.SwarmID,

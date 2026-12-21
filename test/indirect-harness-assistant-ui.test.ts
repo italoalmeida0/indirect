@@ -1284,10 +1284,11 @@ describe("Harness Assistant wiring & click behavior contracts", () => {
     expect(forkedSlice).toContain("setLiveCreatedSession(normalizeSession(msg.session, hosts.activeHostId()))");
   });
 
-  test("ToolbarContext blocks base skill and add-on edits while isHarnessAssistant() is true", () => {
+  test("ToolbarContext blocks base skill and add-on edits while isHarnessAssistant() or isAppBuilder() is true", () => {
     const toolbarSrc = readWeb("web/src/indirect-code/components/composer/ToolbarContext.tsx");
-    expect(toolbarSrc).toContain("if (isHarnessAssistant()) return;");
-    expect(toolbarSrc).toContain("if (isChildSession() || isHarnessAssistant() || !skillsLoaded()) return [];");
-    expect(toolbarSrc).toContain('data-mode-locked="harness_assistant"');
+    expect(toolbarSrc).toContain("const isLockedRole = () => isHarnessAssistant() || isAppBuilder();");
+    expect(toolbarSrc).toContain("if (isLockedRole()) return;");
+    expect(toolbarSrc).toContain("if (isChildSession() || isLockedRole() || !skillsLoaded()) return [];");
+    expect(toolbarSrc).toContain('data-mode-locked={isAppBuilder() ? "app_builder" : "harness_assistant"}');
   });
 });

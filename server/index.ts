@@ -13,6 +13,7 @@ import { handleUsageRoute } from "./routes/usage";
 import { handleAdminRoute } from "./routes/admin";
 import { handleIndirectCodeRestRoute } from "./routes/indirect-code";
 import { handleGenUiRoute } from "./routes/gen-ui";
+import { handleAppsRoute } from "./routes/apps";
 import { ensureObscuraBrowser } from "./routes/obscura";
 import {
   handleVoiceModelRoute,
@@ -280,6 +281,8 @@ async function route(req: Request, server: any): Promise<Response | undefined> {
     }
     const viaGenUi = await handleGenUiRoute(path, req, url, server);
     if (viaGenUi) return viaGenUi;
+    const viaApps = await handleAppsRoute(path, req, url, server);
+    if (viaApps) return viaApps;
     const viaVoiceModel = await handleVoiceModelRoute(path, req);
     if (viaVoiceModel) return viaVoiceModel;
     const viaIndirectCode = await handleIndirectCodeRestRoute(path, req, url);

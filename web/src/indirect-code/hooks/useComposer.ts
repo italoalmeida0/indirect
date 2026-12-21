@@ -56,6 +56,7 @@ export function createComposer(opts: {
   checkWorkspace: () => void;
   isHostOnline: () => boolean;
   isHarnessAssistantSession?: () => boolean;
+  isAppBuilderSession?: () => boolean;
   toast: (message: string, kind?: "ok" | "err") => void;
   t: Transcript;
   o: {
@@ -414,6 +415,10 @@ export function createComposer(opts: {
         // /skills command, so sending it down would start a model turn.
         if (opts.isHarnessAssistantSession?.()) {
           opts.toast("Mode and skills are locked for Harness Assistant sessions", "err");
+          return true;
+        }
+        if (opts.isAppBuilderSession?.()) {
+          opts.toast("Mode and skills are locked for app sessions", "err");
           return true;
         }
         opts.o.setModeMenuOpen(true);

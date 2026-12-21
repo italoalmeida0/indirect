@@ -63,6 +63,24 @@ import { parse, tokenizer, type Node } from "acorn";
 import * as walk from "acorn-walk";
 import MagicString from "magic-string";
 import { KIT_EXPORTS, KIT_MODULE_SPECIFIER } from "./kit";
+import { APP_KIT_EXPORTS, APP_KIT_MODULE_SPECIFIER } from "./app-kit";
+
+export interface ModelModuleOptions {
+  /** Allow importing from `"indirect/app"` (Personal Apps only; Talk widgets omit). */
+  allowAppKit?: boolean;
+  /** Allow external `https://esm.sh/` CDN imports (default `true` for Talk widgets; `false` for Personal Apps). */
+  allowEsmSh?: boolean;
+  /**
+   * Allowed relative module specifiers (raw relative specifiers or canonical
+   * POSIX file paths) for multi-file Personal Apps.
+   */
+  allowRelativeSpecifiers?: Set<string>;
+  /**
+   * Optional POSIX path of the current module (e.g. `"frontend/App.tsx"`) used
+   * to resolve `./` and `../` specifiers against `allowRelativeSpecifiers`.
+   */
+  currentFile?: string;
+}
 
 // Loose ESTree shapes: acorn's Node union covers standard syntax, but the
 // audit inspects arbitrary node fields generically.
@@ -260,6 +278,22 @@ function globalHead(root: string, props: string[]): { first: string | null; rest
 }
 
 const NAVIGATION_CALLS = new Set(["assign", "replace", "reload"]);
+const APP_FORBIDDEN_LOCATION_PROPS = new Set(["search", "href", "toString", "valueOf"]);
+const APP_FORBIDDEN_DOCUMENT_PROPS = new Set(["URL", "documentURI", "baseURI"]);
+const APP_FORBIDDEN_PATTERN_KEYS = new Set([
+  ...APP_FORBIDDEN_LOCATION_PROPS,
+  ...APP_FORBIDDEN_DOCUMENT_PROPS,
+]);
+
+function isForbiddenLocationProp(prop: string | undefined, options?: ModelModuleOptions): boolean {
+  if (!prop) return false;
+  return NAVIGATION_CALLS.has(prop) || (!!options?.allowAppKit && APP_FORBIDDEN_LOCATION_PROPS.has(prop));
+}
+
+function isForbiddenDocumentProp(prop: string | undefined, options?: ModelModuleOptions): boolean {
+  if (!prop) return false;
+  return FORBIDDEN_DOCUMENT_PROPS.has(prop) || (!!options?.allowAppKit && APP_FORBIDDEN_DOCUMENT_PROPS.has(prop));
+}
 const HISTORY_CALLS = new Set(["pushState", "replaceState", "go", "back", "forward"]);
 const DOCUMENT_CALLS = new Set(["write", "writeln"]);
 /** Bare-identifier call targets that are always forbidden. */
@@ -461,6 +495,15 @@ const RESOLVABLE_SPECIFIERS = new Set([
   "talisman",
 ]);
 
+/** Vendored library specifiers allowed ONLY in Personal Apps (never Talk widgets). */
+const APP_ONLY_RESOLVABLE_SPECIFIERS = new Set([
+  "@xterm/xterm",
+  "xterm",
+  "@xterm/addon-fit",
+  "@xterm/addon-serialize",
+  "@xterm/addon-unicode11",
+]);
+
 /** Specifiers mapped to the embedded widget react-shim.js module (see widget-doc.ts). */
 const REACT_SHIM_SPECIFIERS = new Set([
   "react",
@@ -512,9 +555,52 @@ export const REACT_SHIM_EXPORTS = new Set([
   "flushSync",
 ]);
 
-/** URL literals allowed for module specifiers: the one vetted lib CDN. */
-function allowedSpecifier(spec: string): boolean {
-  return RESOLVABLE_SPECIFIERS.has(spec) || /^https:\/\/esm\.sh\//.test(spec);
+const RELATIVE_MODULE_EXTS = ["", ".tsx", ".ts", ".jsx", ".js", ".json", ".css", "/index.tsx", "/index.ts", "/index.jsx", "/index.js"];
+
+/** Resolve a POSIX relative specifier against an optional current file without allowing root escape. */
+function resolveRelativePosix(spec: string, currentFile?: string): string | null {
+  if (!spec.startsWith("./") && !spec.startsWith("../")) return null;
+  if (spec.includes("\\") || spec.includes("\0")) return null;
+  const baseParts = currentFile
+    ? currentFile.replace(/\\/g, "/").split("/").filter(Boolean).slice(0, -1)
+    : [];
+  const rawParts = spec.split("/");
+  const stack = [...baseParts];
+  for (const part of rawParts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (stack.length === 0) return null;
+      stack.pop();
+    } else {
+      stack.push(part);
+    }
+  }
+  return stack.length > 0 ? stack.join("/") : null;
+}
+
+function isAllowedRelativeSpecifier(spec: string, options?: ModelModuleOptions): boolean {
+  const allowed = options?.allowRelativeSpecifiers;
+  if (!allowed || allowed.size === 0) return false;
+  if (!spec.startsWith("./") && !spec.startsWith("../")) return false;
+  if (allowed.has(spec)) return true;
+  const resolved = resolveRelativePosix(spec, options?.currentFile);
+  if (!resolved) return false;
+  for (const ext of RELATIVE_MODULE_EXTS) {
+    const candidate = resolved + ext;
+    if (allowed.has(candidate) || allowed.has("./" + candidate)) return true;
+  }
+  return false;
+}
+
+/** URL literals allowed for module specifiers: the one vetted lib CDN (+ opt-in app-mode specifiers). */
+function allowedSpecifier(spec: string, options?: ModelModuleOptions): boolean {
+  if (RESOLVABLE_SPECIFIERS.has(spec)) return true;
+  if (options?.allowEsmSh !== false && /^https:\/\/esm\.sh\//.test(spec)) return true;
+  if (options?.allowAppKit && (spec === APP_KIT_MODULE_SPECIFIER || APP_ONLY_RESOLVABLE_SPECIFIERS.has(spec))) {
+    return true;
+  }
+  if (options?.allowRelativeSpecifiers && isAllowedRelativeSpecifier(spec, options)) return true;
+  return false;
 }
 
 function isJavascriptUrl(v: AnyNode | null | undefined): boolean {
@@ -1820,7 +1906,11 @@ function isGlobalObjectAlias(node: AnyNode, ancestors?: AnyNode[]): boolean {
  * Only the FIRST real property is capacity-bearing: `window.location.search`
  * and `window.__gu.state.open` are safe reads.
  */
-function isForbiddenGlobalMember(node: AnyNode, ancestors?: AnyNode[]): boolean {
+function isForbiddenGlobalMember(
+  node: AnyNode,
+  ancestors?: AnyNode[],
+  options?: ModelModuleOptions,
+): boolean {
   if (!node || node.type !== "MemberExpression") return false;
   const root = rootIdentifier(node);
   if (!root || !isUnboundGlobalRoot(root, ancestors)) return false;
@@ -1836,28 +1926,28 @@ function isForbiddenGlobalMember(node: AnyNode, ancestors?: AnyNode[]): boolean 
     if (first === null) return false;
     if (first === "__gu" || first === "indirectUi") return false;
     if (first === "Reflect" || first === "Object") return true;
-    if (root === "document") return FORBIDDEN_DOCUMENT_PROPS.has(first);
-    if (root === "location") return NAVIGATION_CALLS.has(first);
+    if (root === "document") return isForbiddenDocumentProp(first, options);
+    if (root === "location") return isForbiddenLocationProp(first, options);
     if (root === "history") return HISTORY_CALLS.has(first);
     if (root === "navigator") return FORBIDDEN_NAVIGATOR_MEMBER_PROPS.has(first);
-    if (first === "document") return rest.length === 0 || FORBIDDEN_DOCUMENT_PROPS.has(rest[0]);
-    if (first === "location") return rest.length === 0 || NAVIGATION_CALLS.has(rest[0]);
+    if (first === "document") return rest.length === 0 || isForbiddenDocumentProp(rest[0], options);
+    if (first === "location") return rest.length === 0 || isForbiddenLocationProp(rest[0], options);
     if (first === "history") return rest.length === 0 || HISTORY_CALLS.has(rest[0]);
     if (first === "navigator") return rest.length === 0 || FORBIDDEN_NAVIGATOR_MEMBER_PROPS.has(rest[0]);
     return FORBIDDEN_WINDOW_PROPS.has(first);
   }
   const { first, rest } = globalHead(root, props);
   if (first === null) return false;
-  if (root === "document") return FORBIDDEN_DOCUMENT_PROPS.has(first);
-  if (root === "location") return NAVIGATION_CALLS.has(first);
+  if (root === "document") return isForbiddenDocumentProp(first, options);
+  if (root === "location") return isForbiddenLocationProp(first, options);
   if (root === "history") return HISTORY_CALLS.has(first);
   if (root === "navigator") return FORBIDDEN_NAVIGATOR_MEMBER_PROPS.has(first);
   // Window-family roots (window, globalThis, self, top, parent, frames).
   if (first === "__gu" || first === "indirectUi") return false;
   if (first === "Reflect") return true;
   if (first === "Object") return isForbiddenObjectMemberRead(node, ancestors);
-  if (first === "document") return rest.length > 0 && FORBIDDEN_DOCUMENT_PROPS.has(rest[0]);
-  if (first === "location") return rest.length > 0 && NAVIGATION_CALLS.has(rest[0]);
+  if (first === "document") return rest.length > 0 && isForbiddenDocumentProp(rest[0], options);
+  if (first === "location") return rest.length > 0 && isForbiddenLocationProp(rest[0], options);
   if (first === "history") return rest.length > 0 && HISTORY_CALLS.has(rest[0]);
   if (first === "navigator") return rest.length > 0 && FORBIDDEN_NAVIGATOR_MEMBER_PROPS.has(rest[0]);
   // Prevent model code from spoofing the widget-to-host __gu postMessage
@@ -1881,7 +1971,11 @@ function isForbiddenGlobalMember(node: AnyNode, ancestors?: AnyNode[]): boolean 
  * position (`document.defaultView`, `window.fetch`) or a namespace hop
  * (`window.document.body`) makes the indexed value unauditable instead.
  */
-function staticHeadIsSafe(root: string, links: Array<string | null>): boolean {
+function staticHeadIsSafe(
+  root: string,
+  links: Array<string | null>,
+  options?: ModelModuleOptions,
+): boolean {
   const names = links.filter((link): link is string => link !== null);
   if (names.length === 0) return false;
   if (root === "Reflect" || root === "Object") return false;
@@ -1890,14 +1984,14 @@ function staticHeadIsSafe(root: string, links: Array<string | null>): boolean {
     if (first === null) return false;
     if (first === "__gu" || first === "indirectUi") return true;
     if (first === "Reflect" || first === "Object") return false;
-    if (first === "document") return rest.length > 0 && !FORBIDDEN_DOCUMENT_PROPS.has(rest[0]);
-    if (first === "location") return rest.length > 0 && !NAVIGATION_CALLS.has(rest[0]);
+    if (first === "document") return rest.length > 0 && !isForbiddenDocumentProp(rest[0], options);
+    if (first === "location") return rest.length > 0 && !isForbiddenLocationProp(rest[0], options);
     if (first === "history") return rest.length > 0 && !HISTORY_CALLS.has(rest[0]);
     if (first === "navigator") return rest.length > 0 && !FORBIDDEN_NAVIGATOR_MEMBER_PROPS.has(rest[0]);
     return !FORBIDDEN_WINDOW_PROPS.has(first);
   }
-  if (root === "document") return !FORBIDDEN_DOCUMENT_PROPS.has(names[0]);
-  if (root === "location") return !NAVIGATION_CALLS.has(names[0]);
+  if (root === "document") return !isForbiddenDocumentProp(names[0], options);
+  if (root === "location") return !isForbiddenLocationProp(names[0], options);
   if (root === "history") return !HISTORY_CALLS.has(names[0]);
   if (root === "navigator") return !FORBIDDEN_NAVIGATOR_MEMBER_PROPS.has(names[0]);
   return false;
@@ -1917,7 +2011,10 @@ function staticHeadIsSafe(root: string, links: Array<string | null>): boolean {
  * `navigator.userAgent[0]` index a DOM collection or a string. The widget
  * host namespace (`window.__gu.state[k]`) is trusted state.
  */
-function dynamicGlobalCapability(node: AnyNode | null | undefined): boolean {
+function dynamicGlobalCapability(
+  node: AnyNode | null | undefined,
+  options?: ModelModuleOptions,
+): boolean {
   const seq = memberLinkSequence(node);
   if (!seq || !seq.links.some((link) => link === null)) return false;
   if (!(GLOBAL_ROOTS.has(seq.root) || seq.root === "Reflect")) return false;
@@ -1942,7 +2039,7 @@ function dynamicGlobalCapability(node: AnyNode | null | undefined): boolean {
   for (let i = 1; i < links.length; i++) {
     if (links[i] !== null) continue;
     if (!numeric[i]) return true;
-    if (!staticHeadIsSafe(seq.root, links.slice(0, i))) return true;
+    if (!staticHeadIsSafe(seq.root, links.slice(0, i), options)) return true;
   }
   return false;
 }
@@ -1954,7 +2051,11 @@ function dynamicGlobalCapability(node: AnyNode | null | undefined): boolean {
  * API surface, and a destructuring source is owned by the pattern visitor,
  * which strips every binding instead.
  */
-function isDynamicProtectedGlobalChain(node: AnyNode | null | undefined, ancestors?: AnyNode[]): boolean {
+function isDynamicProtectedGlobalChain(
+  node: AnyNode | null | undefined,
+  ancestors?: AnyNode[],
+  options?: ModelModuleOptions,
+): boolean {
   if (!node || node.type !== "MemberExpression") return false;
   const root = rootIdentifier(node);
   if (!root || !isUnboundGlobalRoot(root, ancestors)) return false;
@@ -1962,7 +2063,7 @@ function isDynamicProtectedGlobalChain(node: AnyNode | null | undefined, ancesto
   if (isPatternSourcePosition(node, ancestors)) return false;
   const head = globalHead(root, staticChainNames(node));
   if (WINDOW_ROOTS.has(root) && (head.first === "__gu" || head.first === "indirectUi")) return false;
-  return dynamicGlobalCapability(node);
+  return dynamicGlobalCapability(node, options);
 }
 
 /**
@@ -1971,8 +2072,12 @@ function isDynamicProtectedGlobalChain(node: AnyNode | null | undefined, ancesto
  * window[k]`, `fn(window[k])`) hands over whatever capability the dynamic
  * name resolves to.
  */
-function isDynamicGlobalMember(node: AnyNode, ancestors?: AnyNode[]): boolean {
-  if (!isDynamicProtectedGlobalChain(node, ancestors)) return false;
+function isDynamicGlobalMember(
+  node: AnyNode,
+  ancestors?: AnyNode[],
+  options?: ModelModuleOptions,
+): boolean {
+  if (!isDynamicProtectedGlobalChain(node, ancestors, options)) return false;
   const parent = parentOf(ancestors);
   return !!parent && parent.type !== "ExpressionStatement";
 }
@@ -2691,6 +2796,7 @@ function isForbiddenCallTarget(
   args: AnyNode[] | undefined,
   ancestors?: AnyNode[],
   domBindings?: Map<string, Set<AnyNode>>,
+  options?: ModelModuleOptions,
 ): boolean {
   const target = unwrapValue(callee);
   if (!target) return false;
@@ -2702,7 +2808,12 @@ function isForbiddenCallTarget(
   if (target.type !== "MemberExpression") return false;
   // `window[k](...)` / `document[k](...)` / `domEl[k](...)`: the callee name
   // is dynamic on a global or DOM-derived receiver, so the whole call must go.
-  if (isDynamicProtectedGlobalChain(target, ancestors) || isDynamicDomMember(target, ancestors, domBindings)) return true;
+  if (
+    isDynamicProtectedGlobalChain(target, ancestors, options) ||
+    isDynamicDomMember(target, ancestors, domBindings)
+  ) {
+    return true;
+  }
   const tail = propName(target.property, target.computed);
   // Object.assign(window, ...) / Object.assign(Fn.prototype, ...) pollutes
   // a protected receiver — a global/prototype write without `a.b =`.
@@ -2714,7 +2825,7 @@ function isForbiddenCallTarget(
   // location.assign, navigator.sendBeacon, Object.defineProperty, ...) is
   // audited by isForbiddenGlobalMember; a dynamic link cannot be named, so
   // only the universal tail rules remain for it.
-  if (isForbiddenGlobalMember(target, ancestors)) return true;
+  if (isForbiddenGlobalMember(target, ancestors, options)) return true;
   if (tail) {
     if (FORBIDDEN_ANY_RECEIVER_CALLS.has(tail)) return true;
     if (FORBIDDEN_MEMBER_PROPS.has(tail)) return true;
@@ -2736,7 +2847,12 @@ function isForbiddenExpression(
   node: AnyNode,
   ancestors?: AnyNode[],
   domBindings?: Map<string, Set<AnyNode>>,
+  options?: ModelModuleOptions,
 ): boolean {
+  if (options?.allowAppKit && node.type === "MetaProperty") {
+    return true;
+  }
+
   if (node.type === "Identifier") {
     if (!isIdentifierReference(node, ancestors)) return false;
     // Locals shadow globals: `const top = 10` / `function f(window)` is not
@@ -2769,21 +2885,19 @@ function isForbiddenExpression(
   }
 
   if (node.type === "ImportExpression") {
-    // Only `import("https://esm.sh/...")` string literals are allowed (the
-    // compile step rejects the rest with a proper error; the sanitizer
-    // removes what slips through — an indirect specifier cannot be audited).
+    // Only allow literal specifiers permitted by the active boundary options.
     const src: AnyNode = node.source;
-    return !(src && src.type === "Literal" && typeof src.value === "string" && allowedSpecifier(src.value));
+    return !(src && src.type === "Literal" && typeof src.value === "string" && allowedSpecifier(src.value, options));
   }
 
   if (node.type === "CallExpression" || node.type === "NewExpression") {
-    return isForbiddenCallTarget(node.callee, node.arguments, ancestors, domBindings);
+    return isForbiddenCallTarget(node.callee, node.arguments, ancestors, domBindings, options);
   }
 
   // `` fetch`https://evil.example` `` / `` window.eval`alert(1)` `` run the
   // tag exactly like a call: the same callee checks apply.
   if (node.type === "TaggedTemplateExpression") {
-    return isForbiddenCallTarget(node.tag, [], ancestors, domBindings);
+    return isForbiddenCallTarget(node.tag, [], ancestors, domBindings, options);
   }
 
   if (node.type === "AssignmentExpression") {
@@ -2811,11 +2925,12 @@ function isForbiddenExpression(
   // including a reference plucked out for a later indirect call.
   if (node.type === "MemberExpression") {
     return (
+      (!!options?.allowAppKit && chainRoot(node)?.type === "MetaProperty") ||
       hasForbiddenMemberProp(node, ancestors, domBindings, true) ||
-      isForbiddenGlobalMember(node, ancestors) ||
+      isForbiddenGlobalMember(node, ancestors, options) ||
       isForbiddenObjectMemberRead(node, ancestors) ||
       isGlobalObjectAlias(node, ancestors) ||
-      isDynamicGlobalMember(node, ancestors) ||
+      isDynamicGlobalMember(node, ancestors, options) ||
       (!isPatternSourcePosition(node, ancestors) && isDynamicDomMember(node, ancestors, domBindings))
     );
   }
@@ -2856,6 +2971,9 @@ export type AuditFinding = { line?: number; column?: number; reason: string };
 
 /** Short human label for a sanitized node — the lint shows it per line. */
 function describeForbidden(node: AnyNode): string {
+  if (node.type === "MetaProperty") {
+    return `\`${node.meta?.name ?? "import"}.${node.property?.name ?? "meta"}\` access (forbidden in Personal Apps)`;
+  }
   if (node.type === "Identifier") {
     if (BARE_GLOBAL_ROOTS.has(node.name)) {
       return `\`${node.name}\` global-object alias (read properties directly, e.g. \`${node.name}.innerWidth\`, instead of aliasing \`${node.name}\`)`;
@@ -2866,6 +2984,10 @@ function describeForbidden(node: AnyNode): string {
     return `\`${node.name}\` reference (forbidden capability)`;
   }
   if (node.type === "MemberExpression") {
+    const metaRoot = chainRoot(node);
+    if (metaRoot?.type === "MetaProperty") {
+      return `\`${metaRoot.meta?.name ?? "import"}.${metaRoot.property?.name ?? "meta"}\` access (forbidden in Personal Apps)`;
+    }
     const p = propName(node.property, node.computed);
     if (!p) {
       return "dynamic property lookup on a global object (use a static property name or a local object)";
@@ -3165,7 +3287,7 @@ function isDirectExportedPattern(ancestors: AnyNode[]): boolean {
   return false;
 }
 
-function audit(ast: Node, source: string): Verdict {
+function audit(ast: Node, source: string, options?: ModelModuleOptions): Verdict {
   const forbidden: AnyNode[] = [];
   const forbiddenProps: AnyNode[] = [];
   const insertions: number[] = [];
@@ -3247,7 +3369,7 @@ function audit(ast: Node, source: string): Verdict {
   };
   walk.ancestor(ast, {
     Expression(node: AnyNode, ancestors: AnyNode[]) {
-      if (isForbiddenExpression(node, ancestors, domBindings)) flag(node, ancestors);
+      if (isForbiddenExpression(node, ancestors, domBindings, options)) flag(node, ancestors);
     },
     Property(node: AnyNode, ancestors: AnyNode[]) {
       if (!isForbiddenProperty(node)) return;
@@ -3299,7 +3421,10 @@ function audit(ast: Node, source: string): Verdict {
         const contextual =
           protectedSource &&
           resolvedKey !== null &&
-          (reflect || dynamicSource || PROTECTED_PATTERN_KEYS.has(resolvedKey));
+          (reflect ||
+            dynamicSource ||
+            PROTECTED_PATTERN_KEYS.has(resolvedKey) ||
+            (!!options?.allowAppKit && APP_FORBIDDEN_PATTERN_KEYS.has(resolvedKey)));
         // Opaque computed destructuring keys (`const { [k]: x } = obj`) can
         // extract `constructor`/`ownerDocument`/`defaultView` from any object.
         // Exempt ONLY pure key-omission / rest-removal discards (`const { [id]: _,
@@ -3473,7 +3598,10 @@ function audit(ast: Node, source: string): Verdict {
               const tail = propName(callee.property, callee.computed);
               if (
                 isNonNumericDynamicProp(callee) ||
-                (tail && (FORBIDDEN_WINDOW_PROPS.has(tail) || FORBIDDEN_DOCUMENT_PROPS.has(tail)))
+                (tail &&
+                  (FORBIDDEN_WINDOW_PROPS.has(tail) ||
+                    isForbiddenDocumentProp(tail, options) ||
+                    isForbiddenLocationProp(tail, options)))
               ) {
                 flag(node, ancestors);
               }
@@ -3484,7 +3612,10 @@ function audit(ast: Node, source: string): Verdict {
             const tail = propName(node.property, node.computed);
             if (
               isNonNumericDynamicProp(node) ||
-              (tail && (FORBIDDEN_WINDOW_PROPS.has(tail) || FORBIDDEN_DOCUMENT_PROPS.has(tail)))
+              (tail &&
+                (FORBIDDEN_WINDOW_PROPS.has(tail) ||
+                  isForbiddenDocumentProp(tail, options) ||
+                  isForbiddenLocationProp(tail, options)))
             ) {
               flag(node, ancestors);
             }
@@ -3558,7 +3689,10 @@ function parseModelModule(js: string): Node | null {
  * compile error with a message the model can act on (plus the location of
  * the first offending specifier, for the lint code frame).
  */
-function auditImports(ast: Node): { error: string; loc?: { line?: number; column?: number } } | null {
+function auditImports(
+  ast: Node,
+  options?: ModelModuleOptions,
+): { error: string; loc?: { line?: number; column?: number } } | null {
   const bad: string[] = [];
   let indirect = 0;
   let firstLoc: { line?: number; column?: number } | undefined;
@@ -3567,19 +3701,19 @@ function auditImports(ast: Node): { error: string; loc?: { line?: number; column
   };
   walk.simple(ast, {
     ImportDeclaration(node: AnyNode) {
-      if (!allowedSpecifier(String(node.source.value))) {
+      if (!allowedSpecifier(String(node.source.value), options)) {
         bad.push(String(node.source.value));
         mark(node);
       }
     },
     ExportNamedDeclaration(node: AnyNode) {
-      if (node.source && !allowedSpecifier(String(node.source.value))) {
+      if (node.source && !allowedSpecifier(String(node.source.value), options)) {
         bad.push(String(node.source.value));
         mark(node);
       }
     },
     ExportAllDeclaration(node: AnyNode) {
-      if (!allowedSpecifier(String(node.source.value))) {
+      if (!allowedSpecifier(String(node.source.value), options)) {
         bad.push(String(node.source.value));
         mark(node);
       }
@@ -3589,27 +3723,36 @@ function auditImports(ast: Node): { error: string; loc?: { line?: number; column
       if (!src || src.type !== "Literal" || typeof src.value !== "string") {
         indirect++;
         mark(node);
-      } else if (!allowedSpecifier(src.value)) {
+      } else if (!allowedSpecifier(src.value, options)) {
         bad.push(String(src.value));
         mark(node);
       }
     },
   });
   if (bad.length) {
+    const appHint = options?.allowAppKit ? `, ${APP_KIT_MODULE_SPECIFIER}, @xterm/xterm` : "";
+    const relHint = options?.allowRelativeSpecifiers ? " or relative files in the app bundle" : "";
+    const cdnHint =
+      options?.allowEsmSh === false
+        ? `External CDN imports (https://esm.sh/) are disabled in Personal Apps; use built-in libraries or local app modules.`
+        : `For other packages use dynamic import("https://esm.sh/pkg@version") with a fallback.`;
     return {
       loc: firstLoc,
       error:
         `unsupported import${bad.length > 1 ? "s" : ""}: ${bad.map((s) => JSON.stringify(s)).join(", ")} — ` +
-        `built-in static imports are: react, react-dom/client, indirect/kit, three (also exports OrbitControls, RoomEnvironment, RoundedBoxGeometry), ` +
+        `built-in static imports are: react, react-dom/client, indirect/kit${appHint}, three (also exports OrbitControls, RoomEnvironment, RoundedBoxGeometry), ` +
         `d3, gsap, chart (or chart.js/auto), leaflet, cannon-es, matter-js, mnemonist, obliterator, pandemonium, ` +
-        `graphology (also exports graphology-library namespaces), graphology-library, talisman (import named exports from the root specifier, not subpaths). ` +
-        `For other packages use dynamic import("https://esm.sh/pkg@version") with a fallback.`,
+        `graphology (also exports graphology-library namespaces), graphology-library, talisman (import named exports from the root specifier, not subpaths)${relHint}. ` +
+        cdnHint,
     };
   }
   if (indirect) {
     return {
       loc: firstLoc,
-      error: `dynamic import specifier must be a literal string — widgets may only import the preloaded libs or https://esm.sh/ URLs`,
+      error:
+        options?.allowEsmSh === false
+          ? `dynamic import specifier must be a literal string — Personal Apps may only import built-in libraries or local app modules`
+          : `dynamic import specifier must be a literal string — widgets may only import the preloaded libs or https://esm.sh/ URLs`,
     };
   }
   return null;
@@ -3875,6 +4018,122 @@ function auditKitImports(
           return;
         }
         if (!KIT_EXPORT_SET.has(importedName)) {
+          failNamed(importedName, spec);
+          return;
+        }
+      }
+    },
+  });
+
+  return { error, stripRanges };
+}
+
+const APP_KIT_EXPORT_SET = new Set<string>(APP_KIT_EXPORTS);
+const APP_KIT_AVAILABLE_HINT = `available exports: ${APP_KIT_EXPORTS.join(", ")}`;
+
+/**
+ * Validate named imports/re-exports from `"indirect/app"` (Personal Apps only).
+ * Mirrors `auditKitImports`: rejects default imports and unknown runtime-used
+ * named imports while stripping unused type-only imports in place.
+ */
+function auditAppKitImports(
+  ast: Node,
+  source: string,
+  usedTopLevel: Set<string> = collectUsedTopLevelBindings(ast),
+): { error: { error: string; loc?: { line?: number; column?: number } } | null; stripRanges: Array<[number, number]> } {
+  const stripRanges: Array<[number, number]> = [];
+  let error: { error: string; loc?: { line?: number; column?: number } } | null = null;
+
+  const failDefault = (node: AnyNode) => {
+    if (error) return;
+    const line: number | undefined = node.loc?.start?.line;
+    const column: number | undefined = node.loc?.start?.column;
+    const at = typeof line === "number" ? ` (line ${line})` : "";
+    error = {
+      loc: { line, column },
+      error:
+        `unsupported default import from "${APP_KIT_MODULE_SPECIFIER}"${at} — ` +
+        `${APP_KIT_MODULE_SPECIFIER} has named exports only, e.g. \`import { AppShell, useAppQuery } from "${APP_KIT_MODULE_SPECIFIER}"\` (${APP_KIT_AVAILABLE_HINT})`,
+    };
+  };
+
+  const failNamed = (name: string, node: AnyNode) => {
+    if (error) return;
+    const line: number | undefined = node.loc?.start?.line;
+    const column: number | undefined = node.loc?.start?.column;
+    const at = typeof line === "number" ? ` (line ${line})` : "";
+    error = {
+      loc: { line, column },
+      error: `unsupported ${APP_KIT_MODULE_SPECIFIER} import '${name}'${at} — not exported by ${APP_KIT_MODULE_SPECIFIER} (${APP_KIT_AVAILABLE_HINT})`,
+    };
+  };
+
+  walk.simple(ast, {
+    ImportDeclaration(node: AnyNode) {
+      if (error) return;
+      const specStr = String(node.source?.value ?? "");
+      if (specStr !== APP_KIT_MODULE_SPECIFIER) return;
+      const allSpecs: AnyNode[] = node.specifiers || [];
+      const defaultSpec = allSpecs.find((s) => s.type === "ImportDefaultSpecifier");
+      let unusedDefault = false;
+      if (defaultSpec) {
+        const localName: string | undefined = defaultSpec.local?.name;
+        if (localName && usedTopLevel.has(localName)) {
+          failDefault(defaultSpec);
+          return;
+        }
+        unusedDefault = true;
+      }
+      const namedSpecs = allSpecs.filter((s) => s.type === "ImportSpecifier");
+      const unusedBad: AnyNode[] = [];
+      for (const spec of namedSpecs) {
+        const importedName = moduleExportName(spec.imported);
+        if (!importedName) continue;
+        if (importedName === "default") {
+          const localName: string | undefined = spec.local?.name;
+          if (localName && usedTopLevel.has(localName)) {
+            failDefault(spec);
+            return;
+          }
+          unusedBad.push(spec);
+          continue;
+        }
+        if (APP_KIT_EXPORT_SET.has(importedName)) continue;
+        const localName: string | undefined = spec.local?.name;
+        if (localName && usedTopLevel.has(localName)) {
+          failNamed(importedName, spec);
+          return;
+        }
+        unusedBad.push(spec);
+      }
+
+      if (!unusedDefault && unusedBad.length === 0) return;
+      const removedCount = unusedBad.length + (unusedDefault ? 1 : 0);
+      if (removedCount === allSpecs.length) {
+        stripRanges.push([node.start, node.end]);
+        return;
+      }
+      if (unusedDefault && defaultSpec) {
+        const after = source.slice(defaultSpec.end);
+        const commaMatch = /^(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*,/.exec(after);
+        stripRanges.push([defaultSpec.start, commaMatch ? defaultSpec.end + commaMatch[0].length : defaultSpec.end]);
+      }
+      for (const spec of unusedBad) {
+        stripRanges.push(cutItemWithComma(spec, namedSpecs, source));
+      }
+    },
+    ExportNamedDeclaration(node: AnyNode) {
+      if (error || !node.source) return;
+      const specStr = String(node.source.value ?? "");
+      if (specStr !== APP_KIT_MODULE_SPECIFIER) return;
+      for (const spec of node.specifiers || []) {
+        const importedName = moduleExportName(spec.local);
+        if (!importedName) continue;
+        if (importedName === "default") {
+          failDefault(spec);
+          return;
+        }
+        if (!APP_KIT_EXPORT_SET.has(importedName)) {
           failNamed(importedName, spec);
           return;
         }
@@ -4721,10 +4980,10 @@ export type ModelModuleResult =
  * is the input with forbidden ranges replaced in place — line numbers and
  * upstream source maps stay valid. Fails closed on anything unparseable.
  */
-export function sanitizeModelModule(compiledCode: string): ModelModuleResult {
+export function sanitizeModelModule(compiledCode: string, options?: ModelModuleOptions): ModelModuleResult {
   const ast = parseModelModule(compiledCode);
   if (!ast) return { ok: false, error: "invalid widget code: not parseable as an ES module" };
-  const importError = auditImports(ast);
+  const importError = auditImports(ast, options);
   if (importError) return { ok: false, error: importError.error, errorLoc: importError.loc };
   try {
     const usedTopLevel = collectUsedTopLevelBindings(ast);
@@ -4736,8 +4995,14 @@ export function sanitizeModelModule(compiledCode: string): ModelModuleResult {
     if (kitAudit.error) {
       return { ok: false, error: kitAudit.error.error, errorLoc: kitAudit.error.loc };
     }
-    const verdict = audit(ast, compiledCode);
-    const silentCuts = [...reactAudit.stripRanges, ...kitAudit.stripRanges];
+    const appKitAudit = options?.allowAppKit
+      ? auditAppKitImports(ast, compiledCode, usedTopLevel)
+      : { error: null, stripRanges: [] as Array<[number, number]> };
+    if (appKitAudit.error) {
+      return { ok: false, error: appKitAudit.error.error, errorLoc: appKitAudit.error.loc };
+    }
+    const verdict = audit(ast, compiledCode, options);
+    const silentCuts = [...reactAudit.stripRanges, ...kitAudit.stripRanges, ...appKitAudit.stripRanges];
     if (silentCuts.length > 0) verdict.silentCuts = silentCuts;
     const { code, map } = sanitizeCode(compiledCode, verdict);
     return { ok: true, code, map, stripped: verdict.stripped };
@@ -4816,8 +5081,8 @@ function sanitizeCode(code: string, verdict: Verdict): { code: string; map: obje
  * reporting), or a compile error the model can act on. This is the entry
  * point compileJsxModule uses.
  */
-export function enforceModelModule(compiledCode: string): ModelModuleResult {
-  return sanitizeModelModule(compiledCode);
+export function enforceModelModule(compiledCode: string, options?: ModelModuleOptions): ModelModuleResult {
+  return sanitizeModelModule(compiledCode, options);
 }
 
 /**

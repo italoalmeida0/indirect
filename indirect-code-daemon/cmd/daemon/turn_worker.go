@@ -83,8 +83,9 @@ type workerSnapshot struct {
 	// discard&resend/fork&resend). The worker runs Continue — no duplicate
 	// user row, and the row survives even if this turn never starts.
 	seeded bool
-	// Multi-agent / subagent / swarm metadata copied from SessionRecord at turn start.
+	// Multi-agent / subagent / swarm / app_builder metadata copied from SessionRecord at turn start.
 	sessionKind     string
+	appID           string
 	parentSessionID string
 	rootSessionID   string
 	swarmID         string
@@ -137,6 +138,7 @@ type workerEnv struct {
 	swarms    *swarmSupervisor
 	plugins   *pluginsActor
 	mcpSup    *mcpSupervisor
+	appsSup   *appsSupervisor
 	pdfIngest *pdfIngestService
 	secrets   *secretsStore
 	rootDir   string
@@ -171,6 +173,7 @@ func snapshotTurn(act *sessionActor, gen int, prompt string, meta map[string]str
 		compact:         meta["operation"] == "compact",
 		lastDate:        act.rec.LastDate, lastMode: act.rec.LastMode, lastModel: act.rec.LastModel,
 		sessionKind:     act.rec.SessionKind,
+		appID:           act.rec.AppID,
 		parentSessionID: act.rec.ParentSessionID,
 		rootSessionID:   act.rec.RootSessionID,
 		swarmID:         act.rec.SwarmID,
@@ -212,7 +215,7 @@ func snapshotTurn(act *sessionActor, gen int, prompt string, meta map[string]str
 	cfgRef, store := act.cfgRef(), act.store
 	env := workerEnv{
 		cfg: cfgRef, store: store, emit: emitFn, inbox: inbox,
-		actorID: act.id, bg: act.bg, subagents: act.subagents, swarms: act.swarms, plugins: act.plugins, mcpSup: act.mcpSup, pdfIngest: act.pdfIngest, secrets: act.secrets,
+		actorID: act.id, bg: act.bg, subagents: act.subagents, swarms: act.swarms, plugins: act.plugins, mcpSup: act.mcpSup, appsSup: act.appsSup, pdfIngest: act.pdfIngest, secrets: act.secrets,
 		rootDir:  rootDir,
 		done:     done,
 		hostID:   func() string { return cfgRef.load().HostID },
@@ -663,8 +666,19 @@ func (w *turnBridge) run() error {
 	swarmWaitTool := &tools.SwarmWaitTool{Host: w.env.swarms, SessionID: w.env.actorID, LeaseEpoch: w.snap.swarmLeaseEpoch}
 	swarmPlanTool := &tools.SwarmPlanTool{Host: w.env.swarms, SessionID: w.env.actorID}
 	allTools := append(append(append(append(baseTools, questionTool), todoTool, finishTool, checkpointTool, messageUserTool), bgCancelTool, bgAwaitTool, bgCheckTool), widgetSetTool, widgetListTool, widgetLintTool, widgetReadTool, widgetEditTool, useSkillTool, sessionHistoryTool, exploreTool, inspectImagesTool, invokeSubagentTool, sendMessageTool, awaitSubagentsTool, manageSubagentsTool, swarmTool, postMessageTool, readBoardTool, swarmWaitTool, swarmPlanTool)
-	if !isChildSessionKind(w.snap.sessionKind) {
+	if !isChildSessionKind(w.snap.sessionKind) && !isAppBuilderSession(w.snap.sessionKind) {
 		allTools = append(allTools, &tools.GoalTool{Host: w})
+	}
+	if isAppBuilderSession(w.snap.sessionKind) && strings.TrimSpace(w.snap.appID) != "" {
+		appBridge := newAppToolBridge(w)
+		allTools = append(allTools,
+			tools.NewAppStageTool(appBridge),
+			tools.NewAppManifestSetTool(appBridge),
+			tools.NewAppBackendTestTool(appBridge),
+			tools.NewAppFrontendLintTool(appBridge),
+			tools.NewAppDeployTool(appBridge),
+			tools.NewAppServerLogsTool(appBridge),
+		)
 	}
 	w.reg = core.NewRegistry(allTools...)
 
@@ -990,7 +1004,7 @@ func (w *turnBridge) extendProviderWaitThrottled() {
 func (w *turnBridge) recordView() *SessionRecord {
 	return &SessionRecord{
 		ID: w.env.actorID, CWD: w.snap.cwd, Title: "", Model: w.modelToUse, Status: "running",
-		SessionKind: w.snap.sessionKind, Skills: cloneSkillsMap(w.snap.skills),
+		SessionKind: w.snap.sessionKind, AppID: w.snap.appID, Skills: cloneSkillsMap(w.snap.skills),
 		Messages: w.snap.messages, Attachments: w.snap.attachments, Options: w.snap.options,
 		Usage: w.snap.usage, Context: w.snap.context,
 		HotBaseTurn: w.snap.hotBaseTurn, HotBaseMsgIdx: w.snap.hotBaseMsgIdx,
@@ -1368,6 +1382,15 @@ func (w *turnBridge) buildSystemPromptPartsWithRules(cfg DaemonConfig, opts Sess
 	grants := append([]tools.PermissionRule(nil), w.sessionGrants...)
 	w.grantsMu.RUnlock()
 	parts, snap, ruleRes := BuildSystemPromptPartsWithRules(cfg, w.sessionCWD, opts, brainDir, swarmScratchDir, w.env.rootDir, w.env.plugins, w.mcpPromptSection, grants...)
+	if isAppBuilderSession(w.snap.sessionKind) && strings.TrimSpace(w.snap.appID) != "" && w.env.appsSup != nil {
+		liveStatus, liveErr, _ := w.env.appsSup.RuntimeSnapshot(w.snap.appID)
+		if appCtx := buildAppBuilderContext(w.env.appsSup.store, w.snap.appID, liveStatus, liveErr); appCtx != "" {
+			parts.Dynamic += appCtx
+			snap.Sections = append(snap.Sections, SystemDynamicSection{Key: "app_builder_context", Content: appCtx})
+			snap.Fingerprint = fingerprintDynamicSections(snap.Sections)
+			parts.DynamicFingerprint = snap.Fingerprint
+		}
+	}
 	if w.snap.sessionKind != SessionKindSwarmWorker {
 		return parts, snap, ruleRes
 	}
@@ -1478,7 +1501,7 @@ func (w *turnBridge) syncLiveAccessFromOutcome(out approvalOutcome) {
 	}
 	if out.accessMode != "" {
 		w.sandbox.SetInteractivePolicy(out.accessMode, out.effectiveRules)
-		if w.sandbox.ProjectReadOnly() {
+		if w.sandbox.ProjectReadOnly() || isAppBuilderSession(w.snap.sessionKind) {
 			w.sandbox.Lock()
 		}
 	} else {
@@ -1504,7 +1527,7 @@ func (w *turnBridge) applySandboxSkillPolicy() {
 	ro := w.snap.forceReadOnly || (w.skillEff.ToolDecision("write") == skills.PolicyDeny && w.skillEff.ToolDecision("edit") == skills.PolicyDeny)
 	w.sandbox.SetProjectReadOnly(ro)
 	w.syncSandboxInteractivePolicy()
-	if ro || effectiveSessionJailed(w.snap.options.Access, w.snap.jailed) {
+	if ro || isAppBuilderSession(w.snap.sessionKind) || effectiveSessionJailed(w.snap.options.Access, w.snap.jailed) {
 		w.sandbox.Lock()
 	} else {
 		w.sandbox.Unlock()
@@ -1843,6 +1866,9 @@ func (w *turnBridge) approveTool(call provider.ToolCallBlock) (bool, string, jso
 	// started before them; counted pre-approval (a rejected edit
 	// only loses a dedupe opportunity, never blocks real work).
 	if call.Name == "edit" || call.Name == "write" {
+		if reason := w.appBuilderMetaWriteRefusal(call); reason != "" {
+			return false, reason, nil
+		}
 		w.mutationSeq++
 	}
 	if reason := w.duplicateBgRefusal(call); reason != "" {
@@ -2892,6 +2918,7 @@ func (w *turnBridge) compactionView(state *core.CompactionState, usage provider.
 		HotBaseTurn: w.snap.hotBaseTurn, HotBaseMsgIdx: baseIdx,
 		TotalTurns: max(w.snap.totalTurns, w.snap.turnIndex), TotalMsgs: baseIdx + len(hist),
 		SessionKind:     w.snap.sessionKind,
+		AppID:           w.snap.appID,
 		ParentSessionID: w.snap.parentSessionID,
 		RootSessionID:   w.snap.rootSessionID,
 		SwarmID:         w.snap.swarmID,

@@ -23,6 +23,17 @@ import type {
   PullWireMessage,
 } from "../daemon-protocol";
 import type {
+  AppBackendMode,
+  AppBuildProgress,
+  AppBuildStageId,
+  AppCapabilities,
+  AppCategory,
+  AppFsAccessMode,
+  AppFsPathRule,
+  AppPhase,
+  AppRecord,
+  AppRuntimeStatus,
+  AppScheduleSpec,
   GoalPhase,
   GoalSummary,
   SkillFileErrorEntry,
@@ -41,7 +52,7 @@ import {
 
 export type SessionAttentionKind = "approval" | "question" | "completed" | "error" | "cancelled" | "";
 
-export type SessionKind = "main" | "subagent" | "swarm_worker" | "harness_assistant";
+export type SessionKind = "main" | "subagent" | "swarm_worker" | "harness_assistant" | "app_builder";
 
 export function isChildSessionKind(kind: unknown): boolean {
   return kind === "subagent" || kind === "swarm_worker";
@@ -84,6 +95,44 @@ export function isHarnessAssistantSession(
     const first = optSkills[0];
     const firstName = typeof first === "string" ? first : first?.name;
     if (firstName === "harness_assistant") return true;
+  }
+  return false;
+}
+
+interface AppBuilderSessionLike extends HarnessAssistantSessionLike {
+  appId?: unknown;
+  app_id?: unknown;
+}
+
+/** True when a session record or summary belongs to an App Builder session. */
+export function isAppBuilderSession(
+  s: AppBuilderSessionLike | null | undefined,
+): boolean {
+  if (!s || typeof s !== "object") return false;
+  const kind = s.kind ?? s.sessionKind ?? s.session_kind;
+  if (kind === "app_builder") return true;
+  const appId = s.appId ?? s.app_id;
+  if (typeof appId === "string" && appId.trim().length > 0) return true;
+  if (s.skills && typeof s.skills === "object") {
+    let best: { name: string; priority: number } | undefined;
+    for (const [name, st] of Object.entries(s.skills)) {
+      if (!st || typeof st !== "object" || !st.active) continue;
+      const priority = typeof st.priority === "number" ? st.priority : 0;
+      if (
+        !best ||
+        priority < best.priority ||
+        (priority === best.priority && name < best.name)
+      ) {
+        best = { name, priority };
+      }
+    }
+    if (best) return best.name === "app_builder";
+  }
+  const optSkills = s.options?.skills;
+  if (Array.isArray(optSkills) && optSkills.length > 0) {
+    const first = optSkills[0];
+    const firstName = typeof first === "string" ? first : first?.name;
+    if (firstName === "app_builder") return true;
   }
   return false;
 }
@@ -166,6 +215,8 @@ export interface RcSession {
   /** Resolved approval mode ("ask" | "yolo"): "yolo" hides the YOLO/ASK
    * selector in the UI. */
   approvalMode?: string;
+  /** Owning personal app id when this session builds/edits a personal app. */
+  appId?: string;
   /** Per-session permission grants saved with "Allow for session". */
   sessionGrants?: PermissionRule[];
 }
@@ -319,6 +370,7 @@ export interface RcHostStore {
   config: Collection<RcConfig>;
   plugins: Collection<RcPlugin>;
   mcps: Collection<RcMcpServer>;
+  apps: Collection<AppRecord>;
   /** (Re)pull everything from the daemon, if the socket is up. */
   syncAll: () => Promise<void>;
 }
@@ -416,6 +468,8 @@ interface RawSessionRow {
   swarmSummary?: unknown;
   swarm_summary?: unknown;
   goal?: unknown;
+  appId?: string;
+  app_id?: string;
 }
 
 function normalizeSessionKind(raw: unknown): SessionKind | undefined {
@@ -423,7 +477,8 @@ function normalizeSessionKind(raw: unknown): SessionKind | undefined {
     raw === "main" ||
     raw === "subagent" ||
     raw === "swarm_worker" ||
-    raw === "harness_assistant"
+    raw === "harness_assistant" ||
+    raw === "app_builder"
   ) {
     return raw;
   }
@@ -594,6 +649,7 @@ export function normalizeSession(r: RawSessionRow, hostId: string): RcSession {
       const subagentCount = normalizeSubagentCount(r.subagentCount ?? r.subagent_count);
       const swarmSummary = normalizeSwarmSummary(r.swarmSummary ?? r.swarm_summary);
       const goal = normalizeGoalSummary(r.goal);
+      const appId = nonEmptyString(r.appId ?? r.app_id);
       return {
         ...(kind ? { kind } : {}),
         ...(parentSessionId ? { parentSessionId } : {}),
@@ -610,12 +666,314 @@ export function normalizeSession(r: RawSessionRow, hostId: string): RcSession {
         ...(subagentCount ? { subagentCount } : {}),
         ...(swarmSummary ? { swarmSummary } : {}),
         ...(goal ? { goal } : {}),
+        ...(appId ? { appId } : {}),
       };
     })(),
     ...(() => {
       const rawGrants = r.sessionGrants ?? r.session_grants;
       return Array.isArray(rawGrants) ? { sessionGrants: normalizePermissionRules(rawGrants) } : {};
     })(),
+  };
+}
+
+function normalizeAppCategory(raw: unknown): AppCategory {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "games" || s === "game") return "games";
+  if (s === "dashboards" || s === "dashboard") return "dashboards";
+  if (s === "productivity") return "productivity";
+  if (s === "ai" || s === "ai-tools" || s === "ai_tools" || s === "ai tools") return "ai";
+  if (s === "utilities" || s === "utility" || s === "tools") return "utilities";
+  if (s === "media") return "media";
+  return "other";
+}
+
+function normalizeAppBackendMode(raw: unknown, hasBackend: boolean): AppBackendMode {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "always-on" || s === "always_on" || s === "background") return "always-on";
+  if (s === "on-demand" || s === "on_demand") return "on-demand";
+  if (s === "none") return "none";
+  return hasBackend ? "on-demand" : "none";
+}
+
+function normalizeAppRuntimeStatus(raw: unknown, hasBackend: boolean, phase: AppPhase): AppRuntimeStatus {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "crashed") return "error";
+  if (s === "idle") return hasBackend ? "stopped" : "ready";
+  if (
+    s === "running" ||
+    s === "starting" ||
+    s === "sleeping" ||
+    s === "stopped" ||
+    s === "error" ||
+    s === "ready"
+  ) {
+    return s;
+  }
+  if (phase !== "ready") return "stopped";
+  return hasBackend ? "stopped" : "ready";
+}
+
+function normalizeAppPhase(raw: unknown, buildHash: string): AppPhase {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "draft" || s === "building" || s === "ready") return s;
+  if (s === "error") return buildHash ? "ready" : "building";
+  return buildHash ? "ready" : "draft";
+}
+
+function normalizeAppBuildStage(raw: unknown): AppBuildStageId {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "manifest" || s === "backend" || s === "frontend" || s === "verify" || s === "ready") {
+    return s;
+  }
+  return "manifest";
+}
+
+function normalizeAppFsAccessMode(raw: unknown): AppFsAccessMode {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "full-pc" || s === "full_pc" || s === "full") return "full-pc";
+  if (s === "folders" || s === "selected" || s === "scoped") return "folders";
+  return "sandbox";
+}
+
+function normalizeAppFsPaths(raw: unknown): AppFsPathRule[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AppFsPathRule[] = [];
+  for (const item of raw) {
+    if (typeof item === "string") {
+      const p = item.trim();
+      if (p) out.push({ path: p, access: "read-write" });
+      continue;
+    }
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const p = typeof rec.path === "string" ? rec.path.trim() : "";
+    if (!p) continue;
+    const rawAccess = String(rec.access ?? rec.mode ?? "read").trim().toLowerCase();
+    const access: AppFsPathRule["access"] =
+      rawAccess === "read-write" || rawAccess === "read_write" || rawAccess === "rw" || rawAccess === "write"
+        ? "read-write"
+        : "read";
+    out.push({ path: p, access });
+  }
+  return out;
+}
+
+function normalizeStringTokens(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export function normalizeAppCapabilities(raw: unknown): AppCapabilities {
+  const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const fsObj = rec.fs && typeof rec.fs === "object" ? (rec.fs as Record<string, unknown>) : null;
+  const netObj =
+    rec.network && typeof rec.network === "object"
+      ? (rec.network as Record<string, unknown>)
+      : rec.net && typeof rec.net === "object"
+        ? (rec.net as Record<string, unknown>)
+        : null;
+  const fsMode = normalizeAppFsAccessMode(
+    rec.fsMode ?? rec.fs_mode ?? fsObj?.mode ?? fsObj?.access,
+  );
+  const fsPaths = normalizeAppFsPaths(
+    rec.fsPaths ?? rec.fs_paths ?? fsObj?.paths ?? fsObj?.rules,
+  );
+  const allowAllWebsites = Boolean(
+    rec.allowAllWebsites ??
+      rec.allow_all_websites ??
+      netObj?.allowAllHttps ??
+      netObj?.allow_all_https ??
+      netObj?.allowAll ??
+      netObj?.allow_all ??
+      netObj?.allowAllWebsites,
+  );
+  const allowedDomains = normalizeStringTokens(
+    rec.allowedDomains ??
+      rec.allowed_domains ??
+      netObj?.allowedDomains ??
+      netObj?.domains ??
+      netObj?.allowlist,
+  );
+  const allowLocalNetwork = Boolean(
+    rec.allowLocalNetwork ??
+      rec.allow_local_network ??
+      netObj?.localNetwork ??
+      netObj?.local_network ??
+      netObj?.allowLocal ??
+      netObj?.allow_local ??
+      netObj?.allowLocalNetwork ??
+      netObj?.allowPrivateLAN,
+  );
+  const ai = Boolean(rec.ai ?? rec.allowAi ?? rec.allow_ai ?? rec.llm);
+  const notifications = Boolean(rec.notifications ?? rec.notify ?? rec.push);
+  const runCommands = Boolean(
+    rec.runCommands ?? rec.run_commands ?? rec.shell ?? rec.commands ?? rec.exec,
+  );
+  const secrets = normalizeStringTokens(rec.secrets ?? rec.secretNames ?? rec.secret_names);
+  return {
+    fsMode,
+    fsPaths,
+    allowAllWebsites,
+    allowedDomains,
+    allowLocalNetwork,
+    ai,
+    notifications,
+    runCommands,
+    secrets,
+  };
+}
+
+function normalizeAppSchedules(raw: unknown): AppScheduleSpec[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AppScheduleSpec[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    const id = nonEmptyString(r.id);
+    const name = nonEmptyString(r.name ?? r.label ?? r.title ?? r.handler);
+    const cron = nonEmptyString(r.cron ?? r.expr ?? r.schedule);
+    const rawInterval = r.intervalMs ?? r.interval_ms;
+    const intervalMs =
+      typeof rawInterval === "number" && Number.isFinite(rawInterval) && rawInterval > 0
+        ? Math.floor(rawInterval)
+        : undefined;
+    const enabled = typeof r.enabled === "boolean" ? r.enabled : true;
+    const rawNext = r.nextRunAt ?? r.next_run_at;
+    const nextRunAt =
+      typeof rawNext === "number" && Number.isFinite(rawNext) && rawNext > 0
+        ? Math.floor(rawNext)
+        : undefined;
+    const rawLast = r.lastRunAt ?? r.last_run_at;
+    const lastRunAt =
+      typeof rawLast === "number" && Number.isFinite(rawLast) && rawLast > 0
+        ? Math.floor(rawLast)
+        : undefined;
+    const description = nonEmptyString(r.description);
+    if (!id && !name && !cron && !intervalMs) continue;
+    out.push({
+      ...(id ? { id } : {}),
+      ...(name ? { name } : {}),
+      ...(cron ? { cron } : {}),
+      ...(intervalMs !== undefined ? { intervalMs } : {}),
+      enabled,
+      ...(nextRunAt !== undefined ? { nextRunAt } : {}),
+      ...(lastRunAt !== undefined ? { lastRunAt } : {}),
+      ...(description ? { description } : {}),
+    });
+  }
+  return out;
+}
+
+function normalizeAppBuildProgress(raw: unknown): AppBuildProgress | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const stage = normalizeAppBuildStage(r.stage);
+  const label = nonEmptyString(r.label ?? r.message ?? r.status);
+  const rawPct = r.percent ?? r.progress;
+  const percent =
+    typeof rawPct === "number" && Number.isFinite(rawPct)
+      ? Math.max(0, Math.min(100, Math.round(rawPct)))
+      : undefined;
+  const rawUpd = r.updatedAt ?? r.updated_at;
+  const updatedAt =
+    typeof rawUpd === "number" && Number.isFinite(rawUpd) && rawUpd > 0
+      ? Math.floor(rawUpd)
+      : undefined;
+  return {
+    stage,
+    ...(label ? { label } : {}),
+    ...(percent !== undefined ? { percent } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+  };
+}
+
+/** One pulled or pushed personal app record mapped to the mirror schema. */
+export function normalizeApp(raw: any, hostId: string): AppRecord {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const manifest = r.manifest && typeof r.manifest === "object" ? r.manifest : null;
+  const backendSpec = manifest?.backend && typeof manifest.backend === "object" ? manifest.backend : null;
+  const id = String(r.id || r.appId || r.app_id || manifest?.id || "").trim();
+  const buildHash = String(r.buildHash ?? r.build_hash ?? "").trim();
+  const rawPhase = r.phase;
+  const phase = normalizeAppPhase(rawPhase, buildHash);
+  const rawBackendMode = r.backendMode ?? r.backend_mode ?? backendSpec?.mode;
+  const hasBackend = Boolean(
+    r.hasBackend ??
+      r.has_backend ??
+      (typeof rawBackendMode === "string" && rawBackendMode.trim() !== "" && rawBackendMode !== "none"),
+  );
+  const backendMode = normalizeAppBackendMode(rawBackendMode, hasBackend);
+  const rawRuntimeStatus =
+    rawPhase === "error" && !r.runtimeStatus && !r.runtime_status
+      ? "error"
+      : (r.runtimeStatus ?? r.runtime_status ?? r.status);
+  const runtimeStatus = normalizeAppRuntimeStatus(rawRuntimeStatus, hasBackend, phase);
+  const icon = nonEmptyString(r.icon ?? manifest?.icon);
+  const rawIconSvg = r.iconSvg ?? r.icon_svg ?? manifest?.iconSvg;
+  const iconSvg = typeof rawIconSvg === "string" && rawIconSvg.trim() ? rawIconSvg : undefined;
+  const accent = nonEmptyString(r.accent ?? manifest?.accent);
+  const rawVersion = r.version ?? manifest?.version;
+  const version =
+    typeof rawVersion === "number" && Number.isFinite(rawVersion) && rawVersion >= 0
+      ? Math.floor(rawVersion)
+      : typeof rawVersion === "string" && rawVersion.trim()
+        ? rawVersion.trim()
+        : undefined;
+  const hasSnapshot = Boolean(r.hasSnapshot ?? r.has_snapshot);
+  const pendingApproval = Boolean(r.pendingApproval ?? r.pending_approval);
+  const rawGrantedCaps = r.grantedCapabilities ?? r.granted_capabilities ?? r.capabilities ?? r.permissions;
+  const rawManifestCaps = manifest?.capabilities;
+  const capabilities = normalizeAppCapabilities(rawGrantedCaps ?? rawManifestCaps);
+  const rawReqCaps =
+    r.requestedCapabilities ??
+    r.requested_capabilities ??
+    (pendingApproval && rawManifestCaps ? rawManifestCaps : undefined);
+  const requestedCapabilities =
+    rawReqCaps && typeof rawReqCaps === "object" ? normalizeAppCapabilities(rawReqCaps) : undefined;
+  const buildProgress = normalizeAppBuildProgress(r.buildProgress ?? r.build_progress);
+  const lastError = nonEmptyString(r.runtimeError ?? r.runtime_error ?? r.lastError ?? r.last_error);
+  const rawMem = r.memoryMb ?? r.memory_mb ?? backendSpec?.memoryMB ?? backendSpec?.memoryMb;
+  const memoryMb =
+    typeof rawMem === "number" && Number.isFinite(rawMem) && rawMem > 0 ? Math.round(rawMem) : undefined;
+  const rawCreated = r.createdAt ?? r.created_at;
+  const rawUpdated = r.updatedAt ?? r.updated_at;
+  const rawOpened = r.lastOpenedAt ?? r.last_opened_at;
+  return {
+    id,
+    hostId,
+    name: String(r.name ?? manifest?.name ?? r.title ?? "Untitled app").trim() || "Untitled app",
+    description: String(r.description ?? manifest?.description ?? "").trim(),
+    category: normalizeAppCategory(r.category ?? manifest?.category),
+    ...(icon ? { icon } : {}),
+    ...(iconSvg ? { iconSvg } : {}),
+    ...(accent ? { accent } : {}),
+    sessionId: String(r.sessionId ?? r.session_id ?? "").trim(),
+    phase,
+    hasBackend,
+    backendMode,
+    runtimeStatus,
+    buildHash,
+    ...(version !== undefined ? { version } : {}),
+    ...(hasSnapshot ? { hasSnapshot: true } : {}),
+    ...(pendingApproval ? { pendingApproval: true } : {}),
+    ...(requestedCapabilities ? { requestedCapabilities } : {}),
+    capabilities,
+    schedules: normalizeAppSchedules(r.schedules ?? backendSpec?.schedules),
+    ...(buildProgress ? { buildProgress } : {}),
+    ...(lastError ? { lastError } : {}),
+    ...(memoryMb !== undefined ? { memoryMb } : {}),
+    createdAt: typeof rawCreated === "number" && rawCreated > 0 ? rawCreated : CORRUPT_TIMESTAMP,
+    updatedAt: typeof rawUpdated === "number" && rawUpdated > 0 ? rawUpdated : CORRUPT_TIMESTAMP,
+    ...(typeof rawOpened === "number" && rawOpened > 0 ? { lastOpenedAt: rawOpened } : {}),
   };
 }
 
@@ -1107,6 +1465,7 @@ export function createDataLayer(opts: {
     const config = mk<RcConfig>("config");
     const plugins = mk<RcPlugin>("plugins");
     const mcps = mk<RcMcpServer>("mcps");
+    const apps = mk<AppRecord>("apps");
 
     const mgr = new SyncManager<{ name: string }>({
       id: `rc-${hostId}`,
@@ -1121,10 +1480,10 @@ export function createDataLayer(opts: {
         try {
           resp = await request(hostId, { type: "pull", collection: name });
         } catch (err) {
-          // Older daemons do not recognize "plugins" or "mcps" pull collections:
+          // Older daemons do not recognize "plugins", "mcps", or "apps" pull collections:
           // degrade gracefully to empty collections without breaking syncAll().
           if (
-            (name === "plugins" || name === "mcps") &&
+            (name === "plugins" || name === "mcps" || name === "apps") &&
             err instanceof Error &&
             /unknown|unsupported|not supported|invalid collection/i.test(err.message)
           ) {
@@ -1133,7 +1492,7 @@ export function createDataLayer(opts: {
           throw err;
         }
         if (!Array.isArray(resp?.items)) {
-          if (name === "plugins" || name === "mcps") return { items: [] };
+          if (name === "plugins" || name === "mcps" || name === "apps") return { items: [] };
           throw new Error(`pull '${name}' returned no items`);
         }
         const raw = resp.items;
@@ -1148,6 +1507,9 @@ export function createDataLayer(opts: {
         }
         if (name === "mcps") {
           return { items: raw.map((m: any) => normalizeMcpServer(m, hostId)) };
+        }
+        if (name === "apps") {
+          return { items: raw.map((a: any) => normalizeApp(a, hostId)) };
         }
         const items = raw.map((c: DaemonConfigPullItem) => normalizeConfig(c, hostId));
         if (items[0]) {
@@ -1182,6 +1544,7 @@ export function createDataLayer(opts: {
     mgr.addCollection(config, { name: "config" });
     mgr.addCollection(plugins, { name: "plugins" });
     mgr.addCollection(mcps, { name: "mcps" });
+    mgr.addCollection(apps, { name: "apps" });
 
     const api: RcHostStore = {
       projects,
@@ -1189,12 +1552,13 @@ export function createDataLayer(opts: {
       config,
       plugins,
       mcps,
+      apps,
       syncAll: () => {
         if (!opts.isOpen()) return Promise.resolve();
         return mgr.syncAll();
       },
     };
-    stores.set(hostId, { api, mgr, cols: [projects, sessions, config, plugins, mcps], idbTracker });
+    stores.set(hostId, { api, mgr, cols: [projects, sessions, config, plugins, mcps, apps], idbTracker });
     return api;
   }
 

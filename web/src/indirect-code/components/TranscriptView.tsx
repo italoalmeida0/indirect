@@ -11,6 +11,7 @@ import type { TranscriptRenderCtx } from "./TranscriptBlocks";
 import { AssistantTurnContent } from "./TranscriptBlocks";
 import { HistoryView } from "./HistoryView";
 import { PluginsView } from "./plugins/PluginsView";
+import { AppsView } from "./apps/AppsView";
 import { HarnessAssistantHero } from "./HarnessAssistantHero";
 import { ApprovalCard } from "./ApprovalCard";
 import { QuestionPanel } from "./QuestionModal";
@@ -22,7 +23,7 @@ import { parseSwarmHref } from "../utils/swarmTools";
 import { Btn } from "../../ui";
 import { TurnChangesBalloon } from "./TurnChangesBalloon";
 import { blockTimestamp, blockTurnDuration, mapBalloonsToBlocks } from "../transcript";
-import { isHarnessAssistantSession } from "../store/sessions";
+import { isAppBuilderSession, isHarnessAssistantSession } from "../store/sessions";
 import type { RenderBlock } from "../types";
 
 const INLINE_USER_CODE_RE = /(?<!`)`([^`\n]+)`(?!`)/g;
@@ -148,7 +149,10 @@ function renderUserText(text: string, compact = false): JSX.Element {
   return parts;
 }
 
-export function TranscriptView() {
+export function TranscriptView(props: {
+  appFullscreen?: () => boolean;
+  onExitAppFullscreen?: () => void;
+}) {
   const t = useTranscriptCtx();
   const s = useSession();
   const h = useHost();
@@ -161,6 +165,11 @@ export function TranscriptView() {
   const swarm = useContext(SwarmCtx);
   const goal = useContext(GoalCtx);
   const relativeNow = useRelativeNow();
+  const isAppsOverlay = () =>
+    Boolean(
+      ui.appsView?.() &&
+        !(ui.appsRoute?.().appId && ui.appsRoute?.().viewMode === "session"),
+    );
   const isChildView = () => Boolean(s.isChildView?.());
   const isKilledChild = () =>
     Boolean(
@@ -186,6 +195,9 @@ export function TranscriptView() {
       !s.draftMode() &&
       !isChildView() &&
       (Boolean(s.isHarnessAssistant?.()) || isHarnessAssistantSession(s.activeSession?.())),
+  );
+  const isAppBuilder = createMemo(
+    () => !s.draftMode() && !isChildView() && isAppBuilderSession(s.activeSession?.()),
   );
   const isTalkMode = createMemo(() => {
     if (isChildView()) return false;
@@ -238,7 +250,7 @@ export function TranscriptView() {
   let stickyFrame = 0;
 
   const syncStickyPrompt = () => {
-    if (!scrollEl || ui.historyView() || ui.pluginsView?.() || s.draftMode()) {
+    if (!scrollEl || ui.historyView() || ui.pluginsView?.() || isAppsOverlay() || s.draftMode()) {
       setStuckTurnId(null);
       setStickyPushY(0);
       return;
@@ -298,7 +310,7 @@ export function TranscriptView() {
     t.editingMsgIdx();
     ui.convWidthClass();
     s.activeSessionId();
-    const hidden = ui.historyView() || ui.pluginsView?.() || s.draftMode();
+    const hidden = ui.historyView() || ui.pluginsView?.() || isAppsOverlay() || s.draftMode();
     if (hidden) {
       setStuckTurnId(null);
       setStickyPushY(0);
@@ -568,7 +580,7 @@ export function TranscriptView() {
               <UserMsgActions
                 forking={t.forking()}
                 canFork={(() => { const b = getBlock(); return (b.kind === "series" ? b.extras.at(-1) || b.msg : b.msg).srcIdx != null; })()}
-                showFork={!isChildView() && !isKilledChild()}
+                showFork={!isChildView() && !isKilledChild() && !isAppBuilder()}
                 showEdit={!isKilledChild()}
                 showCopy={textOf().trim() !== ""}
                 copied={t.copiedMsgId() === msg().id}
@@ -610,7 +622,7 @@ export function TranscriptView() {
                 now={relativeNow}
                 forking={t.forking()}
                 canFork={(() => { const b = getBlock(); return (b.kind === "series" ? b.textMsg || b.extras.at(-1) || b.msg : b.msg).srcIdx != null; })()}
-                showFork={!isChildView() && !isKilledChild()}
+                showFork={!isChildView() && !isKilledChild() && !isAppBuilder()}
                 showRegenerate={!isKilledChild()}
                 showCopy={textOf().trim() !== ""}
                 copied={t.copiedMsgId() === (() => { const b = getBlock(); return b.kind === "series" && b.textMsg ? b.textMsg.id : b.msg.id; })()}
@@ -923,6 +935,12 @@ export function TranscriptView() {
   </Match>
   <Match when={ui.pluginsView?.()}>
     <PluginsView />
+  </Match>
+  <Match when={isAppsOverlay()}>
+    <AppsView
+      fullscreen={Boolean(props.appFullscreen?.())}
+      onExitFullscreen={() => props.onExitAppFullscreen?.()}
+    />
   </Match>
 </Switch>
 </>

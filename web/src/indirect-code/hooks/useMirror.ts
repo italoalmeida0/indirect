@@ -2,7 +2,7 @@ import { createMemo, createSignal, onCleanup } from "solid-js";
 import { createDataLayer, isChildSessionKind, type RcConfig } from "../store/sessions";
 import type { DaemonCommand } from "../daemon-protocol";
 import { projectsByActivity, compareSessions } from "../paths";
-import type { McpServerSummary, PluginSummary, Project, SessionSummary } from "../types";
+import type { AppRecord, McpServerSummary, PluginSummary, Project, SessionSummary } from "../types";
 import { arePermissionRulesEqual } from "../utils/settingsValidation";
 import {
   capturePreBootCacheSnapshot,
@@ -143,6 +143,7 @@ export function areSessionsEqual(a: SessionSummary, b: SessionSummary): boolean 
     a.attentionKind === b.attentionKind &&
     a.todosOpen === b.todosOpen &&
     a.approvalMode === b.approvalMode &&
+    a.appId === b.appId &&
     areSubagentCountsEqual(a.subagentCount, b.subagentCount) &&
     areSwarmSummariesEqual(a.swarmSummary, b.swarmSummary) &&
     areGoalSummariesEqual(a.goal, b.goal) &&
@@ -285,6 +286,51 @@ export function areMcpServerListsEqual(a: McpServerSummary[], b: McpServerSummar
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
     if (!areMcpServersEqual(a[i]!, b[i]!)) return false;
+  }
+  return true;
+}
+
+function areAppsEqual(a: AppRecord, b: AppRecord): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.hostId !== b.hostId ||
+    a.name !== b.name ||
+    a.description !== b.description ||
+    a.category !== b.category ||
+    a.icon !== b.icon ||
+    a.iconSvg !== b.iconSvg ||
+    a.accent !== b.accent ||
+    a.sessionId !== b.sessionId ||
+    a.phase !== b.phase ||
+    a.hasBackend !== b.hasBackend ||
+    a.backendMode !== b.backendMode ||
+    a.runtimeStatus !== b.runtimeStatus ||
+    a.buildHash !== b.buildHash ||
+    a.version !== b.version ||
+    a.hasSnapshot !== b.hasSnapshot ||
+    a.pendingApproval !== b.pendingApproval ||
+    a.lastError !== b.lastError ||
+    a.memoryMb !== b.memoryMb ||
+    a.createdAt !== b.createdAt ||
+    a.updatedAt !== b.updatedAt ||
+    a.lastOpenedAt !== b.lastOpenedAt
+  ) {
+    return false;
+  }
+  return (
+    areJsonValuesEqual(a.capabilities, b.capabilities) &&
+    areJsonValuesEqual(a.requestedCapabilities, b.requestedCapabilities) &&
+    areJsonValuesEqual(a.schedules, b.schedules) &&
+    areJsonValuesEqual(a.buildProgress, b.buildProgress)
+  );
+}
+
+function areAppListsEqual(a: AppRecord[], b: AppRecord[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (!areAppsEqual(a[i]!, b[i]!)) return false;
   }
   return true;
 }
@@ -534,7 +580,8 @@ export function createMirror(opts: {
   const projects = createMemo<Project[]>((prev) => {
     const st = store();
     if (!st) return prev.length === 0 ? prev : [];
-    const next = projectsByActivity(st.projects.find({ hostId: opts.getHostId() }).fetch(), sessions());
+    const nonAppSessions = sessions().filter((s) => !s.appId && s.kind !== "app_builder");
+    const next = projectsByActivity(st.projects.find({ hostId: opts.getHostId() }).fetch(), nonAppSessions);
     return reuseEqualItems(prev, next, (p) => p.id, areProjectsEqual);
   }, [], { equals: areProjectListsEqual });
   const configDoc = createMemo<RcConfig | null>(() => {
@@ -562,6 +609,21 @@ export function createMirror(opts: {
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     return reuseEqualItems(prev, next, (m) => m.id, areMcpServersEqual);
   }, [], { equals: areMcpServerListsEqual });
+  const apps = createMemo<AppRecord[]>((prev) => {
+    const st = store();
+    if (!st) return prev.length === 0 ? prev : [];
+    const next = st.apps
+      .find({ hostId: opts.getHostId() })
+      .fetch()
+      .slice()
+      .sort(
+        (a, b) =>
+          (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt) ||
+          a.name.localeCompare(b.name) ||
+          a.id.localeCompare(b.id),
+      );
+    return reuseEqualItems(prev, next, (a) => a.id, areAppsEqual);
+  }, [], { equals: areAppListsEqual });
 
   function sessionsForHost(hostId: string): SessionSummary[] {
     if (!hostId) return [];
@@ -588,6 +650,7 @@ export function createMirror(opts: {
     configDoc,
     plugins,
     mcps,
+    apps,
     patchSessionTitle,
     clearSessionTitleOverride,
   };

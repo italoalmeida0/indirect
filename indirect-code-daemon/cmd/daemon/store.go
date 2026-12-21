@@ -229,6 +229,7 @@ func recordFromMeta(meta metaLine) *SessionRecord {
 		SeenSeq:              meta.SeenSeq,
 		AttentionKind:        meta.AttentionKind,
 		SessionKind:          meta.SessionKind,
+		AppID:                meta.AppID,
 		ParentSessionID:      meta.ParentSessionID,
 		RootSessionID:        meta.RootSessionID,
 		SwarmID:              meta.SwarmID,

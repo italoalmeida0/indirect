@@ -1,7 +1,8 @@
 import { createMemo, createSignal, For, Show, useContext, type JSX } from "solid-js";
 import { Icon as Iconify } from "../../components/icon";
+import { Badge } from "../../ds/components/controls";
 import { Icon, Kbd, Segmented } from "../../ui";
-import { SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from "../ctx";
+import { AppsCtx, SessionCtx, SubagentsCtx, SwarmCtx, UICtx } from "../ctx";
 import { hasSessionActiveChildren } from "../utils/activeChildren";
 import { timeAgo } from "../utils/format";
 import { sessionTimeLabel } from "../paths";
@@ -86,6 +87,7 @@ export interface HistoryViewProps {
 
 export function HistoryView(props: HistoryViewProps) {
   const ui = useContext(UICtx);
+  const appsCtx = useContext(AppsCtx);
   const sessionCtx = useContext(SessionCtx);
   const swarmCtx = useContext(SwarmCtx);
   const subagentsCtx = useContext(SubagentsCtx);
@@ -132,6 +134,24 @@ export function HistoryView(props: HistoryViewProps) {
   });
 
   const sessionMap = createMemo(() => new Map(props.sessions().map((s) => [s.id, s])));
+
+  const openAppSessionIfNeeded = (sessionId: string) => {
+    const sess = sessionMap().get(sessionId);
+    if (sess?.appId && ui?.openAppsView) {
+      ui.openAppsView({
+        appId: sess.appId,
+        viewMode: "session",
+        inspectorOpen: false,
+        inspectorTab: "status",
+        draftNew: false,
+      });
+    }
+  };
+
+  const appNameFor = (s?: SessionSummary): string => {
+    if (!s?.appId) return "";
+    return appsCtx?.appById(s.appId)?.name || s.title || "App";
+  };
 
   const filteredSearchResults = createMemo(() => {
     const raw = props.searchResults();
@@ -317,6 +337,7 @@ export function HistoryView(props: HistoryViewProps) {
                             props.setHistoryView(false);
                             props.setSearchResults([]);
                             props.selectSession(r.sessionId, r.messageIdx);
+                            openAppSessionIfNeeded(r.sessionId);
                           }}
                           class="w-full px-3.5 py-2.5 text-left hover:bg-surface-subtle transition-colors cursor-pointer group"
                         >
@@ -324,7 +345,7 @@ export function HistoryView(props: HistoryViewProps) {
                             <div class="flex items-center gap-2 min-w-0">
                               <span class="inline-flex h-4 w-4 shrink-0 items-center justify-center">
                                 <Iconify
-                                  icon="iconoven:message-text"
+                                  icon={hitSession()?.appId ? "iconoven:grid" : "iconoven:message-text"}
                                   size={13}
                                   class="text-fg-muted group-hover:text-accent transition-colors"
                                 />
@@ -334,8 +355,18 @@ export function HistoryView(props: HistoryViewProps) {
                                   unread() ? "font-medium text-fg" : "text-fg-secondary"
                                 } group-hover:text-fg transition-colors`}
                               >
-                                {highlightMatch(r.title, props.sessionFilter())}
+                                <Show
+                                  when={hitSession()?.appId}
+                                  fallback={highlightMatch(r.title, props.sessionFilter())}
+                                >
+                                  {highlightMatch(appNameFor(hitSession()), props.sessionFilter())}
+                                </Show>
                               </span>
+                              <Show when={hitSession()?.appId}>
+                                <Badge size="sm" tone="accent" class="shrink-0">
+                                  App
+                                </Badge>
+                              </Show>
                             </div>
                             <div class="flex items-center gap-2 shrink-0">
                               <Show
@@ -397,7 +428,9 @@ export function HistoryView(props: HistoryViewProps) {
                           data-history-session-id={s.id}
                           onClick={() => {
                             props.setHistoryView(false);
+                            props.setSearchResults([]);
                             props.selectSession(s.id);
+                            openAppSessionIfNeeded(s.id);
                           }}
                           class="w-full px-3.5 py-2.5 text-left hover:bg-surface-subtle transition-colors group cursor-pointer"
                         >
@@ -408,7 +441,7 @@ export function HistoryView(props: HistoryViewProps) {
                                   when={s.pinned}
                                   fallback={
                                     <Iconify
-                                      icon="iconoven:message-text"
+                                      icon={s.appId ? "iconoven:grid" : "iconoven:message-text"}
                                       size={13}
                                       class="text-fg-muted group-hover:text-fg-secondary transition-colors"
                                     />
@@ -422,8 +455,18 @@ export function HistoryView(props: HistoryViewProps) {
                                   unread() ? "font-medium text-fg" : "text-fg-secondary group-hover:text-fg"
                                 } transition-colors`}
                               >
-                                {highlightMatch(s.title, props.sessionFilter())}
+                                <Show
+                                  when={s.appId}
+                                  fallback={highlightMatch(s.title, props.sessionFilter())}
+                                >
+                                  {highlightMatch(appNameFor(s), props.sessionFilter())}
+                                </Show>
                               </span>
+                              <Show when={s.appId}>
+                                <Badge size="sm" tone="accent" class="shrink-0">
+                                  App
+                                </Badge>
+                              </Show>
                             </div>
                             <div class="flex items-center gap-2 shrink-0">
                               <Show
@@ -445,33 +488,43 @@ export function HistoryView(props: HistoryViewProps) {
                             </div>
                           </div>
                           <Show
-                            when={isTalk(s)}
+                            when={s.appId}
                             fallback={
-                              <Show when={s.cwd}>
-                                <div class="mt-1 pl-6 min-w-0">
-                                  <span
-                                    class={`inline-flex max-w-full min-w-0 items-center gap-1.5 text-2xs ${
-                                      folderMatched()
-                                        ? "rounded-md border border-accent/30 bg-accent-subtle px-1.5 py-0.5 text-fg"
-                                        : "text-fg-muted"
-                                    }`}
-                                  >
-                                    <Iconify
-                                      icon="iconoven:folder"
-                                      size={11}
-                                      class={`shrink-0 ${folderMatched() ? "text-accent" : ""}`}
-                                    />
-                                    <span class="truncate font-mono">
-                                      {highlightMatch(s.cwd, props.sessionFilter())}
-                                    </span>
-                                  </span>
+                              <Show
+                                when={isTalk(s)}
+                                fallback={
+                                  <Show when={s.cwd}>
+                                    <div class="mt-1 pl-6 min-w-0">
+                                      <span
+                                        class={`inline-flex max-w-full min-w-0 items-center gap-1.5 text-2xs ${
+                                          folderMatched()
+                                            ? "rounded-md border border-accent/30 bg-accent-subtle px-1.5 py-0.5 text-fg"
+                                            : "text-fg-muted"
+                                        }`}
+                                      >
+                                        <Iconify
+                                          icon="iconoven:folder"
+                                          size={11}
+                                          class={`shrink-0 ${folderMatched() ? "text-accent" : ""}`}
+                                        />
+                                        <span class="truncate font-mono">
+                                          {highlightMatch(s.cwd, props.sessionFilter())}
+                                        </span>
+                                      </span>
+                                    </div>
+                                  </Show>
+                                }
+                              >
+                                <div class="mt-1 flex items-center gap-1.5 pl-6 text-2xs text-fg-muted">
+                                  <Iconify icon="iconoven:messages" size={11} class="shrink-0" />
+                                  <span>Talk</span>
                                 </div>
                               </Show>
                             }
                           >
                             <div class="mt-1 flex items-center gap-1.5 pl-6 text-2xs text-fg-muted">
-                              <Iconify icon="iconoven:messages" size={11} class="shrink-0" />
-                              <span>Talk</span>
+                              <Iconify icon="iconoven:grid" size={11} class="shrink-0" />
+                              <span class="truncate">{appNameFor(s)}</span>
                             </div>
                           </Show>
                         </button>

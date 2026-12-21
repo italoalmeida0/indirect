@@ -275,14 +275,22 @@ export function preserveTransientToolPreviews(prev: ChatMessage[], next: ChatMes
   return mutated ? mapped : next;
 }
 
-/** Accumulates usage (cumulative wins) without losing previous buckets. */
+/** Accumulates usage (cumulative wins) without losing previous buckets.
+ * Pass `reset = true` to clear a session's cached usage (e.g. after clear). */
 export function mergeUsage(
   prev: Record<string, SessionUsage>,
   sessionId: string,
   u: any,
   cum: any,
+  reset = false,
 ): Record<string, SessionUsage> {
   if (!sessionId) return prev;
+  if (reset) {
+    if (!(sessionId in prev)) return prev;
+    const next = { ...prev };
+    delete next[sessionId];
+    return next;
+  }
   const src = cum || u || {};
   return {
     ...prev,

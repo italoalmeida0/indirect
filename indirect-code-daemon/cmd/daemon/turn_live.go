@@ -421,9 +421,12 @@ func sessionPayloadMeta(rec *SessionRecord) map[string]any {
 		"seenSeq":       rec.SeenSeq,
 		"attentionKind": rec.AttentionKind,
 	}
-	if isChildSession(rec) || isHarnessAssistantRecord(rec) {
+	if isChildSession(rec) || isHarnessAssistantRecord(rec) || isAppBuilderRecord(rec) {
 		out["kind"] = rec.SessionKind
 		out["sessionKind"] = rec.SessionKind
+	}
+	if rec.AppID != "" {
+		out["appId"] = rec.AppID
 	}
 	if rec.ParentSessionID != "" {
 		out["parentSessionId"] = rec.ParentSessionID
@@ -494,7 +497,7 @@ func sessionGrantsPayload(in []tools.PermissionRule) []tools.PermissionRule {
 // user's ask rules), so the YOLO/ASK selector is hidden. "ask" (default,
 // including no skills) shows the selector.
 func skillsApprovalMode(rec *SessionRecord) string {
-	if isChildSession(rec) {
+	if isChildSession(rec) || isHarnessAssistantRecord(rec) || isAppBuilderRecord(rec) {
 		eff, err := skillRegistry().resolveSessionWithOpts(rec.Skills, rec.Options.Mode, skills.ResolveOptions{AllowInternalNever: true})
 		if err == nil && eff.AskAutoApprove {
 			return "yolo"

@@ -45,9 +45,8 @@ export function createProjects(opts: {
   const newestSessionProjectId = createMemo(() => {
     let best: SessionSummary | null = null;
     for (const s of opts.sessions()) {
-      // Talk sessions live in Home by construction; they must not pull
-      // the default project for the next agentic conversation.
-      if (isTalkSession(s)) continue;
+      // Talk and personal app sessions live outside regular project lists.
+      if (isTalkSession(s) || isAppSession(s)) continue;
       if (!best || compareSessions(s, best) < 0) best = s;
     }
     if (!best) return "";
@@ -328,17 +327,26 @@ export function createProjects(opts: {
   function sessionsOfProject(projectId: string) {
     return opts.sessions().filter((s) => projectForDirectory(s.cwd, opts.projects())?.id === projectId);
   }
+  function isAppSession(s: SessionSummary) {
+    return Boolean(s.appId) || s.kind === "app_builder";
+  }
   // Talk conversations live in their own sidebar view (they sit in the
   // Home project on disk, but are not project work): the Projects lists
   // exclude them, the Talk view lists exactly them, flat by recency.
   function isTalkSession(s: SessionSummary) {
-    return (s.options?.mode || "").toLowerCase() === "talk";
+    return !isAppSession(s) && (s.options?.mode || "").toLowerCase() === "talk";
   }
   function projectSessions(projectId: string) {
-    return sortedSessions(sessionsOfProject(projectId).filter((s) => !isTalkSession(s)));
+    return sortedSessions(
+      sessionsOfProject(projectId).filter((s) => !isTalkSession(s) && !isAppSession(s)),
+    );
   }
   function looseSessions() {
-    return sortedSessions(opts.sessions().filter((s) => !isTalkSession(s) && !projectForDirectory(s.cwd, opts.projects())));
+    return sortedSessions(
+      opts
+        .sessions()
+        .filter((s) => !isTalkSession(s) && !isAppSession(s) && !projectForDirectory(s.cwd, opts.projects())),
+    );
   }
   function talkSessions() {
     return sortedSessions(opts.sessions().filter(isTalkSession));
@@ -479,7 +487,7 @@ export function createProjects(opts: {
   function scopedSessions() {
     return sidebarView() === "talk"
       ? talkSessions()
-      : opts.sessions().filter((s) => !isTalkSession(s));
+      : opts.sessions().filter((s) => !isTalkSession(s) && !isAppSession(s));
   }
   function selectAllSessions() {
     const scoped = scopedSessions();

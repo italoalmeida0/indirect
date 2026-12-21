@@ -114,6 +114,12 @@ const TOOL_DISPLAY_NAMES: Record<string, string> = {
   list_resources: "MCP resources",
   read_resource: "MCP resource",
   mcp_tool_schema: "MCP schema",
+  app_stage: "Update app progress",
+  app_manifest_set: "Configure app",
+  app_backend_test: "Test app logic",
+  app_frontend_lint: "Check app interface",
+  app_deploy: "Launch app",
+  app_server_logs: "Read app logs",
 };
 
 const SHOWN_ARG_KEYS: Record<string, Set<string>> = {

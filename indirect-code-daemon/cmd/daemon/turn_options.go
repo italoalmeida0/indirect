@@ -745,6 +745,7 @@ var modeExclusive = map[string][]string{
 		"read", "inspect_images", "write", "edit", "bash", "run_code", "glob", "search", "inspect", "explore",
 		"invoke_subagent", "send_message", "await_subagents", "manage_subagents",
 		"swarm", "post_message", "read_board", "swarm_wait", "swarm_plan",
+		"app_stage", "app_manifest_set", "app_backend_test", "app_frontend_lint", "app_deploy", "app_server_logs",
 		"checkpoint", messageUserToolName, "bg_await", "bg_check", "bg_cancel", completionToolName,
 	},
 	"talk": {},

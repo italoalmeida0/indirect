@@ -248,7 +248,7 @@ func firstUserText(rec *SessionRecord) string {
 }
 
 func needsAutoTitle(rec *SessionRecord) bool {
-	if rec == nil {
+	if rec == nil || isAppBuilderRecord(rec) {
 		return false
 	}
 	if rec.TitleSource != "" {

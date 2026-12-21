@@ -879,6 +879,31 @@ func (en *rtEntry) handleHostCall(op string, argsStr string, inBin []byte) (outJ
 		}
 		return "", nil, false, "", nil
 
+	// Extra host call bridge (scoped exclusively to opts.ExtraHostCall, never internal ops)
+	case "extra.call":
+		if en.extraHostCall == nil {
+			return "", nil, false, "ERR_UNKNOWN_OP", fmt.Errorf("unknown host operation %q", op)
+		}
+		var req struct {
+			Op   string `json:"op"`
+			Args string `json:"args"`
+		}
+		if err := json.Unmarshal([]byte(argsStr), &req); err != nil {
+			return "", nil, false, "EINVAL", err
+		}
+		emitAsync := func(id int32, jsonStr string, bin []byte) {
+			en.pushEvent(rtAsyncEvent{
+				id:   id,
+				kind: rtEventAsyncOp,
+				json: jsonStr,
+				bin:  bin,
+			})
+		}
+		return en.extraHostCall(en.ctx, req.Op, req.Args, inBin, emitAsync)
+
+	case "extra.callAsync":
+		return en.opExtraCallAsync(argsStr, inBin)
+
 	default:
 		return "", nil, false, "ERR_UNKNOWN_OP", fmt.Errorf("unknown host operation %q", op)
 	}
@@ -899,26 +924,36 @@ func (en *rtEntry) opRuntimeInit() (string, []byte, bool, string, error) {
 	if tmpDir == "" {
 		tmpDir = os.TempDir()
 	}
+	var extraModuleNames []string
+	if len(en.extraModules) > 0 {
+		extraModuleNames = make([]string, 0, len(en.extraModules))
+		for k := range en.extraModules {
+			extraModuleNames = append(extraModuleNames, k)
+		}
+		sort.Strings(extraModuleNames)
+	}
 	osMetrics := collectOSMetrics()
 	initData := map[string]any{
-		"argv":        en.argv,
-		"execPath":    en.execPath,
-		"cwd":         en.cwd,
-		"env":         en.env,
-		"platform":    mapOSPlatform(),
-		"arch":        mapOSArch(),
-		"pid":         os.Getpid(),
-		"ppid":        os.Getppid(),
-		"homedir":     home,
-		"tmpdir":      tmpDir,
-		"hostname":    host,
-		"cpus":        numCPU,
-		"osMetrics":   osMetrics,
-		"entryFile":   en.entryFile,
-		"entryDir":    en.entryDir,
-		"isEvalEntry": en.isEvalEntry,
-		"sep":         string(os.PathSeparator),
-		"delimiter":   string(os.PathListSeparator),
+		"argv":             en.argv,
+		"execPath":         en.execPath,
+		"cwd":              en.cwd,
+		"env":              en.env,
+		"platform":         mapOSPlatform(),
+		"arch":             mapOSArch(),
+		"pid":              os.Getpid(),
+		"ppid":             os.Getppid(),
+		"homedir":          home,
+		"tmpdir":           tmpDir,
+		"hostname":         host,
+		"cpus":             numCPU,
+		"osMetrics":        osMetrics,
+		"entryFile":        en.entryFile,
+		"entryDir":         en.entryDir,
+		"isEvalEntry":      en.isEvalEntry,
+		"sep":              string(os.PathSeparator),
+		"delimiter":        string(os.PathListSeparator),
+		"hasExtraHostCall": en.extraHostCall != nil,
+		"extraModules":     extraModuleNames,
 	}
 	b, err := json.Marshal(initData)
 	return string(b), nil, false, "", err
@@ -1697,6 +1732,9 @@ func pumpWorkerFrames(en *rtEntry, id int32, conn net.Conn, credits chan struct{
 }
 
 func (en *rtEntry) opWorkerListen(argsStr string) (string, []byte, bool, string, error) {
+	if err := en.checkNetListen("127.0.0.1:0"); err != nil {
+		return "", nil, false, "EACCES", err
+	}
 	id64, err := strconv.ParseInt(strings.TrimSpace(argsStr), 10, 32)
 	if err != nil {
 		return "", nil, false, "EINVAL", err
@@ -2300,6 +2338,14 @@ func (en *rtEntry) opModuleResolve(argsStr string) (string, []byte, bool, string
 	if err := json.Unmarshal([]byte(argsStr), &req); err != nil {
 		return "", nil, false, "EINVAL", err
 	}
+	if len(en.extraModules) > 0 {
+		if _, ok := en.extraModules[req.ID]; ok {
+			if !req.IsESM {
+				return "", nil, false, "ERR_REQUIRE_ESM", fmt.Errorf("ERR_REQUIRE_ESM: module %q is ESM-only; use import instead of require()", req.ID)
+			}
+			return req.ID, nil, false, "", nil
+		}
+	}
 	if canon, ok := canonicalBuiltinName(req.ID); ok {
 		return "node:" + canon, nil, false, "", nil
 	}
@@ -2444,7 +2490,7 @@ func (en *rtEntry) checkSubtreeWritable(p string) error {
 	roRoots := en.readOnlyRoots
 	wScopes := en.fsWriteRoots
 	en.mu.Unlock()
-	if len(roRoots) == 0 && len(wScopes) == 0 && len(en.jailRoots) == 0 {
+	if len(roRoots) == 0 && len(wScopes) == 0 && len(en.jailRoots) == 0 && en.checkAccess == nil {
 		return nil
 	}
 	target, err := canonicalOrParentPath(p)
@@ -10000,7 +10046,81 @@ type rtAsyncCallResp struct {
 	ErrMsg  string `json:"errMsg,omitempty"`
 }
 
+// asyncCallAllowedOps is the explicit allowlist of host operations permitted
+// through generic "async.call". Internal/privileged ops (worker.listen,
+// worker.spawn, vm.setDeadline, runtime.init, extra.call, extra.callAsync,
+// async.call, cp.*, net.*, http.*, process.*) are unconditionally rejected.
+var asyncCallAllowedOps = map[string]bool{
+	"fs.read":       true,
+	"fs.readFile":   true,
+	"fs.writeFile":  true,
+	"fs.appendFile": true,
+	"fs.stat":       true,
+	"fs.lstat":      true,
+	"fs.readdir":    true,
+	"fs.mkdir":      true,
+	"fs.rm":         true,
+	"fs.rmdir":      true,
+	"fs.unlink":     true,
+	"fs.rename":     true,
+	"fs.copyFile":   true,
+	"fs.cp":         true,
+	"fs.realpath":   true,
+	"fs.chmod":      true,
+	"fs.chown":      true,
+	"fs.lchown":     true,
+	"fs.utimes":     true,
+	"fs.access":     true,
+	"fs.mkdtemp":    true,
+	"fs.truncate":   true,
+	"fs.readlink":   true,
+	"fs.symlink":    true,
+	"fs.link":       true,
+	"dns.lookup":    true,
+	"dns.resolve":   true,
+}
+
 func (en *rtEntry) opAsyncCall(argsStr string, inBin []byte) (string, []byte, bool, string, error) {
+	var req rtAsyncCallReq
+	if err := json.Unmarshal([]byte(argsStr), &req); err != nil {
+		return "", nil, false, "EINVAL", err
+	}
+	if !asyncCallAllowedOps[req.Op] {
+		return "", nil, false, "EACCES", fmt.Errorf("EACCES: host op %q is not permitted via async.call", req.Op)
+	}
+	var binCopy []byte
+	if len(inBin) > 0 {
+		binCopy = make([]byte, len(inBin))
+		copy(binCopy, inBin)
+	}
+	go func() {
+		outStr, outBin, isBin, errCode, err := en.handleHostCall(req.Op, req.Args, binCopy)
+		var resp rtAsyncCallResp
+		if err != nil {
+			if errCode == "" {
+				errCode = "Error"
+			}
+			resp.ErrCode = errCode
+			resp.ErrMsg = err.Error()
+		} else {
+			resp.Str = outStr
+			resp.IsBin = isBin
+		}
+		b, _ := json.Marshal(resp)
+		en.pushEvent(rtAsyncEvent{
+			id:   req.ID,
+			kind: rtEventAsyncOp,
+			json: string(b),
+			bin:  outBin,
+		})
+	}()
+	return "", nil, false, "", nil
+}
+
+func (en *rtEntry) opExtraCallAsync(argsStr string, inBin []byte) (string, []byte, bool, string, error) {
+	if en.extraHostCall == nil {
+		return "", nil, false, "ERR_UNKNOWN_OP", fmt.Errorf("unknown host operation %q", "extra.callAsync")
+	}
 	var req rtAsyncCallReq
 	if err := json.Unmarshal([]byte(argsStr), &req); err != nil {
 		return "", nil, false, "EINVAL", err
@@ -10010,8 +10130,16 @@ func (en *rtEntry) opAsyncCall(argsStr string, inBin []byte) (string, []byte, bo
 		binCopy = make([]byte, len(inBin))
 		copy(binCopy, inBin)
 	}
+	emitAsync := func(id int32, jsonStr string, bin []byte) {
+		en.pushEvent(rtAsyncEvent{
+			id:   id,
+			kind: rtEventAsyncOp,
+			json: jsonStr,
+			bin:  bin,
+		})
+	}
 	go func() {
-		outStr, outBin, isBin, errCode, err := en.handleHostCall(req.Op, req.Args, binCopy)
+		outStr, outBin, isBin, errCode, err := en.extraHostCall(en.ctx, req.Op, req.Args, binCopy, emitAsync)
 		var resp rtAsyncCallResp
 		if err != nil {
 			if errCode == "" {

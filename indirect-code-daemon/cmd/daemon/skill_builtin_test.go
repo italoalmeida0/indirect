@@ -20,8 +20,8 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 32 {
-		t.Fatalf("embedded builtin files = %d, want 32", len(entries))
+	if len(entries) != 33 {
+		t.Fatalf("embedded builtin files = %d, want 33", len(entries))
 	}
 	for _, e := range entries {
 		if !strings.HasSuffix(e.Name(), ".js") {
@@ -33,12 +33,12 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	if len(errs) > 0 {
 		t.Fatalf("builtin parse errors: %v", errs)
 	}
-	if len(list) != 32 {
-		t.Fatalf("parsed builtins = %d, want 32: %v", len(list), list)
+	if len(list) != 33 {
+		t.Fatalf("parsed builtins = %d, want 33: %v", len(list), list)
 	}
 	for _, name := range []string{
 		"agentic_base", "talk_base", "talk", "build", "plan", "learning", "swarm",
-		"harness_assistant",
+		"harness_assistant", "app_builder",
 		"mnemonist", "graphology", "talisman", "obliterator", "pandemonium",
 		"generative_ui", "generative_ui_agentic", "generative_ui_talk",
 		"genui_games", "genui_visualizers", "genui_dashboards", "genui_engineering",
@@ -96,6 +96,10 @@ func TestBuiltinSkillsParseFromBinary(t *testing.T) {
 	harnessAssist := list["harness_assistant"]
 	if harnessAssist.Base || harnessAssist.Order != 90 || harnessAssist.Icon != "iconoven:wrench" || harnessAssist.DisplayName != "Harness Assistant" || harnessAssist.Usable != "never" || harnessAssist.Mode != "agentic" || !strings.Contains(harnessAssist.Body, "INDIRECT_BIN") {
 		t.Fatalf("harness_assistant builtin metadata drifted: %+v", harnessAssist)
+	}
+	appBuilder := list["app_builder"]
+	if appBuilder.Base || appBuilder.Order != 95 || appBuilder.Icon != "iconoven:layers" || appBuilder.DisplayName != "App Builder" || appBuilder.Usable != "never" || appBuilder.Mode != "agentic" || appBuilder.Permissions["app_deploy"].Policy != skills.PolicyYolo || appBuilder.Permissions["bash"].Policy != skills.PolicyDeny {
+		t.Fatalf("app_builder builtin metadata drifted: %+v", appBuilder)
 	}
 	gen := list["generative_ui"]
 	if gen.Usable != "never" || gen.Permissions["widget_set"].Policy != skills.PolicyYolo || !strings.HasPrefix(gen.Body, "# Interactive widgets (generative_ui)") || !containsStr(gen.Provides, "generative_ui") {

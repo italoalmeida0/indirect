@@ -105,6 +105,7 @@ type metaLine struct {
 	SeenSeq         int64  `json:"seenSeq,omitempty"`
 	AttentionKind   string `json:"attentionKind,omitempty"`
 	SessionKind     string `json:"sessionKind,omitempty"`
+	AppID           string `json:"appId,omitempty"`
 	ParentSessionID string `json:"parentSessionId,omitempty"`
 	RootSessionID   string `json:"rootSessionId,omitempty"`
 	SwarmID         string `json:"swarmId,omitempty"`
@@ -210,6 +211,7 @@ func splitRecord(rec *SessionRecord) ([]turnLine, metaLine) {
 		SeenSeq:              rec.SeenSeq,
 		AttentionKind:        rec.AttentionKind,
 		SessionKind:          rec.SessionKind,
+		AppID:                rec.AppID,
 		ParentSessionID:      rec.ParentSessionID,
 		RootSessionID:        rec.RootSessionID,
 		SwarmID:              rec.SwarmID,
@@ -536,6 +538,7 @@ func assembleRecord(lines []turnLine, meta metaLine) *SessionRecord {
 		SeenSeq:              meta.SeenSeq,
 		AttentionKind:        meta.AttentionKind,
 		SessionKind:          meta.SessionKind,
+		AppID:                meta.AppID,
 		ParentSessionID:      meta.ParentSessionID,
 		RootSessionID:        meta.RootSessionID,
 		SwarmID:              meta.SwarmID,

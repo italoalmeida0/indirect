@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"indirect/indirect-code-daemon/internal/migrations"
+	"indirect/indirect-code-daemon/packages/apps"
 	"indirect/indirect-code-daemon/packages/core"
 	"indirect/indirect-code-daemon/packages/provider"
 	"indirect/indirect-code-daemon/packages/searchindex"
@@ -46,6 +47,7 @@ type wsServer struct {
 	projects  *projectsActor
 	plugins          *pluginsActor
 	mcpSup           *mcpSupervisor
+	appsSup          *appsSupervisor
 	secretsMu        sync.Mutex
 	secrets          *secretsStore
 	secretsTransport *secretsTransportStore
@@ -108,6 +110,14 @@ type wsServer struct {
 	fileReadCancels     map[string]fileReadCancelEntry
 	fileReadTokenSeq    uint64
 	fileReadEmitTimeout time.Duration
+
+	appRPCMu      sync.Mutex
+	appRPCCancels map[string]*appRPCCancelEntry
+	appSubscribed map[string]int
+}
+
+type appRPCCancelEntry struct {
+	cancel context.CancelFunc
 }
 
 type fileReadCancelEntry struct {
@@ -156,6 +166,8 @@ func newWSServer(dataDir string, cfg *configCell, sessions *sessionSupervisor, b
 		sessionImgSem:   make(chan struct{}, 4),
 		fileReadSem:     make(chan struct{}, 6),
 		fileReadCancels: map[string]fileReadCancelEntry{},
+		appRPCCancels:   map[string]*appRPCCancelEntry{},
+		appSubscribed:   map[string]int{},
 	}
 	if sessions != nil && sessions.onPurge == nil {
 		sessions.onPurge = s.deleteLane
@@ -397,6 +409,14 @@ func (s *wsServer) isHarnessAssistantSessionID(sid string) bool {
 	return err == nil && isHarnessAssistantSession(meta.SessionKind)
 }
 
+func (s *wsServer) isAppBuilderSessionID(sid string) bool {
+	if s == nil || !validSessionID(sid) || s.dataDir == "" {
+		return false
+	}
+	meta, err := newDiskStore(s.dataDir).readMeta(sid)
+	return err == nil && isAppBuilderSession(meta.SessionKind)
+}
+
 func (s *wsServer) error(sessionID, requestID, msg string) {
 	s.emit(map[string]any{"type": "error", "hostId": s.host(), "sessionId": sessionID, "requestId": requestID, "message": msg})
 }
@@ -505,6 +525,20 @@ func (s *wsServer) dispatch(raw []byte) {
 		go func() {
 			defer s.bgWg.Done()
 			s.onSwarmCommand(cmdType, rawCopy)
+		}()
+		return
+	}
+	if isAppClientCommand(base.Type) {
+		if base.Type == "app_rpc_cancel" {
+			s.onAppCommand(base.Type, raw)
+			return
+		}
+		rawCopy := append([]byte(nil), raw...)
+		cmdType := base.Type
+		s.bgWg.Add(1)
+		go func() {
+			defer s.bgWg.Done()
+			s.onAppCommand(cmdType, rawCopy)
 		}()
 		return
 	}
@@ -865,7 +899,7 @@ func (s *wsServer) dispatch(raw []byte) {
 	// across lanes). The actor half rides the session lane below.
 	// Child/worker and harness_assistant sessions never overwrite host-wide
 	// lastSelection so tweaking their model/effort/access never hijacks new chats.
-	if base.Type == "configure_session" && !s.sessions.isChildSessionID(sid) && !s.isHarnessAssistantSessionID(sid) {
+	if base.Type == "configure_session" && !s.sessions.isChildSessionID(sid) && !s.isHarnessAssistantSessionID(sid) && !s.isAppBuilderSessionID(sid) {
 		s.hostLane.pushFn(func() {
 			var req struct {
 				Model   string         `json:"model"`
@@ -1008,6 +1042,20 @@ func (s *wsServer) handleRaw(raw []byte) {
 		go func() {
 			defer s.bgWg.Done()
 			s.onSwarmCommand(cmdType, rawCopy)
+		}()
+		return
+	}
+	if isAppClientCommand(base.Type) {
+		if base.Type == "app_rpc_cancel" {
+			s.onAppCommand(base.Type, raw)
+			return
+		}
+		rawCopy := append([]byte(nil), raw...)
+		cmdType := base.Type
+		s.bgWg.Add(1)
+		go func() {
+			defer s.bgWg.Done()
+			s.onAppCommand(cmdType, rawCopy)
 		}()
 		return
 	}
@@ -1195,6 +1243,10 @@ func (s *wsServer) handleRaw(raw []byte) {
 			req.Options.Access = "full"
 		}
 		sessionKind := strings.TrimSpace(req.SessionKind)
+		if isAppBuilderSession(sessionKind) {
+			s.error("", req.RequestID, "App builder sessions must be created via create_app")
+			return
+		}
 		if sessionKind == "" && req.HarnessAssistant {
 			sessionKind = SessionKindHarnessAssist
 		}
@@ -2207,6 +2259,12 @@ func (s *wsServer) onPull(id json.RawMessage, collection string) {
 			return
 		}
 		reply(s.mcpSup.pullPayload(s.host()), "")
+	case "apps":
+		if s.appsSup == nil {
+			reply([]map[string]any{}, "")
+			return
+		}
+		reply(s.appsSup.PullPayload(s.host()), "")
 	default:
 		reply(nil, "unknown collection")
 	}
@@ -4357,5 +4415,533 @@ func (s *wsServer) onSwarmCommand(cmdType string, raw []byte) {
 			return
 		}
 		actionReply(req.RequestID, true, "")
+	}
+}
+
+func isAppClientCommand(cmd string) bool {
+	switch cmd {
+	case "create_app",
+		"delete_app",
+		"clear_app_session",
+		"reset_app_data",
+		"rollback_app",
+		"app_start",
+		"app_stop",
+		"app_restart",
+		"app_logs",
+		"app_update_settings",
+		"app_get_bundle",
+		"app_rpc",
+		"app_rpc_cancel",
+		"app_subscribe",
+		"app_unsubscribe":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *wsServer) cancelAllAppRPCs() {
+	if s == nil {
+		return
+	}
+	s.appRPCMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.appRPCCancels))
+	for id, entry := range s.appRPCCancels {
+		if entry != nil && entry.cancel != nil {
+			cancels = append(cancels, entry.cancel)
+		}
+		delete(s.appRPCCancels, id)
+	}
+	subs := make(map[string]int, len(s.appSubscribed))
+	for appID, count := range s.appSubscribed {
+		if count > 0 {
+			subs[appID] = count
+		}
+		delete(s.appSubscribed, appID)
+	}
+	s.appRPCMu.Unlock()
+
+	for _, cancel := range cancels {
+		cancel()
+	}
+	if s.appsSup != nil {
+		for appID, count := range subs {
+			for i := 0; i < count; i++ {
+				s.appsSup.Unsubscribe(appID)
+			}
+		}
+	}
+}
+
+func (s *wsServer) onAppCommand(cmdType string, raw []byte) {
+	hostID := s.host()
+	replyErr := func(respType, requestID, appID, errMsg string) {
+		ev := map[string]any{
+			"type":   respType,
+			"hostId": hostID,
+			"ok":     false,
+			"error":  errMsg,
+		}
+		if requestID != "" {
+			ev["requestId"] = requestID
+		}
+		if appID != "" {
+			ev["appId"] = appID
+		}
+		s.emit(ev)
+	}
+
+	switch cmdType {
+	case "create_app":
+		var req struct {
+			RequestID   string               `json:"requestId"`
+			Name        string               `json:"name"`
+			Description string               `json:"description"`
+			Category    string               `json:"category"`
+			FsMode      apps.AppFsAccessMode `json:"fsMode"`
+			FsPaths     []apps.AppFsPathRule `json:"fsPaths"`
+			Model       string               `json:"model"`
+			Effort      string               `json:"effort"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.appsSup == nil {
+			replyErr("app_created", req.RequestID, "", "Personal Apps supervisor unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		rec, sessionID, err := s.appsSup.CreateApp(ctx, appCreateRequest{
+			Name:        req.Name,
+			Description: req.Description,
+			Category:    req.Category,
+			FsMode:      req.FsMode,
+			FsPaths:     req.FsPaths,
+			Model:       req.Model,
+			Effort:      req.Effort,
+		})
+		if err != nil {
+			replyErr("app_created", req.RequestID, "", err.Error())
+			return
+		}
+		s.emit(map[string]any{
+			"type":      "app_created",
+			"hostId":    hostID,
+			"requestId": req.RequestID,
+			"ok":        true,
+			"app":       s.appsSup.appWireMap(rec, hostID),
+			"sessionId": sessionID,
+		})
+
+	case "delete_app":
+		var req struct {
+			RequestID string `json:"requestId"`
+			AppID     string `json:"appId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.appsSup == nil {
+			replyErr("app_deleted", req.RequestID, req.AppID, "Personal Apps supervisor unavailable")
+			return
+		}
+		if err := s.appsSup.DeleteApp(req.AppID); err != nil {
+			replyErr("app_deleted", req.RequestID, req.AppID, err.Error())
+			return
+		}
+		s.emit(map[string]any{
+			"type":      "app_deleted",
+			"hostId":    hostID,
+			"requestId": req.RequestID,
+			"appId":     req.AppID,
+			"ok":        true,
+		})
+
+	case "clear_app_session":
+		var req struct {
+			RequestID string `json:"requestId"`
+			AppID     string `json:"appId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.appsSup == nil {
+			replyErr("app_session_cleared", req.RequestID, req.AppID, "Personal Apps supervisor unavailable")
+			return
+		}
+		if err := s.appsSup.ClearAppSession(req.AppID); err != nil {
+			replyErr("app_session_cleared", req.RequestID, req.AppID, err.Error())
+			return
+		}
+		s.emit(map[string]any{
+			"type":      "app_session_cleared",
+			"hostId":    hostID,
+			"requestId": req.RequestID,
+			"appId":     req.AppID,
+			"ok":        true,
+		})
+
+	case "reset_app_data":
+		var req struct {
+			RequestID string `json:"requestId"`
+			AppID     string `json:"appId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.appsSup == nil {
+			replyErr("app_data_reset", req.RequestID, req.AppID, "Personal Apps supervisor unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := s.appsSup.ResetAppData(ctx, req.AppID); err != nil {
+			replyErr("app_data_reset", req.RequestID, req.AppID, err.Error())
+			return
+		}
+		s.emit(map[string]any{
+			"type":      "app_data_reset",
+			"hostId":    hostID,
+			"requestId": req.RequestID,
+			"appId":     req.AppID,
+			"ok":        true,
+		})
+
+	case "rollback_app":
+		var req struct {
+			RequestID string `json:"requestId"`
+			AppID     string `json:"appId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.appsSup == nil {
+			replyErr("app_rolled_back", req.RequestID, req.AppID, "Personal Apps supervisor unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		rec, err := s.appsSup.RollbackApp(ctx, req.AppID)
+		if err != nil {
+			replyErr("app_rolled_back", req.RequestID, req.AppID, err.Error())
+			return
+		}
+		s.emit(map[string]any{
+			"type":      "app_rolled_back",
+			"hostId":    hostID,
+			"requestId": req.RequestID,
+			"appId":     req.AppID,
+			"ok":        true,
+			"app":       s.appsSup.appWireMap(rec, hostID),
+		})
+
+	case "app_start":
+		var req struct {
+			RequestID string `json:"requestId"`
+			AppID     string `json:"appId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.appsSup == nil {
+			replyErr("app_started", req.RequestID, req.AppID, "Personal Apps supervisor unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := s.appsSup.StartApp(ctx, req.AppID); err != nil {
+			replyErr("app_started", req.RequestID, req.AppID, err.Error())
+			return
+		}
+		st, _, _ := s.appsSup.RuntimeSnapshot(req.AppID)
+		if st == "" {
+			st = apps.RuntimeRunning
+		}
+		s.emit(map[string]any{
+			"type":          "app_started",
+			"hostId":        hostID,
+			"requestId":     req.RequestID,
+			"appId":         req.AppID,
+			"ok":            true,
+			"runtimeStatus": string(st),
+			"status":        string(st),
+		})
+
+	case "app_stop":
+		var req struct {
+			RequestID string `json:"requestId"`
+			AppID     string `json:"appId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.appsSup == nil {
+			replyErr("app_stopped", req.RequestID, req.AppID, "Personal Apps supervisor unavailable")
+			return
+		}
+		if err := s.appsSup.StopApp(req.AppID); err != nil {
+			replyErr("app_stopped", req.RequestID, req.AppID, err.Error())
+			return
+		}
+		s.emit(map[string]any{
+			"type":          "app_stopped",
+			"hostId":        hostID,
+			"requestId":     req.RequestID,
+			"appId":         req.AppID,
+			"ok":            true,
+			"runtimeStatus": string(apps.RuntimeStopped),
+			"status":        string(apps.RuntimeStopped),
+		})
+
+	case "app_restart":
+		var req struct {
+			RequestID string `json:"requestId"`
+			AppID     string `json:"appId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.appsSup == nil {
+			replyErr("app_restarted", req.RequestID, req.AppID, "Personal Apps supervisor unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := s.appsSup.RestartApp(ctx, req.AppID); err != nil {
+			replyErr("app_restarted", req.RequestID, req.AppID, err.Error())
+			return
+		}
+		st, _, _ := s.appsSup.RuntimeSnapshot(req.AppID)
+		if st == "" {
+			st = apps.RuntimeRunning
+		}
+		s.emit(map[string]any{
+			"type":          "app_restarted",
+			"hostId":        hostID,
+			"requestId":     req.RequestID,
+			"appId":         req.AppID,
+			"ok":            true,
+			"runtimeStatus": string(st),
+			"status":        string(st),
+		})
+
+	case "app_logs":
+		var req struct {
+			RequestID string `json:"requestId"`
+			AppID     string `json:"appId"`
+			Tail      int    `json:"tail"`
+			Clear     bool   `json:"clear"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.appsSup == nil {
+			replyErr("app_logs_result", req.RequestID, req.AppID, "Personal Apps supervisor unavailable")
+			return
+		}
+		lines, err := s.appsSup.ReadLogs(req.AppID, req.Tail, req.Clear)
+		if err != nil {
+			replyErr("app_logs_result", req.RequestID, req.AppID, err.Error())
+			return
+		}
+		if lines == nil {
+			lines = []apps.LogLine{}
+		}
+		s.emit(map[string]any{
+			"type":      "app_logs_result",
+			"hostId":    hostID,
+			"requestId": req.RequestID,
+			"appId":     req.AppID,
+			"ok":        true,
+			"logs":      lines,
+		})
+
+	case "app_update_settings":
+		var req struct {
+			RequestID      string                `json:"requestId"`
+			AppID          string                `json:"appId"`
+			Capabilities   *apps.AppCapabilities `json:"capabilities"`
+			ApprovePending bool                  `json:"approvePending"`
+			BackendMode    apps.AppBackendMode   `json:"backendMode"`
+			MemoryMB       int                   `json:"memoryMb"`
+			MemoryMBAlt    int                   `json:"memoryMB"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.appsSup == nil {
+			replyErr("app_settings_updated", req.RequestID, req.AppID, "Personal Apps supervisor unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		rec, err := s.appsSup.UpdateSettings(ctx, req.AppID, appSettingsPatch{
+			Capabilities:   req.Capabilities,
+			ApprovePending: req.ApprovePending,
+			BackendMode:    req.BackendMode,
+			MemoryMB:       req.MemoryMB,
+			MemoryMBAlt:    req.MemoryMBAlt,
+		})
+		if err != nil {
+			replyErr("app_settings_updated", req.RequestID, req.AppID, err.Error())
+			return
+		}
+		s.emit(map[string]any{
+			"type":      "app_settings_updated",
+			"hostId":    hostID,
+			"requestId": req.RequestID,
+			"appId":     req.AppID,
+			"ok":        true,
+			"app":       s.appsSup.appWireMap(rec, hostID),
+		})
+
+	case "app_get_bundle":
+		var req struct {
+			RequestID string `json:"requestId"`
+			AppID     string `json:"appId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if s.appsSup == nil {
+			replyErr("app_bundle", req.RequestID, req.AppID, "Personal Apps supervisor unavailable")
+			return
+		}
+		bundle, err := s.appsSup.GetBundle(req.AppID)
+		if err != nil {
+			replyErr("app_bundle", req.RequestID, req.AppID, err.Error())
+			return
+		}
+		s.emit(map[string]any{
+			"type":      "app_bundle",
+			"hostId":    hostID,
+			"requestId": req.RequestID,
+			"appId":     req.AppID,
+			"ok":        true,
+			"entry":     bundle.Entry,
+			"files":     bundle.Files,
+			"buildHash": bundle.BuildHash,
+			"meta":      bundle.Meta,
+		})
+
+	case "app_rpc":
+		var req struct {
+			RequestID string          `json:"requestId"`
+			ReqID     string          `json:"reqId"`
+			AppID     string          `json:"appId"`
+			Method    string          `json:"method"`
+			Payload   json.RawMessage `json:"payload"`
+			Stream    bool            `json:"stream"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		rid := strings.TrimSpace(req.ReqID)
+		if rid == "" {
+			rid = strings.TrimSpace(req.RequestID)
+		}
+		emitRPCResult := func(ok bool, data any, errMsg string) {
+			ev := map[string]any{
+				"type":      "app_rpc_result",
+				"hostId":    hostID,
+				"reqId":     rid,
+				"requestId": rid,
+				"appId":     req.AppID,
+				"ok":        ok,
+			}
+			if ok {
+				ev["data"] = data
+			} else {
+				ev["error"] = errMsg
+			}
+			s.emit(ev)
+		}
+		if s.appsSup == nil {
+			emitRPCResult(false, nil, "Personal Apps supervisor unavailable")
+			return
+		}
+		rpcTimeout := 130 * time.Second
+		if req.Stream {
+			rpcTimeout = 5 * time.Minute
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+		if rid != "" {
+			entry := &appRPCCancelEntry{cancel: cancel}
+			s.appRPCMu.Lock()
+			if s.appRPCCancels == nil {
+				s.appRPCCancels = map[string]*appRPCCancelEntry{}
+			}
+			if prev, exists := s.appRPCCancels[rid]; exists && prev != nil && prev.cancel != nil {
+				prev.cancel()
+			}
+			s.appRPCCancels[rid] = entry
+			s.appRPCMu.Unlock()
+			defer func() {
+				s.appRPCMu.Lock()
+				if s.appRPCCancels[rid] == entry {
+					delete(s.appRPCCancels, rid)
+				}
+				s.appRPCMu.Unlock()
+				cancel()
+			}()
+		} else {
+			defer cancel()
+		}
+
+		var payload any
+		if len(req.Payload) > 0 && string(req.Payload) != "null" {
+			_ = json.Unmarshal(req.Payload, &payload)
+		}
+		var onDelta func(delta any)
+		if req.Stream {
+			onDelta = func(delta any) {
+				s.emit(map[string]any{
+					"type":      "app_rpc_chunk",
+					"hostId":    hostID,
+					"reqId":     rid,
+					"requestId": rid,
+					"appId":     req.AppID,
+					"delta":     delta,
+				})
+			}
+		}
+		res, err := s.appsSup.CallRPC(ctx, req.AppID, req.Method, payload, rid, req.Stream, onDelta)
+		if err != nil {
+			emitRPCResult(false, nil, err.Error())
+			return
+		}
+		emitRPCResult(true, res, "")
+
+	case "app_rpc_cancel":
+		var req struct {
+			RequestID string `json:"requestId"`
+			ReqID     string `json:"reqId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		rid := strings.TrimSpace(req.ReqID)
+		if rid == "" {
+			rid = strings.TrimSpace(req.RequestID)
+		}
+		if rid != "" {
+			s.appRPCMu.Lock()
+			entry := s.appRPCCancels[rid]
+			delete(s.appRPCCancels, rid)
+			s.appRPCMu.Unlock()
+			if entry != nil && entry.cancel != nil {
+				entry.cancel()
+			}
+		}
+
+	case "app_subscribe":
+		var req struct {
+			AppID string `json:"appId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		appID := strings.TrimSpace(req.AppID)
+		if appID != "" && s.appsSup != nil {
+			s.appRPCMu.Lock()
+			if s.appSubscribed == nil {
+				s.appSubscribed = map[string]int{}
+			}
+			s.appSubscribed[appID]++
+			s.appRPCMu.Unlock()
+			s.appsSup.Subscribe(appID)
+		}
+
+	case "app_unsubscribe":
+		var req struct {
+			AppID string `json:"appId"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		appID := strings.TrimSpace(req.AppID)
+		if appID != "" && s.appsSup != nil {
+			s.appRPCMu.Lock()
+			if s.appSubscribed[appID] > 0 {
+				s.appSubscribed[appID]--
+				if s.appSubscribed[appID] == 0 {
+					delete(s.appSubscribed, appID)
+				}
+			}
+			s.appRPCMu.Unlock()
+			s.appsSup.Unsubscribe(appID)
+		}
 	}
 }

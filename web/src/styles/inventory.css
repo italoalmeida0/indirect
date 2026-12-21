@@ -766,3 +766,96 @@ button.rc-status-pill {
   }
   :is(.rc-inventory, .rc-inspector, .rc-inventory-form) .ui-segment { min-height: 32px; }
 }
+
+/* Personal Apps: Apple continuous-curve squircle icons & calm Arc cards. */
+.rc-app-squircle {
+  --app-tile-tone: var(--accent);
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 22.5%;
+  border: 1px solid color-mix(in oklab, var(--border-strong) 45%, var(--border-subtle));
+  background: var(--surface-subtle);
+  color: var(--app-tile-tone);
+  box-shadow: inset 0 1px 0 color-mix(in oklab, var(--foreground) 12%, transparent);
+  user-select: none;
+}
+.rc-app-squircle[data-custom-svg="true"] {
+  border: 0;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+.rc-app-launcher-icon {
+  box-shadow: var(--shadow-resting);
+  transition: transform var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+.rc-app-squircle[data-custom-svg="true"].rc-app-launcher-icon {
+  box-shadow: var(--shadow-resting), inset 0 0 0 1px color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+.rc-app-tile-menu-btn {
+  opacity: 0.88;
+}
+@media (hover: hover) and (pointer: fine) {
+  .rc-app-launcher-trigger:hover .rc-app-launcher-icon {
+    transform: translateY(-2px) scale(1.03);
+    box-shadow: var(--shadow-floating);
+  }
+  .rc-app-squircle[data-custom-svg="true"].rc-app-launcher-icon:hover,
+  .rc-app-launcher-trigger:hover .rc-app-squircle[data-custom-svg="true"].rc-app-launcher-icon {
+    box-shadow: var(--shadow-floating), inset 0 0 0 1px color-mix(in oklab, var(--foreground) 12%, transparent);
+  }
+  .rc-app-tile-menu-btn {
+    opacity: 0;
+  }
+  .rc-app-launcher-tile:hover .rc-app-tile-menu-btn,
+  .rc-app-launcher-tile:focus-within .rc-app-tile-menu-btn,
+  .rc-app-tile-menu-btn[aria-expanded="true"] {
+    opacity: 1;
+  }
+}
+.rc-app-squircle[data-tone="accent"] {
+  --app-tile-tone: var(--accent);
+  border-color: color-mix(in oklab, var(--accent) 26%, var(--border-subtle));
+  background: color-mix(in oklab, var(--accent) 12%, var(--surface-subtle));
+}
+.rc-app-squircle[data-tone="violet"] {
+  --app-tile-tone: var(--tone-violet);
+  border-color: color-mix(in oklab, var(--tone-violet) 26%, var(--border-subtle));
+  background: color-mix(in oklab, var(--tone-violet) 12%, var(--surface-subtle));
+}
+.rc-app-squircle[data-tone="sky"] {
+  --app-tile-tone: var(--tone-sky);
+  border-color: color-mix(in oklab, var(--tone-sky) 26%, var(--border-subtle));
+  background: color-mix(in oklab, var(--tone-sky) 12%, var(--surface-subtle));
+}
+.rc-app-squircle[data-tone="amber"] {
+  --app-tile-tone: var(--tone-amber);
+  border-color: color-mix(in oklab, var(--tone-amber) 28%, var(--border-subtle));
+  background: color-mix(in oklab, var(--tone-amber) 12%, var(--surface-subtle));
+}
+.rc-app-squircle[data-tone="green"] {
+  --app-tile-tone: var(--tone-green);
+  border-color: color-mix(in oklab, var(--tone-green) 26%, var(--border-subtle));
+  background: color-mix(in oklab, var(--tone-green) 12%, var(--surface-subtle));
+}
+
+.rc-app-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 0.875rem;
+  background: var(--surface);
+  transition: border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+@media (hover: hover) and (pointer: fine) {
+  .rc-app-card:hover {
+    border-color: var(--border-strong);
+  }
+}
+

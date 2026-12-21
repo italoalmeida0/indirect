@@ -37,6 +37,11 @@ const STYLED: { jsName: string; from: string; imagesDir: string }[] = [
     from: path.join(ROOT, "node_modules", "leaflet", "dist", "leaflet.css"),
     imagesDir: path.join(ROOT, "node_modules", "leaflet", "dist", "images"),
   },
+  {
+    jsName: "xterm.js",
+    from: path.join(ROOT, "node_modules", "@xterm", "xterm", "css", "xterm.css"),
+    imagesDir: "",
+  },
 ];
 
 /**
@@ -62,6 +67,13 @@ const BUNDLED: { name: string; entry: string; global: string; pkg: string; extra
     extraPkgs: ["graphology-library"],
   },
   { name: "talisman.js", entry: "entry-talisman.ts", global: "talisman", pkg: "talisman" },
+  {
+    name: "xterm.js",
+    entry: "entry-xterm.ts",
+    global: "XTerm",
+    pkg: "@xterm/xterm",
+    extraPkgs: ["@xterm/addon-fit", "@xterm/addon-serialize", "@xterm/addon-unicode11"],
+  },
 ];
 
 /**
@@ -101,6 +113,18 @@ export const GEN_UI_LIB_FILES: Record<string, string> = {
   talisman: "talisman.js",
 };
 
+/**
+ * Additional vendored library specifiers available ONLY to Personal Apps
+ * (never exposed in Talk generative_ui widget import maps).
+ */
+export const APP_ONLY_LIB_FILES: Record<string, string> = {
+  "@xterm/xterm": "xterm.js",
+  xterm: "xterm.js",
+  "@xterm/addon-fit": "xterm.js",
+  "@xterm/addon-serialize": "xterm.js",
+  "@xterm/addon-unicode11": "xterm.js",
+};
+
 function computeFingerprint(): string {
   const hasher = new Bun.CryptoHasher("sha256");
   hasher.update(`bun=${Bun.version}\0schema=v1\0`);
@@ -123,7 +147,7 @@ function computeFingerprint(): string {
   }
   for (const styled of STYLED) {
     if (existsSync(styled.from)) hasher.update(readFileSync(styled.from));
-    if (existsSync(styled.imagesDir)) {
+    if (styled.imagesDir && existsSync(styled.imagesDir)) {
       for (const img of readdirSync(styled.imagesDir).sort()) {
         const p = path.join(styled.imagesDir, img);
         try {
@@ -136,17 +160,22 @@ function computeFingerprint(): string {
   return hasher.digest("hex");
 }
 
-function allOutputsPresent(): boolean {
+function missingOutputs(): string[] {
+  const missing: string[] = [];
   for (const lib of BUNDLED) {
     const dest = path.join(outDir, lib.name);
     try {
       const st = statSync(dest);
-      if (!st.isFile() || st.size === 0) return false;
+      if (!st.isFile() || st.size === 0) missing.push(lib.name);
     } catch {
-      return false;
+      missing.push(lib.name);
     }
   }
-  return true;
+  return missing;
+}
+
+function allOutputsPresent(): boolean {
+  return missingOutputs().length === 0;
 }
 
 function inlineStyle(lib: (typeof STYLED)[number]): string {
@@ -154,7 +183,9 @@ function inlineStyle(lib: (typeof STYLED)[number]): string {
     console.warn(`[vendor-gen-ui] missing ${lib.from}, skipping style for ${lib.jsName}`);
     return "";
   }
-  return readFileSync(lib.from, "utf8").replace(
+  const raw = readFileSync(lib.from, "utf8");
+  if (!lib.imagesDir) return raw;
+  return raw.replace(
     /url\((["']?)images\/([^)"']+)\1\)/g,
     (_m, _q, file: string) => {
       try {
@@ -248,10 +279,16 @@ export async function vendorGenUiLibs(): Promise<void> {
     } catch {}
   }
   const results = await Promise.all(BUNDLED.map((lib) => bundleLib(lib)));
-  if (results.every(Boolean) && allOutputsPresent()) {
-    mkdirSync(cacheDir, { recursive: true });
-    writeFileSync(fingerprintFile, `${fp}\n`, "utf8");
+  const failed = BUNDLED.filter((_lib, i) => !results[i]).map((lib) => lib.name);
+  const missing = missingOutputs();
+  if (!results.every(Boolean) || missing.length > 0) {
+    const reasons: string[] = [];
+    if (failed.length > 0) reasons.push(`failed to bundle: ${failed.join(", ")}`);
+    if (missing.length > 0) reasons.push(`missing outputs: ${missing.join(", ")}`);
+    throw new Error(`[vendor-gen-ui] ${reasons.join("; ")}`);
   }
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(fingerprintFile, `${fp}\n`, "utf8");
 }
 
 if (import.meta.main) await vendorGenUiLibs();

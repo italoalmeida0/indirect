@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"indirect/indirect-code-daemon/packages/agent/tools"
+	"indirect/indirect-code-daemon/packages/apps"
 	"indirect/indirect-code-daemon/packages/core"
 	"indirect/indirect-code-daemon/packages/filetrack"
 	"indirect/indirect-code-daemon/packages/provider"
@@ -115,6 +116,7 @@ type sessionActor struct {
 	swarms     *swarmSupervisor
 	plugins    *pluginsActor
 	mcpSup     *mcpSupervisor
+	appsSup    *appsSupervisor
 	pdfIngest  *pdfIngestService
 	secrets    *secretsStore
 	supCfg                    *configCell             // supervisor-owned config; worker reads via load()
@@ -713,6 +715,12 @@ func (a *sessionActor) handleData(env Envelope) {
 		if isHarnessAssistantRecord(a.rec) {
 			nextOpts.Mode = "agentic"
 			ensureHarnessAssistantSkillLocked(a.rec)
+		} else if isAppBuilderRecord(a.rec) {
+			nextOpts.Mode = "agentic"
+			if nextOpts.Access == "full" {
+				nextOpts.Access = "auto"
+			}
+			ensureAppBuilderSkillLocked(a.rec)
 		} else if lockedMode != "" {
 			nextOpts.Mode = canonicalSessionMode(lockedMode)
 		}
@@ -764,6 +772,8 @@ func (a *sessionActor) handleData(env Envelope) {
 		a.onSlashReply(m)
 	case markSeenMsg:
 		a.onMarkSeen(m)
+	case clearAppSessionMsg:
+		m.Reply <- a.onClearAppSession(m)
 	case jailMsg:
 		if killed, msg := a.isKilledChild(); killed {
 			a.emit(map[string]any{"type": "error", "hostId": a.hostID(), "sessionId": a.id, "message": msg})
@@ -781,6 +791,9 @@ func (a *sessionActor) handleData(env Envelope) {
 			} else {
 				targetAccess = "full"
 			}
+		}
+		if isAppBuilderRecord(a.rec) && targetAccess == "full" {
+			targetAccess = "auto"
 		}
 		jailed := targetAccess != "full"
 		a.jailed = jailed
@@ -1570,12 +1583,142 @@ func (a *sessionActor) startTurnWithMetaOpts(prompt string, attachmentIDs []stri
 			a.swarms.OnMemberTurnStarted(a.id, a.id, a.activeSwarmLease)
 		}
 	}
+	if isAppBuilderRecord(a.rec) && a.rec.AppID != "" && a.appsSup != nil {
+		// Transition a draft app into Focused Build Stage immediately on first turn.
+		a.appsSup.MarkBuilding(a.rec.AppID, apps.BuildStageManifest, "Understanding your request...")
+	}
 	startFn := a.startWorker
 	workerDone := a.workerDone
 	go func() {
 		defer close(workerDone)
 		startFn(snap, env, ctx)
 	}()
+	return nil
+}
+
+// onClearAppSession clears only conversation history/turns/compaction/balloons/
+// todos of an app_builder session while keeping the session identity, AppID,
+// CWD, locked app_builder skill, options, model, and all app files untouched.
+func (a *sessionActor) onClearAppSession(m clearAppSessionMsg) error {
+	if a.closing || a.rec == nil {
+		return fmt.Errorf("session unavailable")
+	}
+	if !isAppBuilderRecord(a.rec) {
+		return fmt.Errorf("session is not an app builder session")
+	}
+	if m.AppID != "" && a.rec.AppID != "" && m.AppID != a.rec.AppID {
+		return fmt.Errorf("session does not belong to app %s", m.AppID)
+	}
+	if a.state != stateIdle && a.state != stateOrphaned {
+		return fmt.Errorf("session is busy")
+	}
+	a.touch()
+	a.clearPending()
+	if a.bg != nil {
+		bgTimeout := 2 * time.Second
+		reply := make(chan any, 1)
+		select {
+		case a.bg.inbox <- Envelope{Payload: bgJobsOfMsg{SessionID: a.id, Reply: reply}}:
+			select {
+			case r := <-reply:
+				if ids, ok := r.([]string); ok {
+					for _, jid := range ids {
+						creply := make(chan any, 1)
+						select {
+						case a.bg.inbox <- Envelope{Payload: bgCancelMsg{JobID: jid, By: "model", Reply: creply}}:
+							select {
+							case <-creply:
+							case <-time.After(bgTimeout):
+							}
+						case <-time.After(bgTimeout):
+						}
+					}
+				}
+			case <-time.After(bgTimeout):
+			}
+		case <-time.After(bgTimeout):
+		}
+		select {
+		case a.bg.inbox <- Envelope{Payload: bgDropNoticesMsg{SessionID: a.id}}:
+		case <-time.After(bgTimeout):
+		}
+		a.bg.PurgeSessionBookkeeping(a.id)
+	}
+	_ = os.RemoveAll(filepath.Join(a.store.sessionsDir(), a.id, "attachments"))
+	if a.wal != nil {
+		_ = a.wal.close()
+		a.wal = nil
+	}
+	_ = os.Remove(a.store.walPath(a.id))
+
+	a.rec.Messages = nil
+	a.rec.Attachments = nil
+	a.rec.Widgets = nil
+	a.rec.Compaction = nil
+	a.rec.Turn = nil
+	a.rec.TurnSeq = 0
+	a.rec.FileBalloons = nil
+	a.rec.Todos = nil
+	a.rec.TodosOpen = nil
+	a.rec.Queue = nil
+	a.rec.Usage = provider.Usage{}
+	a.rec.Context = nil
+	a.rec.BgTasks = nil
+	a.rec.LastDate = ""
+	a.rec.LastMode = ""
+	a.rec.LastModel = ""
+	a.rec.ApprovalDeadlineUnix = 0
+	a.rec.AttentionSeq = 0
+	a.rec.SeenSeq = 0
+	a.rec.AttentionKind = ""
+	a.rec.Status = "idle"
+	a.rec.HotBaseTurn = 0
+	a.rec.HotBaseMsgIdx = 0
+	a.rec.TotalTurns = 0
+	a.rec.TotalMsgs = 0
+	a.rec.UpdatedAt = time.Now().UnixMilli()
+	ensureAppBuilderSkillLocked(a.rec)
+
+	a.transcript = transcriptState{}
+	a.skillEpoch = SkillEpochState{}
+	a.seenNestedAgents = nil
+	a.seenPathRules = nil
+	a.knownReadFiles = nil
+	a.knownWrittenFiles = nil
+	a.readLedger = nil
+	a.cacheBaseline = core.CacheBaseline{}
+	a.pendingContext = nil
+	a.deferredNotices = nil
+	a.pendingBalloon = nil
+	a.liveIncoming = nil
+	a.live = nil
+	a.lastTurnErr = ""
+	a.lastTurnErrKind = ""
+	a.persistErr = nil
+	a.setState(stateIdle)
+
+	if a.store.v2.HasV2Session(a.id) {
+		if err := a.store.v2.TruncateAfterMsg(a.id, 0); err != nil {
+			a.storageError(err)
+			return err
+		}
+		if err := a.store.writeMetaV2(a.id, recordMeta(a.rec)); err != nil {
+			a.storageError(err)
+			return err
+		}
+	} else {
+		if err := a.store.saveSessionSync(a.rec); err != nil {
+			a.storageError(err)
+			return err
+		}
+	}
+	clearSessionDebug(a.id)
+	if a.search != nil {
+		_ = a.search.TruncateSessionFromTurn(a.id, 0)
+		_ = a.search.UpdateSessionMeta(a.id, a.rec.Title, a.rec.CWD, a.rec.UpdatedAt)
+	}
+	a.emit(map[string]any{"type": "session_data", "hostId": a.hostID(), "session": a.sessionDataPayload()})
+	a.pingChange()
 	return nil
 }
 
@@ -1868,6 +2011,13 @@ func (a *sessionActor) finishTurn(ok bool) {
 		}
 	}
 	a.onGoalTurnFinished(ok, cancelReason, turnErr)
+	if isAppBuilderRecord(a.rec) && a.rec.AppID != "" && a.appsSup != nil && a.state == stateIdle {
+		errMsg := turnErr
+		if !ok && errMsg == "" && a.rec.Turn != nil && a.rec.Turn.Status == "failed" {
+			errMsg = "build turn failed"
+		}
+		a.appsSup.OnBuilderTurnFinished(a.rec.AppID, ok, cancelReason, errMsg)
+	}
 }
 
 func (a *sessionActor) cascadeUserStopToChildren() {
@@ -2844,6 +2994,10 @@ func (a *sessionActor) startSeededTurn(turnSeq int, model string, yolo bool, att
 		} else if a.swarms.getActor(a.id) != nil {
 			a.swarms.OnMemberTurnStarted(a.id, a.id, a.activeSwarmLease)
 		}
+	}
+	if isAppBuilderRecord(a.rec) && a.rec.AppID != "" && a.appsSup != nil {
+		// Transition a draft app into Focused Build Stage immediately on first turn.
+		a.appsSup.MarkBuilding(a.rec.AppID, apps.BuildStageManifest, "Understanding your request...")
 	}
 	startFn := a.startWorker
 	workerDone := a.workerDone

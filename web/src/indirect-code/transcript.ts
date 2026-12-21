@@ -1871,6 +1871,59 @@ export function toolSummary(u: ToolUnit): ToolSummary {
                 : "passed",
       };
     }
+    case "app_stage": {
+      const label = typeof args.label === "string" ? args.label.replace(/\s+/g, " ").trim() : "";
+      return {
+        icon: "iconoven:milestone",
+        verb: "Progress",
+        target: label ? (label.length > 80 ? label.slice(0, 80) + "…" : label) : "Updated build stage",
+      };
+    }
+    case "app_manifest_set": {
+      const name = typeof args.manifest?.name === "string" ? args.manifest.name.trim() : "";
+      return {
+        icon: "iconoven:layers",
+        verb: !u.result ? "Configuring app" : "Configured app",
+        target: name || "app details",
+      };
+    }
+    case "app_backend_test": {
+      const failed = Boolean(u.result?.isError) || /BACKEND TEST FAILED/i.test(res);
+      return {
+        icon: failed ? "iconoven:shield-alert" : "iconoven:shield-check",
+        verb: !u.result ? "Testing app logic" : failed ? "Logic check failed" : "Tested app logic",
+        target: "app service",
+        stat: !u.result ? undefined : failed ? "failed" : "passed",
+      };
+    }
+    case "app_frontend_lint": {
+      const failed = Boolean(u.result?.isError) || /FRONTEND LINT FAILED|LINT FAILED/i.test(res);
+      return {
+        icon: failed ? "iconoven:shield-alert" : "iconoven:shield-check",
+        verb: !u.result ? "Checking interface" : failed ? "Interface check failed" : "Checked interface",
+        target: "app interface",
+        stat: !u.result ? undefined : failed ? "failed" : "passed",
+      };
+    }
+    case "app_deploy": {
+      const failed = Boolean(u.result?.isError) || /DEPLOY FAILED/i.test(res);
+      const pending = /PENDING APPROVAL/i.test(res);
+      return {
+        icon: failed ? "iconoven:alert-circle" : "iconoven:check-circle",
+        verb: !u.result ? "Launching app" : failed ? "Launch failed" : pending ? "Awaiting approval" : "Launched app",
+        target: "personal app",
+        stat: !u.result ? undefined : failed ? "failed" : pending ? "approval needed" : "ready",
+      };
+    }
+    case "app_server_logs": {
+      const tail = typeof args.tail === "number" ? args.tail : undefined;
+      return {
+        icon: "iconoven:activity",
+        verb: !u.result ? "Reading logs" : "Read logs",
+        target: "app activity",
+        stat: tail ? `last ${tail}` : undefined,
+      };
+    }
     case "checkpoint": {
       const rawSnippet = typeof args.status === "string" ? args.status : "";
       const snippet = rawSnippet.replace(/\s+/g, " ").trim();

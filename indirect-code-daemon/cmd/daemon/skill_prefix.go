@@ -4,11 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
+	"indirect/indirect-code-daemon/packages/apps"
 	"indirect/indirect-code-daemon/packages/provider"
 	"indirect/indirect-code-daemon/packages/skills"
 )
@@ -533,5 +536,129 @@ func buildHarnessContext(rootDir, dataDir, slot string, ipcRunning bool, ipcAddr
 	fmt.Fprintf(&b, "  logs: %s\n", filepath.Join(rootDir, "logs"))
 	fmt.Fprintf(&b, "  backups: %s\n", filepath.Join(dataDir, "backups"))
 	b.WriteString("</harness_context>")
+	return b.String()
+}
+
+// buildAppBuilderContext formats the dynamic <app_builder_context> block
+// injected ONLY into app_builder sessions (via SystemDynamic) so even after
+// "Clear conversation" the builder immediately sees the full app state, files,
+// manifest capabilities, and live runtime status — NEVER secret values.
+func buildAppBuilderContext(store *apps.Store, appID string, liveStatus apps.AppRuntimeStatus, liveErr string) string {
+	appID = strings.TrimSpace(appID)
+	if store == nil || appID == "" {
+		return ""
+	}
+	rec, err := store.LoadApp(appID)
+	if err != nil || rec == nil {
+		return ""
+	}
+	appDir, err := store.AppDir(appID)
+	if err != nil {
+		return ""
+	}
+
+	status := liveStatus
+	if status == "" {
+		status = rec.RuntimeStatus
+		if !rec.HasBackend && rec.Phase == apps.PhaseReady {
+			status = "ready"
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("\n<app_builder_context>\n")
+	fmt.Fprintf(&b, "app_id: %s\n", rec.ID)
+	fmt.Fprintf(&b, "name: %s\n", rec.Manifest.Name)
+	if rec.Manifest.Description != "" {
+		fmt.Fprintf(&b, "description: %s\n", rec.Manifest.Description)
+	}
+	fmt.Fprintf(&b, "category: %s\n", rec.Manifest.Category)
+	fmt.Fprintf(&b, "phase: %s\n", rec.Phase)
+	fmt.Fprintf(&b, "backend_mode: %s\n", rec.Manifest.Backend.Mode)
+	fmt.Fprintf(&b, "runtime_status: %s\n", status)
+	if strings.TrimSpace(liveErr) != "" {
+		fmt.Fprintf(&b, "runtime_error: %s\n", strings.TrimSpace(liveErr))
+	}
+	fmt.Fprintf(&b, "pending_approval: %t\n", rec.PendingApproval)
+	fmt.Fprintf(&b, "has_snapshot: %t\n", rec.HasSnapshot)
+	if rec.BuildHash != "" {
+		fmt.Fprintf(&b, "build_hash: %s\n", rec.BuildHash)
+	}
+	fmt.Fprintf(&b, "has_icon_svg: %t\n", strings.TrimSpace(rec.IconSvg) != "")
+
+	// Summarize manifest capabilities (secret NAMES only, NEVER values).
+	caps := rec.Manifest.Capabilities
+	b.WriteString("manifest_capabilities:\n")
+	fmt.Fprintf(&b, "  ai: %t, storage: %t, notifications: %t, shell: %t\n", caps.AI, caps.Storage, caps.Notifications, caps.Shell)
+	fsMode := caps.FS.Mode
+	if fsMode == "" {
+		fsMode = apps.FsModeSandbox
+	}
+	fmt.Fprintf(&b, "  fs_mode: %s\n", fsMode)
+	if len(caps.FS.Paths) > 0 {
+		var rules []string
+		for _, r := range caps.FS.Paths {
+			rules = append(rules, fmt.Sprintf("%s (%s)", r.Path, r.Access))
+		}
+		fmt.Fprintf(&b, "  fs_paths: %s\n", strings.Join(rules, ", "))
+	}
+	if caps.Network.AllowAllHttps || caps.Network.LocalNetwork || len(caps.Network.Domains) > 0 {
+		fmt.Fprintf(&b, "  network: allowAllHttps=%t, localNetwork=%t, domains=[%s]\n",
+			caps.Network.AllowAllHttps, caps.Network.LocalNetwork, strings.Join(caps.Network.Domains, ", "))
+	}
+	if len(caps.Secrets) > 0 {
+		fmt.Fprintf(&b, "  secret_names: [%s]\n", strings.Join(caps.Secrets, ", "))
+	}
+	if len(rec.Manifest.Backend.Schedules) > 0 {
+		b.WriteString("schedules:\n")
+		for _, sc := range rec.Manifest.Backend.Schedules {
+			fmt.Fprintf(&b, "  - %s (%s -> %s)\n", sc.ID, sc.Cron, sc.Handler)
+		}
+	}
+
+	// List existing source files under frontend/ and backend/ (bounded to 64 files).
+	listSub := func(sub string) []string {
+		root := filepath.Join(appDir, sub)
+		var out []string
+		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
+			if werr != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			rel, rerr := filepath.Rel(appDir, p)
+			if rerr != nil {
+				return nil
+			}
+			var sz int64
+			if fi, ferr := d.Info(); ferr == nil {
+				sz = fi.Size()
+			}
+			out = append(out, fmt.Sprintf("%s (%d bytes)", filepath.ToSlash(rel), sz))
+			if len(out) >= 64 {
+				return filepath.SkipAll
+			}
+			return nil
+		})
+		sort.Strings(out)
+		return out
+	}
+	feFiles := listSub("frontend")
+	beFiles := listSub("backend")
+	if len(feFiles) > 0 {
+		b.WriteString("frontend_files:\n")
+		for _, f := range feFiles {
+			fmt.Fprintf(&b, "  - %s\n", f)
+		}
+	} else {
+		b.WriteString("frontend_files: (none yet)\n")
+	}
+	if len(beFiles) > 0 {
+		b.WriteString("backend_files:\n")
+		for _, f := range beFiles {
+			fmt.Fprintf(&b, "  - %s\n", f)
+		}
+	} else {
+		b.WriteString("backend_files: (none)\n")
+	}
+	b.WriteString("</app_builder_context>\n")
 	return b.String()
 }

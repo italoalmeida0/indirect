@@ -109,7 +109,7 @@ function findIntrinsicHtmlTitleAttrs(src: string, relFile: string): HtmlTitleMat
 }
 
 describe("Indirect Code tooltip coverage & zero native HTML title attributes", () => {
-  test("no intrinsic HTML element in web/src/indirect-code/** uses native title= except iframe[title='Interactive widget']", () => {
+  test("no intrinsic HTML element in web/src/indirect-code/** uses native title= except sandboxed iframes", () => {
     const files = walkFiles(IC_DIR);
     expect(files.length).toBeGreaterThan(20);
 
@@ -120,10 +120,11 @@ describe("Indirect Code tooltip coverage & zero native HTML title attributes", (
       allMatches.push(...findIntrinsicHtmlTitleAttrs(src, rel));
     }
 
-    expect(allMatches).toHaveLength(1);
-    expect(allMatches[0]?.file).toBe("components/generative-ui/renderer.tsx");
-    expect(allMatches[0]?.tag).toBe("iframe");
-    expect(allMatches[0]?.snippet).toContain('title="Interactive widget"');
+    expect(allMatches).toHaveLength(2);
+    const byFile = new Map(allMatches.map((m) => [m.file.replace(/\\/g, "/"), m]));
+    expect(byFile.get("components/generative-ui/renderer.tsx")?.tag).toBe("iframe");
+    expect(byFile.get("components/generative-ui/renderer.tsx")?.snippet).toContain('title="Interactive widget"');
+    expect(byFile.get("components/apps/AppRuntimeFrame.tsx")?.tag).toBe("iframe");
   });
 
   test("composer toolbar, skills matrix, footer, and send/attachment controls carry data-rc-tip", () => {

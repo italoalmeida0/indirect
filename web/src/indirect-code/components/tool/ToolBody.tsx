@@ -12,6 +12,7 @@ import { ToolWidgetBodies } from "./ToolWidgetBodies";
 import { ToolMcpBodies } from "./ToolMcpBodies";
 import { ToolSubagentBodies } from "./ToolSubagentBodies";
 import { ToolSwarmBodies } from "./ToolSwarmBodies";
+import { ToolAppBodies } from "./ToolAppBodies";
 import type { ToolPartProps } from "./toolUnitModel";
 
 const EDIT_TOOL_BODIES: ReadonlySet<string> = new Set([
@@ -44,6 +45,15 @@ const WIDGET_TOOL_BODIES: ReadonlySet<string> = new Set([
   "use_skill",
 ]);
 
+const APP_TOOL_BODIES: ReadonlySet<string> = new Set([
+  "app_stage",
+  "app_manifest_set",
+  "app_backend_test",
+  "app_frontend_lint",
+  "app_deploy",
+  "app_server_logs",
+]);
+
 /** Tools whose body is wrapped prose/cards rather than unwrapped horizontal code/terminal output. */
 const WRAPPED_TOOL_BODIES: ReadonlySet<string> = new Set([
   "explore",
@@ -67,6 +77,12 @@ const WRAPPED_TOOL_BODIES: ReadonlySet<string> = new Set([
   "read_board",
   "swarm_wait",
   "swarm_plan",
+  "app_stage",
+  "app_manifest_set",
+  "app_backend_test",
+  "app_frontend_lint",
+  "app_deploy",
+  "app_server_logs",
 ]);
 
 /**
@@ -119,6 +135,9 @@ export function ToolBody(props: ToolPartProps) {
           </Match>
           <Match when={isSwarmToolName(props.m.name())}>
             <ToolSwarmBodies {...props} />
+          </Match>
+          <Match when={APP_TOOL_BODIES.has(props.m.name())}>
+            <ToolAppBodies {...props} />
           </Match>
         </Switch>
         <ToolFooter facts={props.m.footer()} />

@@ -4,7 +4,7 @@ import { Icon as Iconify } from "../../components/icon";
 import { SegmentedControl } from "../../ds/components/segmented";
 import { press } from "../../ds/motion/press";
 import { copyWithToast, Kbd } from "../../ui";
-import { PluginsCtx, SubagentsCtx, SwarmCtx, useHost, useModal, useSession, useTranscriptCtx, useUI } from "../ctx";
+import { AppsCtx, PluginsCtx, SubagentsCtx, SwarmCtx, useHost, useModal, useSession, useTranscriptCtx, useUI } from "../ctx";
 import {
   countLiveSwarmWorkersTotal,
   countWorkingSwarmWorkers,
@@ -91,6 +91,7 @@ export function WorkspaceSidebar() {
   const m = useModal();
   const ui = useUI();
   const plugins = useContext(PluginsCtx);
+  const apps = useContext(AppsCtx);
   const subagents = useContext(SubagentsCtx);
   const swarm = useContext(SwarmCtx);
   const [narrowViewport, setNarrowViewport] = createSignal(
@@ -185,6 +186,7 @@ export function WorkspaceSidebar() {
     },
     setHistoryView: ui.setHistoryView,
     setPluginsView: ui.setPluginsView,
+    setAppsView: ui.setAppsView,
     closeSidebarOnMobile: ui.closeSidebarOnMobile,
     togglePin: s.togglePin,
     deleteSession: (id, e) => void s.deleteSession(id, e),
@@ -254,10 +256,12 @@ export function WorkspaceSidebar() {
     </Show>
   );
   const currentView = () => s.sidebarView?.() ?? "projects";
+  const isRegularProjectSession = (item: SessionSummary) =>
+    !(s.isTalkSession?.(item) ?? false) && !item.appId && item.kind !== "app_builder";
   const tabSessions = () =>
     currentView() === "talk"
       ? (s.talkSessions?.() ?? [])
-      : (s.sessions?.() ?? []).filter((item) => !(s.isTalkSession?.(item) ?? false));
+      : (s.sessions?.() ?? []).filter(isRegularProjectSession);
   const allTabSelected = () => {
     const list = tabSessions();
     return list.length > 0 && list.every((item) => s.selectedSessions().has(item.id));
@@ -266,7 +270,7 @@ export function WorkspaceSidebar() {
   const projectsTabUnread = () =>
     currentView() === "talk" &&
     (s.sessions?.() ?? []).some(
-      (item) => !(s.isTalkSession?.(item) ?? false) && Boolean(s.isSessionUnread?.(item)),
+      (item) => isRegularProjectSession(item) && Boolean(s.isSessionUnread?.(item)),
     );
   const talkTabUnread = () =>
     currentView() === "projects" &&
@@ -326,7 +330,7 @@ export function WorkspaceSidebar() {
         ui.closeSidebarOnMobile();
       }}
       class={`rc-nav-row text-left cursor-pointer ${
-        s.draftMode?.() && !ui.historyView?.() && !ui.pluginsView?.()
+        s.draftMode?.() && !ui.historyView?.() && !ui.pluginsView?.() && !ui.appsView?.()
           ? "bg-surface-strong/70 font-medium text-fg"
           : "text-fg-secondary hover:text-fg hover:bg-surface-muted/75"
       }`}
@@ -404,6 +408,65 @@ export function WorkspaceSidebar() {
       >
         <span class="shrink-0 font-mono text-2xs text-fg-muted tabular-nums">
           {plugins!.activeCount()}
+        </span>
+      </Show>
+    </button>
+    <button
+      type="button"
+      ref={press}
+      data-nav="apps"
+      aria-current={ui.appsView?.() ? "page" : undefined}
+      aria-label={
+        apps && apps.runningCount() > 0
+          ? `Apps (${apps.runningCount()} running)`
+          : "Apps"
+      }
+      onClick={() => {
+        ui.openAppsView?.();
+        ui.closeSidebarOnMobile();
+      }}
+      class={`rc-nav-row text-left cursor-pointer ${
+        ui.appsView?.()
+          ? "bg-surface-strong/70 font-medium text-fg"
+          : "text-fg-secondary hover:text-fg hover:bg-surface-muted/75"
+      }`}
+    >
+      <span aria-hidden="true" class="rc-nav-icon text-fg-muted">
+        <Iconify icon="iconoven:grid" size={14} />
+      </span>
+      <span class="min-w-0 flex-1 truncate">Apps</span>
+      <Show when={apps && apps.pendingApprovalCount() > 0}>
+        <UnreadDot size="sm" tone="warning" label="App waiting for approval" />
+      </Show>
+      <Show when={apps && apps.pendingApprovalCount() === 0 && apps.buildingCount() > 0}>
+        <RadialSpokeSpinner size={12} class="text-accent" />
+      </Show>
+      <Show
+        when={
+          apps &&
+          apps.pendingApprovalCount() === 0 &&
+          apps.buildingCount() === 0 &&
+          apps.runningCount() > 0
+        }
+      >
+        <span class="inline-flex shrink-0 items-center gap-1.5">
+          <span class="rc-status-beacon" aria-hidden="true" />
+          <span class="font-mono text-2xs text-fg-muted tabular-nums">
+            {apps!.runningCount()}
+          </span>
+        </span>
+      </Show>
+      <Show
+        when={
+          apps &&
+          apps.pendingApprovalCount() === 0 &&
+          apps.buildingCount() === 0 &&
+          apps.runningCount() === 0 &&
+          apps.apps().length > 0
+        }
+      >
+        <span class="shrink-0 font-mono text-2xs text-fg-muted tabular-nums">
+          {apps!.apps().length}
         </span>
       </Show>
     </button>

@@ -735,7 +735,10 @@ describe("Indirect Code Relay and Pairing", () => {
 
       send({ type: "pull", id: 5959, collection: "sessions" });
       const afterCascade = await waitFor((m) => m.type === "pull-response" && m.id === 5959);
-      expect(afterCascade.items.length).toBe(0);
+      const nonAppSessions = (afterCascade.items as Array<{ kind?: string }>).filter(
+        (s) => s.kind !== "app_builder",
+      );
+      expect(nonAppSessions.length).toBe(0);
       // No trace left on the daemon's disk: record file AND attachment folders
       const sessDir = path.join(daemonData, "sessions");
       expect(existsSync(path.join(sessDir, `${sid}.json`))).toBe(false);

@@ -1,5 +1,5 @@
 import { createContext, useContext, type JSX } from "solid-js";
-import type { ChatMessage, HarnessStarterSource, McpServerSummary, PluginSummary, PluginsRouteState, Project, SessionSummary } from "./types";
+import type { AppsRouteState, ChatMessage, HarnessStarterSource, McpServerSummary, PluginSummary, PluginsRouteState, Project, SessionSummary } from "./types";
 import type { WorkspaceStatus } from "./viewTypes";
 import type { Hosts } from "./hooks/useHosts";
 import type { Relay } from "./hooks/useRelay";
@@ -19,6 +19,7 @@ import type { Notice } from "./hooks/useNotice";
 import type { TurnNotify } from "./hooks/useTurnNotify";
 import type { PushSubscription } from "./hooks/usePushSubscription";
 import type { PluginsDomain } from "./hooks/usePlugins";
+import type { AppsDomain } from "./hooks/useApps";
 import type { Subagents } from "./hooks/useSubagents";
 import type { ChildInspector } from "./hooks/useChildInspector";
 import type { SwarmDomain } from "./hooks/useSwarm";
@@ -58,7 +59,7 @@ export interface SessionCtxValue extends Projects {
   returnToParentSession?: () => void;
   draftMode: () => boolean;
   creatingSession: () => boolean;
-  selectSession: (id: string, messageIdx?: number) => void;
+  selectSession: (id: string, messageIdx?: number, opts?: { preserveView?: boolean }) => void;
   startNewConversation: (projectId?: string) => void;
   deleteSession: (id: string, e?: MouseEvent) => void;
   newestSessionProjectId: () => string;
@@ -146,6 +147,11 @@ export interface UICtxValue extends Notice {
   openPluginsView: (route?: Partial<PluginsRouteState>) => void;
   pluginsRoute: () => PluginsRouteState;
   setPluginsRoute: (v: PluginsRouteState | ((p: PluginsRouteState) => PluginsRouteState)) => void;
+  appsView?: () => boolean;
+  setAppsView?: (v: boolean | ((p: boolean) => boolean)) => void;
+  openAppsView?: (route?: Partial<AppsRouteState>) => void;
+  appsRoute?: () => AppsRouteState;
+  setAppsRoute?: (v: AppsRouteState | ((p: AppsRouteState) => AppsRouteState)) => void;
   closeSidebarOnMobile: () => void;
   closeMenus: () => void;
   verboseChat: () => boolean;
@@ -198,6 +204,7 @@ export const [SubagentsCtx, useSubagents] = defineCtx<SubagentsCtxValue>();
 export const [SwarmCtx, useSwarm] = defineCtx<SwarmCtxValue>();
 export const [GoalCtx, useGoalCtx] = defineCtx<GoalCtxValue>();
 export const [PluginsCtx, usePluginsCtx] = defineCtx<PluginsDomain>();
+export const [AppsCtx, useAppsCtx] = defineCtx<AppsDomain>();
 export const [ModalCtx, useModal] = defineCtx<ModalCtxValue>();
 export const [UICtx, useUI] = defineCtx<UICtxValue>();
 
@@ -213,6 +220,7 @@ export interface RemoteCodeProviderValue {
   swarm?: SwarmCtxValue;
   goal?: GoalCtxValue;
   plugins?: PluginsDomain;
+  apps?: AppsDomain;
   modal: ModalCtxValue;
   ui: UICtxValue;
 }
@@ -231,9 +239,11 @@ export function RemoteCodeProvider(props: RemoteCodeProviderValue & { children: 
                     <SwarmCtx.Provider value={props.swarm as SwarmCtxValue}>
                       <GoalCtx.Provider value={props.goal as GoalCtxValue}>
                         <PluginsCtx.Provider value={props.plugins as PluginsDomain}>
-                          <ModalCtx.Provider value={props.modal}>
-                            <UICtx.Provider value={props.ui}>{props.children}</UICtx.Provider>
-                          </ModalCtx.Provider>
+                          <AppsCtx.Provider value={props.apps as AppsDomain}>
+                            <ModalCtx.Provider value={props.modal}>
+                              <UICtx.Provider value={props.ui}>{props.children}</UICtx.Provider>
+                            </ModalCtx.Provider>
+                          </AppsCtx.Provider>
                         </PluginsCtx.Provider>
                       </GoalCtx.Provider>
                     </SwarmCtx.Provider>
@@ -249,4 +259,4 @@ export function RemoteCodeProvider(props: RemoteCodeProviderValue & { children: 
 }
 
 // Re-export of types used in signatures above (avoids scattered imports).
-export type { GatewayModel, SessionSummary, Project, WorkspaceStatus, PluginSummary, McpServerSummary, PluginsRouteState };
+export type { GatewayModel, SessionSummary, Project, WorkspaceStatus, PluginSummary, McpServerSummary, PluginsRouteState, AppsRouteState };

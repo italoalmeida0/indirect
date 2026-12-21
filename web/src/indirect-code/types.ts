@@ -835,6 +835,115 @@ export interface PluginsRouteState {
   };
 }
 
+export type AppCategory =
+  | "games"
+  | "dashboards"
+  | "productivity"
+  | "ai"
+  | "utilities"
+  | "media"
+  | "other";
+
+export type AppBackendMode = "none" | "on-demand" | "always-on";
+
+export type AppRuntimeStatus =
+  | "running"
+  | "starting"
+  | "sleeping"
+  | "stopped"
+  | "error"
+  | "ready";
+
+export type AppPhase = "draft" | "building" | "ready";
+
+export type AppBuildStageId =
+  | "manifest"
+  | "backend"
+  | "frontend"
+  | "verify"
+  | "ready";
+
+export type AppFsAccessMode = "sandbox" | "folders" | "full-pc";
+
+export interface AppFsPathRule {
+  path: string;
+  access: "read" | "read-write";
+}
+
+export interface AppScheduleSpec {
+  id?: string;
+  name?: string;
+  cron?: string;
+  intervalMs?: number;
+  enabled?: boolean;
+  nextRunAt?: number;
+  lastRunAt?: number;
+  description?: string;
+}
+
+export interface AppCapabilities {
+  fsMode: AppFsAccessMode;
+  fsPaths: AppFsPathRule[];
+  allowAllWebsites: boolean;
+  allowedDomains: string[];
+  allowLocalNetwork: boolean;
+  ai: boolean;
+  notifications: boolean;
+  runCommands: boolean;
+  secrets: string[];
+}
+
+export interface AppBuildProgress {
+  stage: AppBuildStageId;
+  label?: string;
+  percent?: number;
+  updatedAt?: number;
+}
+
+export interface AppLogLine {
+  ts: number;
+  level: "info" | "warn" | "error" | "debug";
+  message: string;
+  source?: string;
+}
+
+export interface AppRecord {
+  id: string;
+  hostId: string;
+  name: string;
+  description: string;
+  category: AppCategory;
+  icon?: string;
+  iconSvg?: string;
+  accent?: string;
+  sessionId: string;
+  phase: AppPhase;
+  hasBackend: boolean;
+  backendMode: AppBackendMode;
+  runtimeStatus: AppRuntimeStatus;
+  buildHash: string;
+  version?: string | number;
+  hasSnapshot?: boolean;
+  pendingApproval?: boolean;
+  requestedCapabilities?: AppCapabilities;
+  capabilities: AppCapabilities;
+  schedules: AppScheduleSpec[];
+  buildProgress?: AppBuildProgress;
+  lastError?: string;
+  memoryMb?: number;
+  createdAt: number;
+  updatedAt: number;
+  lastOpenedAt?: number;
+}
+
+export interface AppsRouteState {
+  appId: string;
+  viewMode: "app" | "session";
+  inspectorOpen: boolean;
+  inspectorTab: "status" | "permissions" | "logs";
+  draftNew?: boolean;
+}
+
 export interface ToolUnit {
   id?: string;
   call?: ContentBlock;

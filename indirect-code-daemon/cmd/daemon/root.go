@@ -33,6 +33,7 @@ type root struct {
 	projects   *projectsActor
 	plugins    *pluginsActor
 	mcpSup     *mcpSupervisor
+	appsSup    *appsSupervisor
 	pdfIngest       *pdfIngestService
 	secrets         *secretsStore
 	vaultHandoffKey []byte
@@ -99,7 +100,7 @@ func (r *root) bootActors() {
 	r.ws = newWSActor()
 	r.bgSup = newBGSupervisor(r.dataDir)
 	r.projects = newProjectsActor(r.dataDir)
-	activeControlPorts := func() map[int]struct{} {
+	baseControlPorts := func() map[int]struct{} {
 		var base map[int]struct{}
 		if r.bgSup != nil {
 			base = r.bgSup.ActiveControlPorts()
@@ -117,6 +118,24 @@ func (r *root) bootActors() {
 		}
 		return out
 	}
+	activeControlPorts := func() map[int]struct{} {
+		base := baseControlPorts()
+		var appPorts map[int]struct{}
+		if r.appsSup != nil {
+			appPorts = r.appsSup.ActiveControlPorts()
+		}
+		if len(base) == 0 && len(appPorts) == 0 {
+			return nil
+		}
+		out := make(map[int]struct{}, len(base)+len(appPorts))
+		for p := range base {
+			out[p] = struct{}{}
+		}
+		for p := range appPorts {
+			out[p] = struct{}{}
+		}
+		return out
+	}
 	r.mcpSup = newMCPSupervisor(r.rootDir(), r.dataDir, r.configPathDir(), &r.cfg, activeControlPorts)
 	r.plugins = newPluginsActor(r.rootDir(), r.dataDir, r.configPathDir(), &r.cfg)
 	r.pdfIngest = newPDFIngestService(r.rootDir(), newWazeroPDFBackend(filepath.Join(r.rootDir(), "cache", "wazero-pdf")))
@@ -127,11 +146,13 @@ func (r *root) bootActors() {
 		clear(r.vaultHandoffKey)
 		r.vaultHandoffKey = nil
 	}
+	r.appsSup = newAppsSupervisor(r.rootDir(), r.dataDir, r.configPathDir(), &r.cfg, r.secrets, baseControlPorts)
 	r.sessionSup = newSessionSupervisor(r.dataDir, &r.cfg, r.ws, r.bgSup)
 	r.subagents = newSubagentSupervisor(r.dataDir, &r.cfg, r.sessionSup, r.bgSup)
 	r.swarms = newSwarmSupervisor(r.dataDir, &r.cfg, r.sessionSup, r.bgSup)
 	r.sessionSup.plugins = r.plugins
 	r.sessionSup.mcpSup = r.mcpSup
+	r.sessionSup.appsSup = r.appsSup
 	r.sessionSup.pdfIngest = r.pdfIngest
 	r.sessionSup.secrets = r.secrets
 	r.sessionSup.subagents = r.subagents
@@ -206,6 +227,10 @@ func (r *root) bootActors() {
 	r.projects.hostID = hostOf
 	r.projects.onEvent = notifyTo
 	r.projects.purgeSession = r.admin.purgeSession
+	r.appsSup.admin = r.admin
+	r.appsSup.emit = emitTo
+	r.appsSup.notify = notifyTo
+	r.appsSup.hostID = hostOf
 
 	// WS dispatch server.
 	r.server = newWSServer(r.dataDir, &r.cfg, r.sessionSup, r.bgSup, r.projects, r.admin, r.ws)
@@ -213,6 +238,7 @@ func (r *root) bootActors() {
 	r.server.configDir = r.configPathDir()
 	r.server.plugins = r.plugins
 	r.server.mcpSup = r.mcpSup
+	r.server.appsSup = r.appsSup
 	r.server.secrets = r.secrets
 	r.server.secretsTransport = newSecretsTransportStore(r.configPathDir())
 	r.server.subagents = r.subagents
@@ -224,7 +250,7 @@ func (r *root) bootActors() {
 	go r.watchdogLoop()
 
 	for _, child := range []interface{ run(*sync.WaitGroup) }{
-		r.projects, r.ws, r.bgSup, r.subagents, r.swarms, r.mcpSup, r.plugins,
+		r.projects, r.ws, r.bgSup, r.subagents, r.swarms, r.mcpSup, r.plugins, r.appsSup,
 	} {
 		r.wg.Add(1)
 		go child.run(&r.wg)
@@ -360,6 +386,25 @@ func (r *root) watchdogLoop() {
 				}
 			}()
 			round["mcp"] = infraHealth{Alive: mcpOK}
+		}
+		// apps supervisor: control ping.
+		if r.appsSup != nil {
+			appsOK := false
+			func() {
+				defer func() { _ = recover() }()
+				reply := make(chan any, 1)
+				select {
+				case r.appsSup.control <- appsPingMsg{Reply: reply}:
+				case <-time.After(5 * time.Second):
+					return
+				}
+				select {
+				case <-reply:
+					appsOK = true
+				case <-time.After(5 * time.Second):
+				}
+			}()
+			round["apps"] = infraHealth{Alive: appsOK}
 		}
 		if r.subagents != nil {
 			saH := infraHealth{}

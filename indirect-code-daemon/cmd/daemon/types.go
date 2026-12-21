@@ -247,8 +247,9 @@ type SessionRecord struct {
 	SeenSeq       int64  `json:"seenSeq,omitempty"`
 	AttentionKind string `json:"attentionKind,omitempty"`
 
-	// Additive multi-agent / subagent / swarm / harness-assistant metadata (empty = regular "main" session).
-	SessionKind     string `json:"sessionKind,omitempty"`     // "" | "main" | "subagent" | "swarm_worker" | "harness_assistant"
+	// Additive multi-agent / subagent / swarm / harness-assistant / app-builder metadata (empty = regular "main" session).
+	SessionKind     string `json:"sessionKind,omitempty"`     // "" | "main" | "subagent" | "swarm_worker" | "harness_assistant" | "app_builder"
+	AppID           string `json:"appId,omitempty"`           // owning Personal App ID when SessionKind == "app_builder"
 	ParentSessionID string `json:"parentSessionId,omitempty"` // direct parent session ID
 	RootSessionID   string `json:"rootSessionId,omitempty"`   // root user session ID
 	SwarmID         string `json:"swarmId,omitempty"`         // owning swarm ID (Phase 2)
@@ -342,8 +343,9 @@ type SessionSummary struct {
 	SeenSeq       int64  `json:"seenSeq,omitempty"`
 	AttentionKind string `json:"attentionKind,omitempty"`
 
-	// Parent rollup and optional session-kind fields for multi-agent sessions.
+	// Parent rollup and optional session-kind fields for multi-agent / app-builder sessions.
 	Kind            string          `json:"kind,omitempty"`
+	AppID           string          `json:"appId,omitempty"`
 	ParentSessionID string          `json:"parentSessionId,omitempty"`
 	SubagentCount   *SubagentRollup `json:"subagentCount,omitempty"`
 	SwarmSummary    *SwarmRollup    `json:"swarmSummary,omitempty"`
@@ -384,6 +386,7 @@ const (
 	SessionKindMain        = "main"
 	SessionKindSubagent    = "subagent"
 	SessionKindSwarmWorker = "swarm_worker"
+	SessionKindAppBuilder  = "app_builder"
 )
 
 func isChildSessionKind(kind string) bool {
@@ -400,6 +403,14 @@ func isHarnessAssistantSession(kind string) bool {
 
 func isHarnessAssistantRecord(rec *SessionRecord) bool {
 	return rec != nil && isHarnessAssistantSession(rec.SessionKind)
+}
+
+func isAppBuilderSession(kind string) bool {
+	return kind == SessionKindAppBuilder
+}
+
+func isAppBuilderRecord(rec *SessionRecord) bool {
+	return rec != nil && isAppBuilderSession(rec.SessionKind)
 }
 
 // SubagentRollup summarizes active/total/attention-needed subagents on a parent session.
