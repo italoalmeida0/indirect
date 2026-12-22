@@ -249,7 +249,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                       {footerTag()}
                     </span>
                   </Show>
-                  <div class="flex items-center gap-1.5 ml-auto shrink-0">
+                  <div class="flex items-center gap-1.5 ml-auto min-w-0 max-w-full">
                     <Show when={isActive() && props.ctx.cancelSubagent}>
                       <ConfirmButton
                         label="Stop"
@@ -268,7 +268,7 @@ export function ToolSubagentBodies(props: ToolPartProps) {
                         data-rc-tip="Open subagent session"
                         aria-label={`Open ${view().role}`}
                         onClick={() => props.ctx.inspectSubagent?.(view().sessionId)}
-                        class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5"
+                        class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1.5 shrink-0"
                       >
                         <Iconify icon="iconoven:arrow-up-right" size={12} class="shrink-0" />
                         <span class="ui-button-label">Open</span>

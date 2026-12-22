@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { springCurve } from "../web/src/ds/motion/animate";
+import { createInlineMorph } from "../web/src/ds/motion/morph";
+import { setReducedMotionOverride } from "../web/src/ds/motion/reduced";
 import { motionTokens } from "../web/src/ds/motion/tokens";
 import { rovingIndex } from "../web/src/ds/primitives/a11y";
 
@@ -143,5 +145,238 @@ describe("design-system warning/amber tokens", () => {
     for (const surface of [bgRgb, surfRgb, surfRaisedRgb, surfMutedRgb, subtleOnSurf]) {
       expect(contrast(warnRgb, surface)).toBeGreaterThanOrEqual(4.5);
     }
+  });
+});
+
+describe("inline confirm horizontal morph", () => {
+  const origGetComputedStyle = globalThis.getComputedStyle;
+
+  beforeEach(() => {
+    globalThis.getComputedStyle = ((el: Element) => {
+      const style = (el as HTMLElement).style as unknown as Record<string, string>;
+      return new Proxy(style ?? {}, {
+        get(target, prop: string) {
+          return target[prop] ?? "";
+        },
+      }) as unknown as CSSStyleDeclaration;
+    }) as typeof getComputedStyle;
+  });
+
+  afterEach(() => {
+    globalThis.getComputedStyle = origGetComputedStyle;
+    setReducedMotionOverride(null);
+  });
+
+  interface MockAnim {
+    keyframes: Keyframe[];
+    cancelled: boolean;
+    onfinish: (() => void) | null;
+    oncancel: (() => void) | null;
+    cancel: () => void;
+    finish: () => void;
+  }
+
+  function makeMockPair(initialRect: { width: number; top: number }) {
+    let rect = { ...initialRect };
+    const animations: MockAnim[] = [];
+    const rootStyle: Record<string, string> = {};
+    const trackStyle: Record<string, string> = {};
+    const dataset: Record<string, string> = {};
+    let probeTopOverride: ((width: string) => number) | null = null;
+
+    const root = {
+      isConnected: true,
+      style: rootStyle,
+      dataset,
+      getBoundingClientRect() {
+        const top = probeTopOverride && rootStyle.width ? probeTopOverride(rootStyle.width) : rect.top;
+        return { width: rect.width, top, height: 24, left: 0, right: rect.width, bottom: top + 24 };
+      },
+      animate(keyframes: Keyframe[]) {
+        const anim: MockAnim = {
+          keyframes,
+          cancelled: false,
+          onfinish: null,
+          oncancel: null,
+          cancel() {
+            anim.cancelled = true;
+            anim.oncancel?.();
+          },
+          finish() {
+            anim.onfinish?.();
+          },
+        };
+        animations.push(anim);
+        return anim as unknown as Animation;
+      },
+    } as unknown as HTMLElement;
+
+    const track = {
+      isConnected: true,
+      style: trackStyle,
+      getBoundingClientRect() {
+        return { width: rect.width, top: rect.top, height: 24, left: 0, right: rect.width, bottom: rect.top + 24 };
+      },
+    } as unknown as HTMLElement;
+
+    return {
+      root,
+      track,
+      rootStyle,
+      trackStyle,
+      dataset,
+      animations,
+      setRect(next: { width: number; top: number }) {
+        rect = { ...next };
+      },
+      setProbeTop(fn: ((width: string) => number) | null) {
+        probeTopOverride = fn;
+      },
+    };
+  }
+
+  test("same-line morph locks inner track width during transition and cleans up on finish", async () => {
+    setReducedMotionOverride(false);
+    const mock = makeMockPair({ width: 44, top: 100 });
+    const morph = createInlineMorph(() => mock.root, () => mock.track);
+
+    morph.prepare();
+    mock.setRect({ width: 196, top: 100 });
+    await Promise.resolve();
+
+    expect(mock.animations).toHaveLength(1);
+    expect(mock.animations[0]!.keyframes).toEqual([{ width: "44px" }, { width: "196px" }]);
+    expect(mock.trackStyle.width).toBe("196px");
+    expect(mock.trackStyle.maxWidth).toBe("none");
+    expect(mock.trackStyle.flexShrink).toBe("0");
+    expect(mock.dataset.confirmMorphing).toBe("true");
+
+    mock.animations[0]!.finish();
+    await Promise.resolve();
+
+    expect(mock.rootStyle.width).toBe("");
+    expect(mock.trackStyle.width).toBe("");
+    expect(mock.trackStyle.maxWidth).toBe("");
+    expect(mock.trackStyle.flexShrink).toBe("");
+    expect(mock.dataset.confirmMorphing).toBeUndefined();
+    setReducedMotionOverride(null);
+  });
+
+  test("interrupting a running morph cancels the prior animation before measuring new resting width", async () => {
+    setReducedMotionOverride(false);
+    const mock = makeMockPair({ width: 44, top: 100 });
+    const morph = createInlineMorph(() => mock.root, () => mock.track);
+
+    morph.prepare();
+    mock.setRect({ width: 196, top: 100 });
+    await Promise.resolve();
+    expect(mock.animations).toHaveLength(1);
+
+    // Mid-flight width is 120px when user cancels back to 44px
+    mock.setRect({ width: 120, top: 100 });
+    morph.prepare();
+    mock.setRect({ width: 44, top: 100 });
+    await Promise.resolve();
+
+    expect(mock.animations[0]!.cancelled).toBe(true);
+    expect(mock.animations).toHaveLength(2);
+    expect(mock.animations[1]!.keyframes).toEqual([{ width: "120px" }, { width: "44px" }]);
+    expect(mock.trackStyle.width).toBe("44px");
+
+    morph.cancel();
+    expect(mock.animations[1]!.cancelled).toBe(true);
+    expect(mock.rootStyle.width).toBe("");
+    expect(mock.trackStyle.width).toBe("");
+    expect(mock.dataset.confirmMorphing).toBeUndefined();
+    setReducedMotionOverride(null);
+  });
+
+  test("flex-wrap line jump uses clip-path reveal instead of teleporting lines mid-animation", async () => {
+    setReducedMotionOverride(false);
+    const mock = makeMockPair({ width: 44, top: 100 });
+    const morph = createInlineMorph(() => mock.root, () => mock.track);
+
+    morph.prepare();
+    // At resting width 220px, parent flex-wrap moves root onto line 2 (top: 132),
+    // while setting width: 44px pulls it back to line 1 (top: 100).
+    mock.setRect({ width: 220, top: 132 });
+    mock.setProbeTop((w) => (w === "44px" ? 100 : 132));
+    await Promise.resolve();
+
+    expect(mock.animations).toHaveLength(1);
+    expect(mock.animations[0]!.keyframes).toEqual([
+      { clipPath: "inset(-6px -4px -6px 100%)", opacity: "0.2" },
+      { clipPath: "inset(-6px -4px -6px 0%)", opacity: "1" },
+    ]);
+    expect(mock.trackStyle.width).toBe("");
+
+    mock.animations[0]!.finish();
+    await Promise.resolve();
+    expect(mock.rootStyle.clipPath).toBe("");
+    expect(mock.rootStyle.opacity).toBe("");
+    setReducedMotionOverride(null);
+  });
+
+  test("collapsing back onto a higher shared line settles in place without crushing siblings", async () => {
+    setReducedMotionOverride(false);
+    const mock = makeMockPair({ width: 240, top: 140 });
+    const morph = createInlineMorph(() => mock.root, () => mock.track);
+
+    morph.prepare();
+    mock.setRect({ width: 72, top: 100 });
+    await Promise.resolve();
+
+    expect(mock.animations).toHaveLength(1);
+    expect(mock.animations[0]!.keyframes).toEqual([
+      { opacity: "0.45", translate: "-4px 0px" },
+      { opacity: "1", translate: "0px 0px" },
+    ]);
+    expect(mock.rootStyle.width).toBe("");
+
+    mock.animations[0]!.finish();
+    await Promise.resolve();
+    expect(mock.rootStyle.opacity).toBe("");
+    expect(mock.rootStyle.translate).toBe("");
+    setReducedMotionOverride(null);
+  });
+
+  test("reduced motion skips animations and leaves zero inline styles", async () => {
+    setReducedMotionOverride(true);
+    const mock = makeMockPair({ width: 44, top: 100 });
+    const morph = createInlineMorph(() => mock.root, () => mock.track);
+
+    morph.prepare();
+    mock.setRect({ width: 196, top: 100 });
+    await Promise.resolve();
+
+    expect(mock.animations).toHaveLength(0);
+    expect(mock.rootStyle.width).toBe("");
+    expect(mock.trackStyle.width).toBe("");
+    setReducedMotionOverride(null);
+  });
+
+  test("DS and app stylesheets never re-enable flex-wrap on inline confirm elements", () => {
+    const read = (rel: string) => readFileSync(path.join(import.meta.dir, "..", rel), "utf8");
+    const dsCss = read("web/src/ds/components.css");
+    expect(dsCss).toContain(".ui-confirm {");
+    expect(dsCss).toContain(".ui-confirm-track {");
+    expect(dsCss).toContain(".ui-confirm-question {");
+
+    for (const cssPath of [
+      "web/src/styles/swarm.css",
+      "web/src/styles/agents.css",
+      "web/src/styles/inventory.css",
+    ]) {
+      const css = read(cssPath);
+      expect(css).not.toMatch(/(?<!:has\()\[data-confirm-phase="confirm"\](?!\))[^{]*\{[^}]*flex-wrap:\s*wrap/);
+      expect(css).not.toMatch(/(?<!:has\()\[data-confirm-phase="confirm"\](?!\))[^{]*\{[^}]*white-space:\s*normal/);
+    }
+
+    const overlaySrc = read("web/src/ds/components/overlay.tsx");
+    const inventorySrc = read("web/src/indirect-code/components/plugins/Inventory.tsx");
+    expect(overlaySrc).toContain("createInlineMorph");
+    expect(overlaySrc).not.toContain("root.scrollWidth");
+    expect(inventorySrc).toContain("createInlineMorph");
+    expect(inventorySrc).not.toContain("root.scrollWidth");
   });
 });

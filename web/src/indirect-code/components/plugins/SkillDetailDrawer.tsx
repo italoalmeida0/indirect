@@ -450,6 +450,7 @@ export function SkillDetailDrawer(props: { hostOnline: () => boolean }) {
               question={`Delete ${resolvedDisplay()}?`}
               confirmLabel="Delete"
               size="xs"
+              class="ml-auto"
               disabled={!props.hostOnline()}
               onConfirm={async () => {
                 const ok = await p.deleteSkill({

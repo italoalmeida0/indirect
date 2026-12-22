@@ -7,14 +7,6 @@
   min-height: 1.625rem;
 }
 
-/* Subagent tool card inside transcript: keep ConfirmButton morph bounded inside card width. */
-.rc-subagent-card [data-confirm-phase="confirm"],
-.rc-child-header-actions [data-confirm-phase="confirm"] {
-  max-width: 100%;
-  flex-wrap: wrap;
-  white-space: normal;
-}
-
 /* Quiet danger styling for inline Stop/Kill triggers inside cards & child header actions. */
 :is(.rc-subagent-card, .rc-child-header-actions) .ui-button-danger:not(:hover) {
   color: var(--text-secondary);

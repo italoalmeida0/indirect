@@ -418,13 +418,8 @@ button.rc-status-pill {
   }
 }
 
-.rc-inventory-actions { max-width: 100%; }
-:is(.rc-inventory, .rc-inspector) [data-confirm-phase="confirm"] {
-  max-width: 100%;
-  flex-wrap: wrap;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
+.rc-inventory-actions { min-width: 0; max-width: 100%; }
+.rc-row-secondary-actions { min-width: 0; max-width: 100%; }
 .rc-inventory-row:has([data-confirm-phase="confirm"]) { flex-wrap: wrap; }
 .rc-inventory-row:has([data-confirm-phase="confirm"]) .rc-inventory-actions {
   flex-basis: 100%;
@@ -873,10 +868,6 @@ button.rc-status-pill {
 .rc-app-inspector .ui-button-xs {
   min-height: 28px;
   padding-inline: 0.625rem;
-}
-.rc-app-inspector [data-confirm-phase="confirm"] {
-  flex-wrap: nowrap;
-  white-space: nowrap;
 }
 .rc-app-inspector .rc-inventory-row:has([data-confirm-phase="confirm"]) {
   row-gap: var(--space-2);

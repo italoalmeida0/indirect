@@ -95,13 +95,6 @@
   background: var(--surface);
 }
 
-.rc-swarm-member-row [data-confirm-phase="confirm"],
-.rc-swarm-drill-header [data-confirm-phase="confirm"] {
-  max-width: 100%;
-  flex-wrap: wrap;
-  white-space: normal;
-}
-
 /* Board feed message rows & left accent markers */
 .rc-swarm-board-msg {
   border-radius: var(--radius-control);
@@ -375,6 +368,13 @@
   }
   .rc-swarm-tabs .ui-tab {
     padding-inline: 0.45rem;
+  }
+}
+
+@container (max-width: 24rem) {
+  .rc-swarm-member-actions:has([data-confirm-phase="confirm"]) {
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 }
 

@@ -1797,7 +1797,7 @@ export function ConfirmButton(props) {
 
   return h(
     "span",
-    { style: { display: "inline-flex", alignItems: "center", gap: 6 } },
+    { style: { display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "nowrap", whiteSpace: "nowrap" } },
     h(
       "button",
       {

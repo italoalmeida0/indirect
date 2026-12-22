@@ -489,6 +489,7 @@ export function McpServerDetailDrawer(props: { hostOnline: () => boolean }) {
               question={`Remove ${name()}?`}
               confirmLabel="Remove"
               size="xs"
+              class="ml-auto"
               disabled={!props.hostOnline()}
               onConfirm={async () => {
                 const ok = await p.removeMcpServer({

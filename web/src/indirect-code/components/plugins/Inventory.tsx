@@ -2,9 +2,8 @@ import { children, createMemo, createSignal, onCleanup, Show, type JSX } from "s
 import { Icon } from "../../../components/icon";
 import type { BadgeTone } from "../../../ds/components/controls";
 import { Menu } from "../../../ds/components/menu";
-import { animate } from "../../../ds/motion/animate";
+import { createInlineMorph } from "../../../ds/motion/morph";
 import { press } from "../../../ds/motion/press";
-import { motionTokens } from "../../../ds/motion/tokens";
 
 /** Uniform symmetric middle-dot separator for metadata rows (pair with gap-1.5). */
 export function MetaDot(props: { class?: string }) {
@@ -287,28 +286,18 @@ export function RowConfirmDelete(props: {
 }) {
   const [phase, setPhase] = createSignal<"idle" | "confirm" | "busy" | "done" | "error">("idle");
   let root: HTMLSpanElement | undefined;
+  let track: HTMLSpanElement | undefined;
   let transitioning = false;
   let resetTimer: number | undefined;
+  const morph = createInlineMorph(() => root, () => track);
 
   onCleanup(() => {
+    morph.cancel();
     if (resetTimer !== undefined) window.clearTimeout(resetTimer);
   });
 
-  const morph = () => {
-    if (!root) return;
-    const from = root.getBoundingClientRect().width;
-    queueMicrotask(() => {
-      if (!root) return;
-      const to = root.scrollWidth;
-      animate(root, { width: `${to}px` }, motionTokens.spring.morph, {
-        from: { width: `${from}px` },
-        clear: ["width"],
-      });
-    });
-  };
-
   const go = (next: ReturnType<typeof phase>) => {
-    morph();
+    morph.prepare();
     transitioning = next === "confirm";
     setPhase(next);
   };
@@ -329,7 +318,7 @@ export function RowConfirmDelete(props: {
     <span
       ref={root}
       data-confirm-phase={phase()}
-      class="inline-flex items-center gap-1.5 overflow-hidden whitespace-nowrap"
+      class="ui-confirm"
       onKeyDown={(event) => {
         if (event.key === "Escape" && phase() === "confirm") {
           event.stopPropagation();
@@ -346,54 +335,56 @@ export function RowConfirmDelete(props: {
         });
       }}
     >
-      <Show when={phase() === "idle"}>
-        <button
-          type="button"
-          ref={press}
-          disabled={props.disabled}
-          onClick={() => go("confirm")}
-          class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-danger-subtle hover:text-danger disabled:opacity-45"
-          aria-label={props.ariaLabel}
-          data-rc-tip={props.tip ?? props.ariaLabel}
-        >
-          <Icon icon="iconoven:trash" size={13} />
-        </button>
-      </Show>
-      <Show when={phase() === "confirm"}>
-        <span class="text-xs text-fg-secondary px-1">{props.question}</span>
-        <button
-          type="button"
-          ref={press}
-          class="ui-button ui-button-ghost ui-button-xs"
-          onClick={() => go("idle")}
-        >
-          <span class="ui-button-label">Cancel</span>
-        </button>
-        <button
-          type="button"
-          ref={(el) => {
-            press(el);
-            queueMicrotask(() => {
-              if (phase() === "confirm") el.focus({ preventScroll: true });
-              transitioning = false;
-            });
-          }}
-          class="ui-button ui-button-danger-solid ui-button-xs"
-          onClick={() => void confirm()}
-        >
-          <span class="ui-button-label">{props.confirmLabel ?? "Remove"}</span>
-        </button>
-      </Show>
-      <Show when={phase() === "busy"}>
-        <span class="ui-button ui-button-secondary ui-button-xs" aria-busy="true" role="status" aria-label="Working">
-          <span class="ui-spinner" />
-        </span>
-      </Show>
-      <Show when={phase() === "done" || phase() === "error"}>
-        <span class={`text-xs px-1.5 ${phase() === "done" ? "text-success" : "text-danger"}`} role="status">
-          {phase() === "done" ? "Done" : "Failed"}
-        </span>
-      </Show>
+      <span ref={track} class="ui-confirm-track">
+        <Show when={phase() === "idle"}>
+          <button
+            type="button"
+            ref={press}
+            disabled={props.disabled}
+            onClick={() => go("confirm")}
+            class="ui-icon-button h-7 w-7 rounded-lg text-fg-muted hover:bg-danger-subtle hover:text-danger disabled:opacity-45"
+            aria-label={props.ariaLabel}
+            data-rc-tip={props.tip ?? props.ariaLabel}
+          >
+            <Icon icon="iconoven:trash" size={13} />
+          </button>
+        </Show>
+        <Show when={phase() === "confirm"}>
+          <span class="ui-confirm-question text-xs text-fg-secondary px-1">{props.question}</span>
+          <button
+            type="button"
+            ref={press}
+            class="ui-button ui-button-ghost ui-button-xs"
+            onClick={() => go("idle")}
+          >
+            <span class="ui-button-label">Cancel</span>
+          </button>
+          <button
+            type="button"
+            ref={(el) => {
+              press(el);
+              queueMicrotask(() => {
+                if (phase() === "confirm") el.focus({ preventScroll: true });
+                transitioning = false;
+              });
+            }}
+            class="ui-button ui-button-danger-solid ui-button-xs"
+            onClick={() => void confirm()}
+          >
+            <span class="ui-button-label">{props.confirmLabel ?? "Remove"}</span>
+          </button>
+        </Show>
+        <Show when={phase() === "busy"}>
+          <span class="ui-button ui-button-secondary ui-button-xs" aria-busy="true" role="status" aria-label="Working">
+            <span class="ui-spinner" />
+          </span>
+        </Show>
+        <Show when={phase() === "done" || phase() === "error"}>
+          <span class={`text-xs px-1.5 ${phase() === "done" ? "text-success" : "text-danger"}`} role="status">
+            {phase() === "done" ? "Done" : "Failed"}
+          </span>
+        </Show>
+      </span>
     </span>
   );
 }
@@ -414,28 +405,18 @@ export function InventoryConfirmButton(props: {
 }) {
   const [phase, setPhase] = createSignal<"idle" | "confirm" | "busy" | "done" | "error">("idle");
   let root: HTMLSpanElement | undefined;
+  let track: HTMLSpanElement | undefined;
   let transitioning = false;
   let resetTimer: number | undefined;
+  const morph = createInlineMorph(() => root, () => track);
 
   onCleanup(() => {
+    morph.cancel();
     if (resetTimer !== undefined) window.clearTimeout(resetTimer);
   });
 
-  const morph = () => {
-    if (!root) return;
-    const from = root.getBoundingClientRect().width;
-    queueMicrotask(() => {
-      if (!root) return;
-      const to = root.scrollWidth;
-      animate(root, { width: `${to}px` }, motionTokens.spring.morph, {
-        from: { width: `${from}px` },
-        clear: ["width"],
-      });
-    });
-  };
-
   const go = (next: ReturnType<typeof phase>) => {
-    morph();
+    morph.prepare();
     transitioning = next === "confirm";
     setPhase(next);
   };
@@ -458,7 +439,7 @@ export function InventoryConfirmButton(props: {
     <span
       ref={root}
       data-confirm-phase={phase()}
-      class={`inline-flex items-center gap-1.5 overflow-hidden whitespace-nowrap ${props.class ?? ""}`}
+      class={`ui-confirm ${props.class ?? ""}`}
       onKeyDown={(event) => {
         if (event.key === "Escape" && phase() === "confirm") {
           event.stopPropagation();
@@ -475,63 +456,65 @@ export function InventoryConfirmButton(props: {
         });
       }}
     >
-      <Show when={phase() === "idle"}>
-        <button
-          type="button"
-          ref={press}
-          disabled={props.disabled}
-          class={`ui-button ui-button-danger ui-button-${size()}`}
-          onClick={() => go("confirm")}
-        >
-          <span class="ui-button-label">
-            <Show when={props.icon}>{(ic) => <Icon icon={ic()} size={12} />}</Show>
-            <span>{props.label}</span>
+      <span ref={track} class="ui-confirm-track">
+        <Show when={phase() === "idle"}>
+          <button
+            type="button"
+            ref={press}
+            disabled={props.disabled}
+            class={`ui-button ui-button-danger ui-button-${size()}`}
+            onClick={() => go("confirm")}
+          >
+            <span class="ui-button-label">
+              <Show when={props.icon}>{(ic) => <Icon icon={ic()} size={12} />}</Show>
+              <span>{props.label}</span>
+            </span>
+          </button>
+        </Show>
+        <Show when={phase() === "confirm"}>
+          <span class="ui-confirm-question text-xs text-fg-secondary px-1">{props.question}</span>
+          <button
+            type="button"
+            ref={press}
+            class={`ui-button ui-button-ghost ui-button-${size()}`}
+            onClick={() => go("idle")}
+          >
+            <span class="ui-button-label">Cancel</span>
+          </button>
+          <button
+            type="button"
+            ref={(el) => {
+              press(el);
+              queueMicrotask(() => {
+                if (phase() === "confirm") el.focus({ preventScroll: true });
+                transitioning = false;
+              });
+            }}
+            class={`ui-button ui-button-danger-solid ui-button-${size()}`}
+            onClick={() => void confirm()}
+          >
+            <span class="ui-button-label">{props.confirmLabel ?? props.label}</span>
+          </button>
+        </Show>
+        <Show when={phase() === "busy"}>
+          <span
+            class={`ui-button ui-button-secondary ui-button-${size()}`}
+            aria-busy="true"
+            role="status"
+            aria-label="Working"
+          >
+            <span class="ui-spinner" />
           </span>
-        </button>
-      </Show>
-      <Show when={phase() === "confirm"}>
-        <span class="text-xs text-fg-secondary px-1">{props.question}</span>
-        <button
-          type="button"
-          ref={press}
-          class={`ui-button ui-button-ghost ui-button-${size()}`}
-          onClick={() => go("idle")}
-        >
-          <span class="ui-button-label">Cancel</span>
-        </button>
-        <button
-          type="button"
-          ref={(el) => {
-            press(el);
-            queueMicrotask(() => {
-              if (phase() === "confirm") el.focus({ preventScroll: true });
-              transitioning = false;
-            });
-          }}
-          class={`ui-button ui-button-danger-solid ui-button-${size()}`}
-          onClick={() => void confirm()}
-        >
-          <span class="ui-button-label">{props.confirmLabel ?? props.label}</span>
-        </button>
-      </Show>
-      <Show when={phase() === "busy"}>
-        <span
-          class={`ui-button ui-button-secondary ui-button-${size()}`}
-          aria-busy="true"
-          role="status"
-          aria-label="Working"
-        >
-          <span class="ui-spinner" />
-        </span>
-      </Show>
-      <Show when={phase() === "done" || phase() === "error"}>
-        <span
-          class={`text-xs px-1.5 ${phase() === "done" ? "text-success" : "text-danger"}`}
-          role="status"
-        >
-          {phase() === "done" ? "Done" : "Failed. Try again"}
-        </span>
-      </Show>
+        </Show>
+        <Show when={phase() === "done" || phase() === "error"}>
+          <span
+            class={`text-xs px-1.5 ${phase() === "done" ? "text-success" : "text-danger"}`}
+            role="status"
+          >
+            {phase() === "done" ? "Done" : "Failed. Try again"}
+          </span>
+        </Show>
+      </span>
     </span>
   );
 }

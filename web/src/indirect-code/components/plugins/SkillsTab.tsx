@@ -521,6 +521,7 @@ export function SkillsTab(props: {
                               <Button
                                 variant="secondary"
                                 size="xs"
+                                class="shrink-0"
                                 disabled={!props.hostOnline()}
                                 onClick={() =>
                                   p.openEditSkillModal({ mode: "fix", stem: entry.stem })

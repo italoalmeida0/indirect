@@ -404,7 +404,7 @@ function MemberRow(props: {
         </div>
 
         {/* Preview + Open full session + inline 2-step ConfirmButton Kill */}
-        <div class="flex items-center gap-1.5 shrink-0 ml-auto">
+        <div class="rc-swarm-member-actions flex items-center gap-1.5 ml-auto min-w-0 max-w-full">
           <Show when={canInspect()}>
             <Show
               when={!isCurrentlyViewing()}
@@ -426,7 +426,7 @@ function MemberRow(props: {
                 data-rc-tip={`Preview ${props.member.name} transcript`}
                 aria-label={`Preview ${props.member.name}`}
                 onClick={() => swarm?.inspectMember(props.member.name)}
-                class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
+                class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 shrink-0"
               >
                 <Iconify icon="iconoven:eye" size={11} class="shrink-0" />
                 <span class="ui-button-label">Preview</span>
@@ -439,7 +439,7 @@ function MemberRow(props: {
                   data-rc-tip={`Open ${props.member.name} in full screen`}
                   aria-label={`Open ${props.member.name}`}
                   onClick={() => session!.openChildSession!(props.member.conversationId)}
-                  class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1"
+                  class="ui-button ui-button-secondary ui-button-xs inline-flex items-center gap-1 shrink-0"
                 >
                   <Iconify icon="iconoven:arrow-up-right" size={11} class="shrink-0" />
                   <span class="ui-button-label">Open</span>

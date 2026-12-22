@@ -471,7 +471,7 @@ function WorkspaceHeader() {
 
         {/* Inline child Stop / Kill actions */}
         <Show when={isChild() && !isSwarmWorkerView() && (childSubRunning() || canKillSubagent())}>
-          <div class="rc-child-header-actions flex items-center gap-1 shrink-0">
+          <div class="rc-child-header-actions flex items-center gap-1 min-w-0 max-w-full">
             <Show when={childSubRunning() && subagents && session.activeSessionId()}>
               <ConfirmButton
                 label="Stop"
@@ -483,7 +483,7 @@ function WorkspaceHeader() {
               />
             </Show>
             <Show when={canKillSubagent()}>
-              <span class={childSubRunning() ? "hidden sm:inline-flex" : "inline-flex"}>
+              <span class={childSubRunning() ? "hidden sm:inline-flex min-w-0" : "inline-flex min-w-0"}>
                 <ConfirmButton
                   label="Kill"
                   question="Kill subagent?"
@@ -498,7 +498,7 @@ function WorkspaceHeader() {
         </Show>
 
         <Show when={canKillSwarmWorker()}>
-          <div class="rc-child-header-actions flex items-center gap-1 shrink-0">
+          <div class="rc-child-header-actions flex items-center gap-1 min-w-0 max-w-full">
             <ConfirmButton
               label="Kill"
               question={`Kill ${activeSwarmMember()!.name}?`}
