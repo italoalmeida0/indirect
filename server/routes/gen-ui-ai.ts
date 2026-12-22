@@ -757,6 +757,11 @@ export async function handleGenUiAiRoute(
 
     const proxyHeaders = new Headers();
     proxyHeaders.set("Content-Type", "application/json");
+    const forwardedSessionId =
+      req.headers.get("commandcode-session-id") ?? req.headers.get("x-session-id");
+    if (forwardedSessionId) {
+      proxyHeaders.set("X-Session-Id", forwardedSessionId);
+    }
 
     const proxyUrl = new URL("/v1/chat/completions", url.origin);
     const proxyReq = new Request(proxyUrl.toString(), {

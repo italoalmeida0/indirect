@@ -190,6 +190,60 @@ func TestAnthropicHeadersAndPath(t *testing.T) {
 	}
 }
 
+func TestAnthropicSessionIDHeader(t *testing.T) {
+	t.Parallel()
+	var gotHeaders []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = append(gotHeaders, r.Header.Get("x-session-id"))
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = w.Write([]byte("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+			"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n" +
+			"event: message_stop\ndata: {}\n\n"))
+	}))
+	defer srv.Close()
+
+	c := NewGatewayAnthropic("gw_secret", srv.URL, Model{ID: "m"})
+	run := func(req Request) {
+		t.Helper()
+		evs, err := c.Stream(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range evs {
+		}
+	}
+
+	// 1. Standard session id is sent verbatim on x-session-id.
+	run(Request{Model: "m", SessionID: "sess_abc123"})
+	// 2. CacheKey takes precedence over SessionID, even when NoCache is true.
+	run(Request{Model: "m", SessionID: "sess_child", CacheKey: "sess_root_99", NoCache: true})
+	// 3. Empty SessionID/CacheKey omits x-session-id.
+	run(Request{Model: "m"})
+	// 4. Over-long or non-ASCII SessionID is deterministically hashed into ASCII <= 256.
+	longID := "sess_" + strings.Repeat("á", 300)
+	run(Request{Model: "m", SessionID: longID})
+	run(Request{Model: "m", SessionID: longID})
+
+	if len(gotHeaders) != 5 {
+		t.Fatalf("got %d requests, want 5", len(gotHeaders))
+	}
+	if gotHeaders[0] != "sess_abc123" {
+		t.Fatalf("req 0 x-session-id = %q, want sess_abc123", gotHeaders[0])
+	}
+	if gotHeaders[1] != "sess_root_99" {
+		t.Fatalf("req 1 x-session-id = %q, want sess_root_99", gotHeaders[1])
+	}
+	if gotHeaders[2] != "" {
+		t.Fatalf("req 2 x-session-id = %q, want empty", gotHeaders[2])
+	}
+	if !strings.HasPrefix(gotHeaders[3], "ind-sid-") || len(gotHeaders[3]) > 256 {
+		t.Fatalf("req 3 x-session-id = %q, want ind-sid-* <= 256", gotHeaders[3])
+	}
+	if gotHeaders[3] != gotHeaders[4] {
+		t.Fatalf("expected deterministic hash for repeated long session id: %q vs %q", gotHeaders[3], gotHeaders[4])
+	}
+}
+
 func TestAnthropicStreamHappyPath(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

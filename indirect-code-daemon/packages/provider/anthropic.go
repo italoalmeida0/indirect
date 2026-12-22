@@ -751,6 +751,27 @@ func closedEventChan() <-chan Event {
 	return out
 }
 
+func sanitizeSessionHeader(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	valid := len(s) <= 256
+	if valid {
+		for i := 0; i < len(s); i++ {
+			if s[i] < 0x21 || s[i] > 0x7e {
+				valid = false
+				break
+			}
+		}
+	}
+	if valid {
+		return s
+	}
+	sum := sha256.Sum256([]byte(s))
+	return "ind-sid-" + hex.EncodeToString(sum[:24])
+}
+
 func (c *anthropicClient) Stream(ctx context.Context, req Request) (<-chan Event, error) {
 	endpoint := c.messagesURL()
 	wire, err := c.buildRequest(req)
@@ -764,6 +785,7 @@ func (c *anthropicClient) Stream(ctx context.Context, req Request) (<-chan Event
 	if c.onPayload != nil {
 		c.onPayload(endpoint, body, req)
 	}
+	sessionHeader := sanitizeSessionHeader(req.EffectiveCacheKey())
 	newReq := func() (*http.Request, error) {
 		httpReq, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(body))
 		if err != nil {
@@ -773,6 +795,9 @@ func (c *anthropicClient) Stream(ctx context.Context, req Request) (<-chan Event
 		httpReq.Header.Set("accept", "text/event-stream")
 		httpReq.Header.Set("x-api-key", c.apiKey)
 		httpReq.Header.Set("anthropic-version", anthropicVersion)
+		if sessionHeader != "" {
+			httpReq.Header.Set("x-session-id", sessionHeader)
+		}
 		return httpReq, nil
 	}
 

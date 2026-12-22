@@ -38,6 +38,12 @@ import { deletePolicy, listPolicies, readPolicy, upsertPolicy } from "../model-p
 import { projectById, validateProjectAssignment } from "../projects";
 import { assertAdminAccountMutationAllowed, assertMfaCanDisable, corporateAuthConfig, requiresSso } from "../auth-policy";
 import { applyRetention, backupRoot, backupStatus, createBackup, deleteBackup, listBackups, verifyBackup } from "../backup";
+import {
+  COMMAND_CODE_SESSION_HEADER,
+  isCommandCodeProvider,
+  isSessionIdRequiredError,
+  rememberCommandCodeProvider,
+} from "../proxy/session-id";
 import { existsSync } from "node:fs";
 // The handler's `path` parameter is the request path; this alias keeps the
 // filesystem join unambiguous.
@@ -838,30 +844,46 @@ export async function handleAdminRoute(path: string, req: Request, url: URL): Pr
         if (!base) return err(400, `provider has no ${cap} base URL configured`, req);
         const started = performance.now();
         try {
-          const res = await fetch(
-            `${base}${cap === "openai" ? "/chat/completions" : cap === "responses" ? "/responses" : "/messages"}`,
-            {
+          const testUrl = `${base}${cap === "openai" ? "/chat/completions" : cap === "responses" ? "/responses" : "/messages"}`;
+          const testBody = JSON.stringify(
+            cap === "responses"
+              ? { model, input: "Say hello in one short sentence.", max_output_tokens: 16 }
+              : cap === "openai"
+                ? {
+                    model,
+                    max_tokens: 16,
+                    messages: [{ role: "user", content: "Say hello in one short sentence." }],
+                  }
+                : {
+                    model,
+                    max_tokens: 16,
+                    messages: [{ role: "user", content: "Say hello in one short sentence." }],
+                  },
+          );
+          let sendCcSession = isCommandCodeProvider({
+            baseUrl: base,
+            providerName: existing.name,
+            providerId,
+          });
+          let res!: Response;
+          let text = "";
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const h = headersFor(cap);
+            if (sendCcSession) h[COMMAND_CODE_SESSION_HEADER] = crypto.randomUUID();
+            res = await fetch(testUrl, {
               method: "POST",
               signal: AbortSignal.timeout(20_000),
-              headers: headersFor(cap),
-              body: JSON.stringify(
-                cap === "responses"
-                  ? { model, input: "Say hello in one short sentence.", max_output_tokens: 16 }
-                  : cap === "openai"
-                    ? {
-                        model,
-                        max_tokens: 16,
-                        messages: [{ role: "user", content: "Say hello in one short sentence." }],
-                      }
-                    : {
-                        model,
-                        max_tokens: 16,
-                        messages: [{ role: "user", content: "Say hello in one short sentence." }],
-                      },
-              ),
-            },
-          );
-          const text = await res.text();
+              headers: h,
+              body: testBody,
+            });
+            text = await res.text();
+            if (attempt === 0 && !sendCcSession && isSessionIdRequiredError(res.status, text)) {
+              rememberCommandCodeProvider(providerId);
+              sendCcSession = true;
+              continue;
+            }
+            break;
+          }
           let reply: string | undefined;
           try {
             const j = JSON.parse(text);

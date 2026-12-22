@@ -53,6 +53,18 @@ import {
   IRStreamTranslator,
   type Proto as IRProto,
 } from "./gateway-ir";
+import {
+  COMMAND_CODE_SESSION_HEADER,
+  extractResponsesIdFromJson,
+  extractResponsesIdFromSseChunk,
+  isCommandCodeProvider,
+  isConversationalUpstreamPath,
+  isSessionIdRequiredError,
+  rememberCommandCodeProvider,
+  rememberResponsesChainSession,
+  resolveConversationSessionId,
+  sanitizeCommandCodeSessionId,
+} from "./session-id";
 
 /**
  * The gateway itself: OpenAI-, Responses- and Anthropic-compatible
@@ -1452,12 +1464,29 @@ async function executeProxyForKey(
       } catch (error) { return rejectDispatch(error); }
     };
 
+    // Lazy per-request conversation session id for upstreams that require or
+    // benefit from `CommandCode-Session-Id` (proactive for Command Code
+    // `/provider/v1` & `/inference/v1`, or reactive on 400 `session_id_required`).
+    const sessionTenantScope = keyRow.user_id || keyRow.id;
+    let cachedConversationSessionId: string | undefined;
+    const getConversationSessionId = (): string => {
+      if (cachedConversationSessionId === undefined) {
+        cachedConversationSessionId = resolveConversationSessionId({
+          req,
+          bodyJson,
+          proto,
+          tenantScope: sessionTenantScope,
+        });
+      }
+      return cachedConversationSessionId;
+    };
+
     // ---- forward, with failover across the candidate chain ----
     // No-skip policy: every candidate is attempted in order (sticky winner
     // first). Failures only reorder FUTURE requests via the sticky lane —
     // nothing here removes a key from rotation; the client owns backoff
     // and always receives the real upstream error.
-    for (const cand of candidates.slice(0, LIMITS.maxFailoverAttempts)) {
+    candidateLoop: for (const cand of candidates.slice(0, LIMITS.maxFailoverAttempts)) {
       if (req.signal.aborted) {
         return envelopeError(proto, 499, "client disconnected", "api_error", req);
       }
@@ -1620,76 +1649,104 @@ async function executeProxyForKey(
         }
       }
 
-      // Conversion can await remote media. Recheck after it, immediately before
-      // handing bytes to the provider, including definite-error retries.
-      const rejected = revalidateDispatch();
-      if (rejected) return rejected;
       const upstreamUrl = `${base}${upstreamPath}`;
-      const controller = new AbortController();
-      const headerTimeout = setTimeout(
-        () => controller.abort(new Error("upstream header timeout")),
-        wantsStream ? LIMITS.upstreamTimeoutMs : LIMITS.upstreamNonStreamTimeoutMs,
-      );
-      const onClientAbort = () => controller.abort(new Error("client disconnected"));
-      req.signal.addEventListener("abort", onClientAbort, { once: true });
-      if (req.signal.aborted) onClientAbort();
+      const conversationalPost = req.method === "POST" && isConversationalUpstreamPath(upstreamPath);
+      const authStyle =
+        upstreamProto === "openai"
+          ? cand.provider.row.openai_auth_style
+          : upstreamProto === "responses"
+            ? cand.provider.row.responses_auth_style
+            : cand.provider.row.anthropic_auth_style;
 
-      let upstream: Response;
-      try {
-        currentAttemptDispatched = true;
-        upstream = await fetch(upstreamUrl, {
-          method: req.method,
-          headers: buildUpstreamHeaders(
-            req,
-            upstreamProto,
-            cand.key.key,
-            upstreamProto === "openai"
-              ? cand.provider.row.openai_auth_style
-              : upstreamProto === "responses"
-                ? cand.provider.row.responses_auth_style
-                : cand.provider.row.anthropic_auth_style,
-          ),
-          body: req.method === "POST" ? attemptBody : undefined,
-          signal: controller.signal,
+      let forceCommandCodeSession =
+        conversationalPost &&
+        isCommandCodeProvider({
+          baseUrl: base,
+          providerName: cand.provider.row.name,
+          providerId: cand.provider.row.id,
         });
-        clearTimeout(headerTimeout);
-      } catch (e) {
-        clearTimeout(headerTimeout);
-        req.signal.removeEventListener("abort", onClientAbort);
-        const clientDisconnected = req.signal.aborted;
-        const timedOut = controller.signal.aborted && !clientDisconnected;
-        if (budgetId) {
-          // A fetch failure after dispatch cannot prove that the provider did
-          // not process or bill the request. Charge its bound even when a
-          // later fallback succeeds, and reserve another unit before retrying.
-          markUncertainAttempt(budgetId);
-          currentAttemptDispatched = false;
-          needNextReservation = true;
+      let appliedCommandCodeSessionId: string | null = null;
+      let controller!: AbortController;
+      let upstream!: Response;
+
+      for (let ccAttempt = 0; ccAttempt < 2; ccAttempt++) {
+        // Conversion (or a reactive retry) can await remote I/O. Recheck
+        // immediately before handing bytes to the provider.
+        const rejected = revalidateDispatch();
+        if (rejected) return rejected;
+
+        const upstreamHeaders = buildUpstreamHeaders(req, upstreamProto, cand.key.key, authStyle);
+        const existingCcSession = sanitizeCommandCodeSessionId(upstreamHeaders.get(COMMAND_CODE_SESSION_HEADER));
+        if (existingCcSession) {
+          upstreamHeaders.set(COMMAND_CODE_SESSION_HEADER, existingCcSession);
+          appliedCommandCodeSessionId = existingCcSession;
+        } else if (forceCommandCodeSession) {
+          const sid = getConversationSessionId();
+          upstreamHeaders.set(COMMAND_CODE_SESSION_HEADER, sid);
+          appliedCommandCodeSessionId = sid;
+        } else {
+          if (upstreamHeaders.has(COMMAND_CODE_SESSION_HEADER)) {
+            upstreamHeaders.delete(COMMAND_CODE_SESSION_HEADER);
+          }
+          appliedCommandCodeSessionId = null;
         }
-        // A client giving up on us (short timeout, rage-quit) must NOT trip
-        // the breaker nor the key's fail counter — otherwise a few
-        // disconnects would 503 the whole gateway for every user. Only
-        // genuine upstream network failures and OUR header timeout count as
-        // provider trouble.
-        if (!clientDisconnected) {
-          breakerFail(breakerId);
-          noteProviderKeyFailure(cand.key, "transient");
-          console.error(`[PROXY] upstream fetch failed (${upstreamUrl}):`, (e as Error).name);
+
+        controller = new AbortController();
+        const headerTimeout = setTimeout(
+          () => controller.abort(new Error("upstream header timeout")),
+          wantsStream ? LIMITS.upstreamTimeoutMs : LIMITS.upstreamNonStreamTimeoutMs,
+        );
+        const onClientAbort = () => controller.abort(new Error("client disconnected"));
+        req.signal.addEventListener("abort", onClientAbort, { once: true });
+        if (req.signal.aborted) onClientAbort();
+
+        try {
+          currentAttemptDispatched = true;
+          upstream = await fetch(upstreamUrl, {
+            method: req.method,
+            headers: upstreamHeaders,
+            body: req.method === "POST" ? attemptBody : undefined,
+            signal: controller.signal,
+          });
+          clearTimeout(headerTimeout);
+        } catch (e) {
+          clearTimeout(headerTimeout);
+          req.signal.removeEventListener("abort", onClientAbort);
+          const clientDisconnected = req.signal.aborted;
+          const timedOut = controller.signal.aborted && !clientDisconnected;
+          if (budgetId) {
+            // A fetch failure after dispatch cannot prove that the provider did
+            // not process or bill the request. Charge its bound even when a
+            // later fallback succeeds, and reserve another unit before retrying.
+            markUncertainAttempt(budgetId);
+            currentAttemptDispatched = false;
+            needNextReservation = true;
+          }
+          // A client giving up on us (short timeout, rage-quit) must NOT trip
+          // the breaker nor the key's fail counter — otherwise a few
+          // disconnects would 503 the whole gateway for every user. Only
+          // genuine upstream network failures and OUR header timeout count as
+          // provider trouble.
+          if (!clientDisconnected) {
+            breakerFail(breakerId);
+            noteProviderKeyFailure(cand.key, "transient");
+            console.error(`[PROXY] upstream fetch failed (${upstreamUrl}):`, (e as Error).name);
+            lastFailure = { kind: "network", status: timedOut ? 504 : 502, timedOut };
+            continue candidateLoop;
+          }
+          // The client is gone; running cheaper candidates serves nobody.
           lastFailure = { kind: "network", status: timedOut ? 504 : 502, timedOut };
-          continue;
+          break candidateLoop;
         }
-        // The client is gone; running cheaper candidates serves nobody.
-        lastFailure = { kind: "network", status: timedOut ? 504 : 502, timedOut };
-        break;
-      }
-      req.signal.removeEventListener("abort", onClientAbort);
+        req.signal.removeEventListener("abort", onClientAbort);
 
-      // Only infrastructure-level failures count toward the circuit breaker;
-      // a 4xx from upstream is just the client's request being rejected there.
-      if (upstream.status >= 500 || upstream.status === 429) breakerFail(breakerId);
-      else breakerOk(breakerId);
+        // Only infrastructure-level failures count toward the circuit breaker;
+        // a 4xx from upstream is just the client's request being rejected there.
+        if (upstream.status >= 500 || upstream.status === 429) breakerFail(breakerId);
+        else breakerOk(breakerId);
 
-      if (upstream.status >= 400) {
+        if (upstream.status < 400) break;
+
         // Failover happens BEFORE a single byte reaches the client: consume
         // the (capped) error body, classify it, then either move to the
         // next candidate or deliver the error untouched. Failures are only
@@ -1733,12 +1790,25 @@ async function executeProxyForKey(
 
         if (req.signal.aborted) {
           lastFailure = { kind: "upstream", status: upstream.status, body: errBody, headers: upstream.headers };
-          break;
+          break candidateLoop;
+        }
+        // Self-healing for custom-domain/aliased Command Code endpoints:
+        // HTTP 400 `session_id_required` is unbilled; learn the provider id
+        // and immediately retry this candidate once with CommandCode-Session-Id.
+        if (
+          ccAttempt === 0 &&
+          conversationalPost &&
+          !appliedCommandCodeSessionId &&
+          isSessionIdRequiredError(upstream.status, errBody)
+        ) {
+          rememberCommandCodeProvider(cand.provider.row.id);
+          forceCommandCodeSession = true;
+          continue;
         }
         const cls = classifyHttpError(upstream.status, errBody);
         if (cls === "model_not_found") {
           lastFailure = { kind: "upstream", status: upstream.status, body: errBody, headers: upstream.headers };
-          continue;
+          continue candidateLoop;
         }
         if (cls) {
           // Fail-able (billing/auth/rate_limit/transient): record it and
@@ -1747,7 +1817,7 @@ async function executeProxyForKey(
           // winner first).
           noteProviderKeyFailure(cand.key, cls);
           lastFailure = { kind: "upstream", status: upstream.status, body: errBody, headers: upstream.headers };
-          continue;
+          continue candidateLoop;
         }
         // Client-caused rejection (bad request, too large, ...): every other
         // candidate would answer the same — deliver as-is, no failover. The
@@ -1878,6 +1948,28 @@ async function executeProxyForKey(
           }
         };
 
+        const sseResponseIdTrack = proto === "responses" && appliedCommandCodeSessionId !== null;
+        const makeSseIdTracker = () => {
+          let captured = !sseResponseIdTrack;
+          let head = "";
+          const dec = sseResponseIdTrack ? new TextDecoder() : null;
+          return (chunk: Uint8Array) => {
+            if (captured || !dec) return;
+            head += dec.decode(chunk, { stream: true });
+            const rid = extractResponsesIdFromSseChunk(head);
+            if (rid) {
+              rememberResponsesChainSession(sessionTenantScope, rid, appliedCommandCodeSessionId);
+              captured = true;
+              head = "";
+            } else if (head.length > 8192) {
+              captured = true;
+              head = "";
+            }
+          };
+        };
+        const trackUpstreamSseResponseId = makeSseIdTracker();
+        const trackClientSseResponseId = makeSseIdTracker();
+
         const stream = new ReadableStream<Uint8Array>({
           // Pull-driven relay: we read from upstream ONLY when the client socket
           // has drained. A slow consumer therefore slows the upstream read too
@@ -1894,7 +1986,10 @@ async function executeProxyForKey(
               const { done, value } = await reader.read();
               if (done) {
                 try {
-                  for (const piece of translator.flush()) sink.enqueue(piece);
+                  for (const piece of translator.flush()) {
+                    trackClientSseResponseId(piece);
+                    sink.enqueue(piece);
+                  }
                 } catch {
                   /* terminal flush is best-effort */
                 }
@@ -1907,8 +2002,10 @@ async function executeProxyForKey(
               }
               if (value && value.length) {
                 resetIdle();
+                trackUpstreamSseResponseId(value);
                 let emitted = 0;
                 for (const piece of translator.feed(value)) {
+                  trackClientSseResponseId(piece);
                   sink.enqueue(piece);
                   emitted++;
                 }
@@ -2065,11 +2162,17 @@ async function executeProxyForKey(
         const h = buildClientHeaders(upstream.headers, requestId, req, { attemptsMade });
         h.set("Content-Type", "application/json; charset=utf-8");
         setUsageHeader(h, translatedUsage!);
+        if (proto === "responses" && appliedCommandCodeSessionId) {
+          rememberResponsesChainSession(sessionTenantScope, extractResponsesIdFromJson(converted), appliedCommandCodeSessionId);
+        }
         return new Response(converted, { status: upstream.status, headers: h });
       }
       // Same-protocol pass-through: bytes stay untouched unless tool-call
       // recovery actually rewrote the body (then it is re-serialized).
       const patched = recovery.patchRaw(cand.via as IRProto, respText);
+      if (proto === "responses" && appliedCommandCodeSessionId) {
+        rememberResponsesChainSession(sessionTenantScope, extractResponsesIdFromJson(patched ?? respText), appliedCommandCodeSessionId);
+      }
       return new Response(patched ?? respText, { status: upstream.status, headers: clientHeaders });
     }
 
